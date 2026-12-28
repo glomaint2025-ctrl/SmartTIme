@@ -1,0 +1,171 @@
+/* Dashboard shell shared by the agent dashboard and admin panel:
+   light sidebar, top bar (search, notifications, profile menu), mobile tabs, hash routing. */
+(function () {
+  'use strict';
+  const { icon, esc, $, $$ } = TN;
+
+  /**
+   * nav:     [{ key, label, short?, icon, title? }]
+   * promo:   optional HTML for the card at the bottom of the sidebar
+   * search:  optional { placeholder, find(q) -> Promise<[{ icon, label, sub, group, go() }]> }
+   * bell:    optional () -> Promise<[{ icon, label, sub, href, tone }]>   (notifications)
+   */
+  TN.shell = function ({ user, settings, nav, roleLabel, subtitle, promo, search, bell, onRoute }) {
+    const def = nav[0].key;
+     const isAdmin = roleLabel === 'Administrator';
+     const isAgent = roleLabel.toLowerCase().includes('agent');
+     const isDashboard = isAdmin || isAgent;
+     document.body.innerHTML = `<div class="app${isAdmin ? ' admin-app dashboard-dark' : isAgent ? ' agent-app dashboard-dark' : ''}">
+      <div class="main">
+        <header class="topbar">
+          <a href="/" class="topbar-logo" aria-label="SmartTime home"><span class="gn"><i class="gn-mark"></i><span class="gn-word">SMART<small>TIME</small></span></span></a>
+          <h1 id="pageTitle"></h1>
+          ${search ? `<div class="top-search" id="topSearch">
+            <div class="input-group">${icon('search', 'sm')}<input class="input" id="topSearchInput" type="search" placeholder="${esc(search.placeholder || 'Search')}" autocomplete="off" aria-label="Search"></div>
+            <kbd class="desktop-only">/</kbd>
+            <div class="pop" id="searchPop" hidden></div></div>` : '<span class="spacer"></span>'}
+          <div id="topActions" class="row top-actions" style="gap:8px"></div>
+          ${bell ? `<div class="pop-wrap"><button class="btn icon-btn ghost bell" id="bellBtn" style="border:0" aria-label="Notifications" aria-haspopup="true" aria-expanded="false">${icon('bell')}<span class="bell-dot" id="bellDot" hidden></span></button>
+            <div class="pop right" id="bellPop" hidden></div></div>` : ''}
+          <div class="pop-wrap"><button class="me-chip" id="meBtn" aria-haspopup="true" aria-expanded="false">
+              <span class="avatar">${esc(TN.initials(user.name))}</span>
+              <span class="me-who desktop-only"><b>${esc(user.name)}</b><small>${esc(roleLabel)}</small></span>${icon('chevronDown', 'sm')}</button>
+            <div class="pop right" id="mePop" hidden>
+              <div class="pop-head"><b>${esc(user.name)}</b><small>${esc(user.email || roleLabel)}</small></div>
+              <a class="pop-item" href="/" target="_blank" rel="noopener">${icon('store', 'sm')}View store</a>
+              ${isDashboard ? '' : `<button class="pop-item" data-toggle-theme>${icon('moon', 'sm')}Dark / light mode</button>`}
+              <button class="pop-item danger" data-logout>${icon('logout', 'sm')}Sign out</button>
+            </div></div>
+        </header>
+        <div class="top-nav-wrap">
+          <nav class="top-nav" aria-label="Dashboard">${nav.map((n) => `<a class="top-nav-link" href="#${n.key}" data-nav="${n.key}">${icon(n.icon, 'sm')}<span>${esc(n.label)}</span><span class="badge" data-badge="${n.key}" hidden></span></a>`).join('')}</nav>
+        </div>
+        <div class="content" id="view"></div>
+      </div>
+      <nav class="app-tabs" aria-label="Sections">${nav.map((n) => `<button data-nav="${n.key}">${icon(n.icon)}${esc(n.short || n.label)}<span class="dotn" data-dot="${n.key}" hidden></span></button>`).join('')}</nav>
+    </div>`;
+    TN.applyTheme(document.documentElement.getAttribute('data-theme'));
+
+    // ---- small pop-up menus (profile, notifications, search results)
+    const pops = () => $$('.pop');
+    const closePops = (except) => pops().forEach((p) => { if (p !== except) { p.hidden = true; const b = p.previousElementSibling; if (b && b.hasAttribute('aria-expanded')) b.setAttribute('aria-expanded', 'false'); } });
+    const toggle = (btn, pop) => {
+      const open = pop.hidden;
+      closePops(pop);
+      pop.hidden = !open;
+      btn.setAttribute('aria-expanded', String(open));
+    };
+    $('#meBtn').addEventListener('click', (e) => { e.stopPropagation(); toggle($('#meBtn'), $('#mePop')); });
+    document.addEventListener('click', (e) => { if (!e.target.closest('.pop') && !e.target.closest('.pop-wrap')) closePops(); });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') closePops();
+      if (e.key === '/' && search && !/input|textarea|select/i.test(document.activeElement.tagName)) { e.preventDefault(); $('#topSearchInput').focus(); }
+    });
+
+    // ---- notifications
+    async function loadBell() {
+      if (!bell) return;
+      let items = [];
+      try { items = await bell(); } catch { /* ignore */ }
+      $('#bellDot').hidden = !items.length;
+      $('#bellPop').innerHTML = `<div class="pop-head"><b>Notifications</b><small>${items.length ? `${items.length} thing${items.length === 1 ? '' : 's'} need you` : 'You are all caught up'}</small></div>
+        ${items.length ? items.map((n) => `<a class="pop-item notif" href="${esc(n.href)}"><span class="n-ic tone-${esc(n.tone || 'brand')}">${icon(n.icon, 'sm')}</span>
+          <span><b>${esc(n.label)}</b><small>${esc(n.sub || '')}</small></span></a>`).join('')
+          : `<div class="pop-empty">${icon('check')}<span>Nothing waiting.</span></div>`}`;
+    }
+    if (bell) {
+      $('#bellBtn').addEventListener('click', (e) => { e.stopPropagation(); toggle($('#bellBtn'), $('#bellPop')); });
+      $('#bellPop').addEventListener('click', (e) => { if (e.target.closest('a')) closePops(); });
+      loadBell();
+    }
+
+    // ---- search
+    if (search) {
+      const input = $('#topSearchInput');
+      const pop = $('#searchPop');
+      let results = [];
+      let active = -1;
+      const show = () => {
+        if (!input.value.trim()) { pop.hidden = true; return; }
+        let group = '';
+        pop.innerHTML = results.length ? results.map((r, i) => {
+          const head = r.group !== group ? `<div class="pop-group">${esc(r.group)}</div>` : '';
+          group = r.group;
+          return `${head}<button class="pop-item ${i === active ? 'on' : ''}" data-i="${i}">${icon(r.icon || 'search', 'sm')}<span><b>${esc(r.label)}</b>${r.sub ? `<small>${esc(r.sub)}</small>` : ''}</span></button>`;
+        }).join('') : `<div class="pop-empty">${icon('search')}<span>No matches for "${esc(input.value.trim())}"</span></div>`;
+        pop.hidden = false;
+      };
+      const run = TN.debounce(async () => {
+        const q = input.value.trim();
+        if (!q) { pop.hidden = true; return; }
+        try { results = (await search.find(q)).slice(0, 12); } catch { results = []; }
+        active = results.length ? 0 : -1;
+        show();
+      }, 160);
+      const pick = (i) => { const r = results[i]; if (!r) return; pop.hidden = true; input.value = ''; input.blur(); r.go(); };
+      input.addEventListener('input', run);
+      input.addEventListener('focus', () => { if (input.value.trim()) show(); });
+      input.addEventListener('keydown', (e) => {
+        if (e.key === 'ArrowDown') { e.preventDefault(); active = Math.min(results.length - 1, active + 1); show(); }
+        if (e.key === 'ArrowUp') { e.preventDefault(); active = Math.max(0, active - 1); show(); }
+        if (e.key === 'Enter') { e.preventDefault(); pick(active); }
+      });
+      pop.addEventListener('mousedown', (e) => { const b = e.target.closest('[data-i]'); if (b) { e.preventDefault(); pick(Number(b.dataset.i)); } });
+    }
+
+    document.addEventListener('click', async (e) => {
+      const n = e.target.closest('button[data-nav]');
+      if (n) location.hash = n.dataset.nav;
+      if (e.target.closest('[data-logout]')) {
+        try { await TN.api('/api/auth/logout', { method: 'POST', body: {} }); } catch { /* ignore */ }
+        location.href = '/login';
+      }
+    });
+
+    function route() {
+      const key = (location.hash || '').slice(1) || def;
+      const item = nav.find((n) => n.key === key) || nav[0];
+      $$('[data-nav]').forEach((el) => el.classList.toggle('active', el.dataset.nav === item.key));
+      $('#pageTitle').textContent = item.title || item.label;
+      $('#topActions').innerHTML = '';
+      closePops();
+      const view = $('#view');
+      view.innerHTML = '<div class="stats">' + '<div class="skel" style="height:110px;border-radius:20px"></div>'.repeat(4) + '</div>';
+      window.scrollTo(0, 0);
+      Promise.resolve(onRoute(item.key, view)).catch((err) => {
+        view.innerHTML = `<div class="notice warn">${icon('alert')}<div>${esc(err.message)}</div></div>`;
+        if (err.status === 401) location.href = '/login';
+      });
+    }
+    window.addEventListener('hashchange', route);
+    // Run after the caller has stored the returned shell object.
+    setTimeout(route, 0);
+
+    return {
+      setBadge(key, n) {
+        const b = $(`[data-badge="${key}"]`);
+        if (b) { b.textContent = n; b.hidden = !n; }
+        const d = $(`[data-dot="${key}"]`);
+        if (d) d.hidden = !n;
+      },
+      actions(html) { $('#topActions').innerHTML = html; },
+      refresh: route,
+      refreshBell: loadBell,
+    };
+  };
+
+  // Stat card helper
+  TN.statCard = ({ label, value, sub, ic, hl, tone }) => `<div class="stat ${hl ? 'hl' : ''} ${tone ? `tone-${esc(tone)}` : ''}">
+    <div class="k"><span class="si">${icon(ic || 'chart', 'sm')}</span>${esc(label)}</div>
+    <div class="v" title="${esc(String(value).replace(/<[^>]+>/g, ''))}">${value}</div>${sub ? `<div class="d">${sub}</div>` : ''}</div>`;
+
+  // Guard: require a signed-in user with the given role.
+  TN.requireRole = async function (role) {
+    const [settings, user] = await Promise.all([TN.loadSettings(), TN.loadMe()]);
+    if (!user) { location.replace(`/login?next=${encodeURIComponent(location.pathname)}`); return null; }
+    if (user.must_change_password) { location.replace(`/login?next=${encodeURIComponent(location.pathname)}`); return null; }
+    if (user.role !== role) { location.replace(user.role === 'admin' ? '/admin' : '/agent'); return null; }
+    document.title = document.title.replace('%STORE%', settings.store_name);
+    return { settings, user };
+  };
+})();

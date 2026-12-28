@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="referrer" content="no-referrer">
+  <title>Set your password</title>
+  <link rel="icon" href="/img/gloma-favicon.png" type="image/png">
+  <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700;800&family=Montserrat:wght@500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/css/style.css">
+  <script>try{var t=JSON.parse(localStorage.getItem('theme'));document.documentElement.setAttribute('data-theme',t||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'))}catch(e){}try{var pl=JSON.parse(localStorage.getItem('palette'));if(pl)document.documentElement.setAttribute('data-palette',pl)}catch(e){}</script>
+</head>
+<body class="auth-page">
+<div class="auth-wrap">
+  <aside class="auth-side">
+    <a href="/" class="logo auth-brand-logo" aria-label="SmartTime home"><span class="gn"><i class="gn-mark"></i><span class="gn-word">SMART<small>TIME</small></span></span></a>
+    <div class="auth-side-body">
+      <h2>Your sales. Your commission. One dashboard.</h2>
+      <div class="auth-perks" id="perks"></div>
+    </div>
+    <p class="small" style="opacity:.6">Admins and agents sign in here.</p>
+  </aside>
+  <div class="auth-main">
+    <div class="top">
+      <a href="/" class="logo auth-brand-logo" aria-label="SmartTime home"><span class="gn"><i class="gn-mark"></i><span class="gn-word">SMART<small>TIME</small></span></span></a>
+      <button class="btn icon-btn ghost" style="border:0" data-theme-icon data-toggle-theme aria-label="Toggle dark mode"></button>
+    </div>
+    <div class="auth-form auth-card" id="box"><div class="skel" style="height:220px;border-radius:18px"></div></div>
+  </div>
+</div>
+<script src="/js/common.js"></script>
+<script>
+(async () => {
+  const { icon, esc, $, $$ } = TN;
+  TN.applyTheme(document.documentElement.getAttribute('data-theme'));
+  $('#perks').innerHTML = [['tag', 'See your price and commission per item'], ['chart', 'Track sales and earnings in real time'], ['wallet', 'Know exactly what you have been paid']]
+    .map(([i, t]) => `<div>${icon(i)}${t}</div>`).join('');
+  const box = $('#box');
+  const token = new URLSearchParams(location.search).get('t');
+  // Keep the one-time link out of the address bar and browser history once the page has it.
+  if (token) history.replaceState(null, '', '/reset');
+  const pwToggle = () => $$('[data-pw]', box).forEach((b) => { b.innerHTML = icon('eye', 'sm'); b.onclick = () => { const i = b.previousElementSibling; const show = i.type === 'password'; i.type = show ? 'text' : 'password'; b.innerHTML = icon(show ? 'eyeOff' : 'eye', 'sm'); }; });
+
+  // 1) No link: ask for the email and send a reset link.
+  const askEmail = (note = '') => {
+    document.title = 'Forgot password';
+    box.innerHTML = `<h1>Forgot your password?</h1>
+      <p class="muted">Type the email you sign in with. We'll email you a link to choose a new password.</p>
+      ${note ? `<div class="notice warn" style="margin-bottom:14px">${icon('info')}<div>${note}</div></div>` : ''}
+      <form id="f" novalidate>
+        <label class="field"><span>Email</span><input class="input" name="email" type="email" autocomplete="username" required></label>
+        <div id="err" class="form-error" hidden></div>
+        <button class="btn primary lg block" id="btn">Email me a link</button>
+      </form>
+      <p style="text-align:center;margin-top:20px"><a href="/login" class="small muted">&larr; Back to sign in</a></p>`;
+    $('#f').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const email = e.target.email.value.trim();
+      const err = $('#err'); err.hidden = true;
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { err.textContent = 'Please enter a valid email'; err.hidden = false; return; }
+      const btn = $('#btn'); TN.setBusy(btn, true, 'Sending...');
+      try {
+        await TN.api('/api/auth/forgot', { method: 'POST', body: { email } });
+        box.innerHTML = `<div class="ov-empty" style="flex-direction:column;gap:10px;text-align:center;min-height:200px">${icon('mail', 'lg')}
+          <h2 style="margin:0">Check your email</h2>
+          <p class="muted" style="margin:0">If <b>${esc(email)}</b> has an account, a link to choose a new password is on its way. It works for 2 hours.</p>
+          <p class="small muted" style="margin:0">No email? Check Spam, or try again in a few minutes.</p>
+          <a href="/login" class="btn ghost" style="margin-top:8px">Back to sign in</a></div>`;
+      } catch (ex) { err.textContent = ex.message; err.hidden = false; TN.setBusy(btn, false); }
+    });
+  };
+
+  if (!token) { askEmail(); return; }
+
+  // 2) With a link: show who it's for and let them choose a password.
+  let info;
+  try { info = await TN.api('/api/auth/token?t=' + encodeURIComponent(token)); }
+  catch (ex) { askEmail(esc(ex.message)); return; }
+  const isNew = info.purpose === 'invite';
+  document.title = isNew ? 'Set your password' : 'Choose a new password';
+  box.innerHTML = `<h1>${isNew ? `Welcome, ${esc(info.name.split(' ')[0])}!` : 'Choose a new password'}</h1>
+    <p class="muted">${isNew ? 'Choose a password for your account.' : 'Type a new password for your account.'} You'll sign in with <b>${esc(info.email)}</b>.</p>
+    <form id="f" novalidate>
+      <input type="email" name="username" value="${esc(info.email)}" autocomplete="username" hidden>
+      <label class="field"><span>New password <span class="hint">(8+ characters)</span></span><div class="pw-wrap"><input class="input" name="password" type="password" autocomplete="new-password" minlength="8" required>
+        <button type="button" data-pw aria-label="Show password"></button></div></label>
+      <label class="field"><span>Type it again</span><div class="pw-wrap"><input class="input" name="again" type="password" autocomplete="new-password" required>
+        <button type="button" data-pw aria-label="Show password"></button></div></label>
+      <div id="err" class="form-error" hidden></div>
+      <button class="btn primary lg block" id="btn">${isNew ? 'Save and sign in' : 'Save new password'}</button>
+    </form>`;
+  pwToggle();
+  $('#f').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const f = e.target;
+    const err = $('#err'); err.hidden = true;
+    if (f.password.value.length < 8) { err.textContent = 'Password must be at least 8 characters'; err.hidden = false; return; }
+    if (f.password.value !== f.again.value) { err.textContent = 'The two passwords are not the same'; err.hidden = false; return; }
+    const btn = $('#btn'); TN.setBusy(btn, true, 'Saving...');
+    try {
+      const r = await TN.api('/api/auth/set-password', { method: 'POST', body: { t: token, password: f.password.value } });
+      TN.toast('Password saved');
+      location.replace(r.user.role === 'admin' ? '/admin' : '/agent');
+    } catch (ex) { err.textContent = ex.message; err.hidden = false; TN.setBusy(btn, false); }
+  });
+})();
+</script>
+</body>
+</html>

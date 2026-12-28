@@ -1,0 +1,2410 @@
+/* Admin panel: profit overview, orders (slips + delivery), products (plans, photos, video, keys), categories,
+   agents (with per-agent custom pricing), payouts, settings. */
+(async function () {
+  'use strict';
+  const { icon, esc, $, $$, money, api, toast } = TN;
+  const auth = await TN.requireRole('admin');
+  if (!auth) return;
+  const { user } = auth;
+  let settings = auth.settings;
+
+  // Search box -> open a section with its own search filled in (orders, agents and products each read this).
+  let pendingQuery = '';
+  const takeQuery = () => { const q = pendingQuery; pendingQuery = ''; return q; };
+  const goSearch = (section, q) => { pendingQuery = q; if (location.hash === `#${section}`) shell.refresh(); else location.hash = section; };
+  let searchCache = null;
+  async function findAnything(q) {
+    if (!searchCache || Date.now() - searchCache.at > 30000) {
+      const [o, a, p] = await Promise.all([api('/api/admin/orders'), api('/api/admin/agents'), api('/api/admin/products')]);
+      searchCache = { at: Date.now(), orders: o.orders, agents: a, products: p };
+    }
+    const s = q.toLowerCase();
+    const has = (...v) => v.join(' ').toLowerCase().includes(s);
+    return [
+      ...searchCache.orders.filter((x) => has(x.order_no, x.customer_name, x.phone, x.email)).slice(0, 5).map((x) => ({
+        group: 'Orders', icon: 'receipt', label: `${x.order_no} · ${x.customer_name}`, sub: `${money(x.total)} · ${TN.STATUS_LABEL[x.status] || x.status}`, go: () => goSearch('orders', x.order_no) })),
+      ...searchCache.agents.filter((x) => has(x.name, x.email, x.phone, x.agent_code)).slice(0, 5).map((x) => ({
+        group: 'Agents', icon: 'users', label: x.name, sub: `${x.agent_code}${x.parent_name ? ` · under ${x.parent_name}` : ' · team leader'}`, go: () => goSearch('agents', x.agent_code) })),
+      ...searchCache.products.filter((x) => has(x.name, x.brand)).slice(0, 5).map((x) => ({
+        group: 'Products', icon: 'tag', label: x.name, sub: `${TN.TYPE_LABEL[x.type]} · ${x.brand}`, go: () => goSearch('products', x.name) })),
+    ];
+  }
+
+  let lastOverview = null;
+  async function bellItems() {
+    const o = lastOverview || await api('/api/admin/overview');
+    const items = [];
+    if (o.slips_to_check) items.push({ icon: 'bank', tone: 'warn', label: `${o.slips_to_check} payment slip${o.slips_to_check === 1 ? '' : 's'} to check`, sub: 'Confirm the money is in your bank', href: '#orders' });
+    if (o.to_deliver) items.push({ icon: 'code', tone: 'info', label: `${o.to_deliver} order${o.to_deliver === 1 ? '' : 's'} to deliver`, sub: 'Paid, waiting for the website or files', href: '#orders' });
+    if (o.pending_agents) items.push({ icon: 'users', tone: 'brand', label: `${o.pending_agents} agent${o.pending_agents === 1 ? '' : 's'} to approve`, sub: 'New sign-ups waiting', href: '#agents' });
+    if (o.low_keys.length) items.push({ icon: 'key', tone: 'bad', label: 'Running low on keys', sub: o.low_keys.slice(0, 3).map((k) => `${k.name} (${k.keys})`).join(', '), href: '#products' });
+    return items;
+  }
+
+  const promo = `<div class="pi">${icon('store')}</div><b>Your store</b><p>See what customers see, and share your link.</p><a href="/" target="_blank" rel="noopener" class="btn sm brand block">View store</a>`;
+
+  const shell = TN.shell({
+    user, settings, roleLabel: 'Administrator', subtitle: 'Admin panel', promo,
+    search: { placeholder: 'Search orders, agents, products...', find: findAnything },
+    bell: bellItems,
+    nav: [
+      { key: 'overview', label: 'Dashboard', short: 'Home', icon: 'home', title: 'Dashboard' },
+      { key: 'orders', label: 'Orders', icon: 'receipt' },
+      { key: 'products', label: 'Products', icon: 'tag' },
+      { key: 'agents', label: 'Agents', icon: 'users' },
+      { key: 'messages', label: 'Messages', icon: 'chat' },
+      { key: 'payouts', label: 'Payouts', icon: 'wallet', title: 'Agent payouts' },
+      { key: 'settings', label: 'Settings', icon: 'settings', title: 'Store settings' },
+    ],
+    onRoute: (key, view) => ({ overview, orders, products, agents, messages: messagesView, payouts, categories, settings: settingsView }[key](view)),
+  });
+
+  async function refreshBadges(range) {
+    try {
+      const o = await api(`/api/admin/overview${range ? `?range=${encodeURIComponent(range)}` : ''}`);
+      lastOverview = o;
+      shell.setBadge('orders', o.slips_to_check + o.to_deliver);
+      shell.setBadge('agents', o.pending_agents);
+      api('/api/messages/unread').then((r) => shell.setBadge('messages', r.unread)).catch(() => {});
+      shell.refreshBell();
+      return o;
+    } catch { return null; }
+  }
+  refreshBadges();
+
+  const waPhone = (p) => { let d = String(p || '').replace(/\D/g, ''); if (d.startsWith('0')) d = '94' + d.slice(1); return d; };
+  const pctOf = (a, b) => (b ? `${Math.round((a / b) * 1000) / 10}%` : '0%');
+  const commLabel = (type, val) => (type === 'percent' ? `${+Number(val).toFixed(2)}%` : 'Fixed');
+  const field = (label, html, hint) => `<label class="field"><span>${label}${hint ? ` <span class="hint">${hint}</span>` : ''}</span>${html}</label>`;
+
+  // ============================================================ FILTERS (Orders, Agents, Payouts, Products)
+  // A "Filters" button opens a panel of choices; each active filter shows as a chip with an x; "Clear all" resets.
+  // defs: [{ key, label, type: 'select' | 'date', options: [[value, label], ...] (select), all: 'Any ...' }]
+  const DATE_PRESETS = [['', 'Any time'], ['today', 'Today'], ['yesterday', 'Yesterday'], ['7d', 'Last 7 days'], ['30d', 'Last 30 days'],
+    ['month', 'This month'], ['lastmonth', 'Last month'], ['year', 'This year'], ['custom', 'Pick dates']];
+  const ymd = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  // A date choice -> { from, to } as 'YYYY-MM-DD' (either may be empty), or null for "any time".
+  function dateSpan(preset, from, to) {
+    const now = new Date();
+    const day = (n) => { const d = new Date(now); d.setDate(d.getDate() - n); return ymd(d); };
+    switch (preset) {
+      case 'today': return { from: ymd(now), to: ymd(now) };
+      case 'yesterday': return { from: day(1), to: day(1) };
+      case '7d': return { from: day(6), to: ymd(now) };
+      case '30d': return { from: day(29), to: ymd(now) };
+      case 'month': return { from: ymd(new Date(now.getFullYear(), now.getMonth(), 1)), to: ymd(now) };
+      case 'lastmonth': return { from: ymd(new Date(now.getFullYear(), now.getMonth() - 1, 1)), to: ymd(new Date(now.getFullYear(), now.getMonth(), 0)) };
+      case 'year': return { from: `${now.getFullYear()}-01-01`, to: ymd(now) };
+      case 'custom': return from || to ? { from: from || '', to: to || '' } : null;
+      default: return null;
+    }
+  }
+  const inSpan = (when, span) => { if (!span) return true; const d = String(when || '').slice(0, 10); return (!span.from || d >= span.from) && (!span.to || d <= span.to); };
+  const fmtDay = (s) => (s ? TN.fmtDate(`${s} 00:00:00`) : '');
+
+  function filterBar(box, defs, state, onChange) {
+    let open = false;
+    const isOn = (d) => (d.type === 'date' ? !!dateSpan(state[d.key], state[`${d.key}_from`], state[`${d.key}_to`]) : !!state[d.key]);
+    const chipText = (d) => {
+      if (d.type === 'date') {
+        const v = state[d.key];
+        if (v !== 'custom') return `${d.label}: ${(DATE_PRESETS.find(([k]) => k === v) || ['', v])[1]}`;
+        const f = state[`${d.key}_from`]; const t = state[`${d.key}_to`];
+        return `${d.label}: ${f && t ? `${fmtDay(f)} - ${fmtDay(t)}` : f ? `from ${fmtDay(f)}` : `until ${fmtDay(t)}`}`;
+      }
+      const flat = (d.options || []).flatMap((o) => (o.group ? o.items : [o]));
+      const opt = flat.find(([k]) => String(k) === String(state[d.key]));
+      return `${d.label}: ${opt ? opt[1] : state[d.key]}`;
+    };
+    const inputFor = (d) => {
+      if (d.type === 'date') {
+        const custom = state[d.key] === 'custom';
+        return `<label class="field"><span>${esc(d.label)}</span><select class="select" data-fk="${d.key}">${DATE_PRESETS.map(([k, l]) => `<option value="${k}" ${state[d.key] === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
+          <div class="fdates" ${custom ? '' : 'hidden'}><input class="input" type="date" data-fk="${d.key}_from" value="${esc(state[`${d.key}_from`] || '')}" aria-label="From">
+          <span class="small muted">to</span><input class="input" type="date" data-fk="${d.key}_to" value="${esc(state[`${d.key}_to`] || '')}" aria-label="To"></div></label>`;
+      }
+      return `<label class="field"><span>${esc(d.label)}</span><select class="select" data-fk="${d.key}"><option value="">${esc(d.all || 'Any')}</option>
+        ${(d.options || []).map((o) => (o.group ? `<optgroup label="${esc(o.group)}">${o.items.map(([k, l]) => `<option value="${esc(k)}" ${String(state[d.key]) === String(k) ? 'selected' : ''}>${esc(l)}</option>`).join('')}</optgroup>`
+          : `<option value="${esc(o[0])}" ${String(state[d.key]) === String(o[0]) ? 'selected' : ''}>${esc(o[1])}</option>`)).join('')}</select></label>`;
+    };
+    const draw = () => {
+      const on = defs.filter(isOn);
+      box.innerHTML = `<div class="fbar">
+          <button type="button" class="btn sm ${on.length ? 'brand' : 'ghost'}" data-ftoggle aria-expanded="${open}">${icon('sliders', 'sm')}Filters${on.length ? ` <span class="fcount">${on.length}</span>` : ''}</button>
+          ${on.map((d) => `<span class="fchip">${esc(chipText(d))}<button type="button" data-fx="${d.key}" aria-label="Remove filter ${esc(d.label)}">${icon('x', 'sm')}</button></span>`).join('')}
+          ${on.length > 1 ? '<button type="button" class="linkish small" data-fall>Clear all</button>' : ''}</div>
+        <div class="fpanel" ${open ? '' : 'hidden'}>${defs.map(inputFor).join('')}</div>`;
+    };
+    box.addEventListener('click', (e) => {
+      if (e.target.closest('[data-ftoggle]')) { open = !open; draw(); return; }
+      const x = e.target.closest('[data-fx]');
+      const all = e.target.closest('[data-fall]');
+      if (!x && !all) return;
+      for (const d of defs) {
+        if (all || d.key === x.dataset.fx) { state[d.key] = ''; if (d.type === 'date') { state[`${d.key}_from`] = ''; state[`${d.key}_to`] = ''; } }
+      }
+      draw(); onChange();
+    });
+    box.addEventListener('change', (e) => {
+      const k = e.target.dataset.fk;
+      if (!k) return;
+      state[k] = e.target.value;
+      const d = defs.find((y) => y.key === k);
+      if (d && d.type === 'date') { const fd = e.target.closest('.field').querySelector('.fdates'); if (fd) fd.hidden = e.target.value !== 'custom'; }
+      // Keep the open panel as it is (so focus stays put); only the chips row is redrawn.
+      const panel = box.querySelector('.fpanel');
+      draw();
+      box.querySelector('.fpanel').replaceWith(panel);
+      onChange();
+    });
+    draw();
+    return { redraw: draw, active: () => defs.filter(isOn).length };
+  }
+  // Save the rows shown as a CSV file (opens in Excel).
+  function downloadCsv(name, header, rows) {
+    const cell = (v) => { const s = v == null ? '' : String(v); return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
+    const text = '﻿' + [header, ...rows].map((r) => r.map(cell).join(',')).join('\r\n');
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([text], { type: 'text/csv;charset=utf-8' }));
+    a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  }
+  const commOf = (price, type, val) => Math.max(0, Math.min(price, Math.round(type === 'percent' ? price * (Number(val) || 0) / 100 : Number(val) || 0)));
+
+  // ============================================================ OVERVIEW
+  // ---------- small SVG / HTML charts for the dashboard (colours follow the colour theme)
+  let gid = 0;
+  const shortMoney = (n) => { const v = Math.abs(n); const s = v >= 1e6 ? `${+(n / 1e6).toFixed(1)}M` : v >= 1e3 ? `${+(n / 1e3).toFixed(v >= 1e5 ? 0 : 1)}k` : String(Math.round(n)); return `${settings.currency} ${s}`; };
+  // Smooth path through points (Catmull-Rom turned into cubic curves).
+  function smoothPath(pts) {
+    if (pts.length < 2) return pts.length ? `M${pts[0][0]},${pts[0][1]}` : '';
+    let d = `M${pts[0][0]},${pts[0][1]}`;
+    for (let i = 0; i < pts.length - 1; i++) {
+      const p0 = pts[i - 1] || pts[i], p1 = pts[i], p2 = pts[i + 1], p3 = pts[i + 2] || p2;
+      const c1 = [p1[0] + (p2[0] - p0[0]) / 6, p1[1] + (p2[1] - p0[1]) / 6];
+      const c2 = [p2[0] - (p3[0] - p1[0]) / 6, p2[1] - (p3[1] - p1[1]) / 6];
+      d += ` C${c1[0].toFixed(1)},${c1[1].toFixed(1)} ${c2[0].toFixed(1)},${c2[1].toFixed(1)} ${p2[0]},${p2[1]}`;
+    }
+    return d;
+  }
+  function sparkSvg(values, color = 'var(--brand)') {
+    const W = 220, H = 56, vals = values.length ? values : [0, 0];
+    const max = Math.max(1, ...vals);
+    const pts = vals.map((v, i) => [+(i * (W / Math.max(1, vals.length - 1))).toFixed(1), +(H - 6 - (Math.max(0, v) / max) * (H - 18)).toFixed(1)]);
+    const id = `sg${++gid}`;
+    const line = smoothPath(pts);
+    return `<svg class="spark" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true">
+      <defs><linearGradient id="${id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${color}" stop-opacity=".28"/><stop offset="1" stop-color="${color}" stop-opacity="0"/></linearGradient></defs>
+      <path d="${line} L${W},${H} L0,${H} Z" fill="url(#${id})"/><path d="${line}" fill="none" stroke="${color}" stroke-width="2.2" vector-effect="non-scaling-stroke"/></svg>`;
+  }
+  function donutSvg(segs, center, sub) {
+    const R = 62, C = 2 * Math.PI * R, total = segs.reduce((s, x) => s + x.v, 0);
+    let off = 0;
+    const rings = total ? segs.map((s) => {
+      const len = (s.v / total) * C;
+      const gap = segs.filter((x) => x.v).length > 1 ? 3 : 0;
+      const el = `<circle class="seg" r="${R}" cx="85" cy="85" fill="none" stroke="${s.c}" stroke-width="22" stroke-dasharray="${Math.max(0, len - gap)} ${C}" stroke-dashoffset="${-off}" transform="rotate(-90 85 85)"><title>${esc(s.label)}</title></circle>`;
+      off += len;
+      return el;
+    }).join('') : '';
+    return `<svg class="donut" viewBox="0 0 170 170" role="img" aria-label="${esc(sub)}"><circle r="${R}" cx="85" cy="85" fill="none" stroke="var(--surface-2)" stroke-width="22"/>${rings}
+      <text class="d-total" x="85" y="88" text-anchor="middle">${esc(center)}</text><text class="d-sub" x="85" y="108" text-anchor="middle">${esc(sub)}</text></svg>`;
+  }
+  function lineSvg(labels, a, b) {
+    const W = 600, H = 220, L = 52, B = 26, T = 22;
+    const max = Math.max(4, ...a, ...b);
+    let nice = (() => { const p = 10 ** Math.floor(Math.log10(max)); for (const m of [1, 2, 2.5, 5, 10]) if (m * p >= max) return m * p; return 10 * p; })();
+    if (nice < 100) nice = Math.ceil(nice / 4) * 4; // whole-number grid lines on tiny scales
+    const x = (i) => L + (i * (W - L - 16)) / Math.max(1, labels.length - 1);
+    const y = (v) => T + (H - T - B) * (1 - Math.max(0, v) / nice);
+    let g = '';
+    for (let i = 0; i <= 4; i++) { const yy = T + (H - T - B) * (i / 4); g += `<line class="grid" x1="${L}" x2="${W - 8}" y1="${yy}" y2="${yy}"/><text x="${L - 8}" y="${yy + 4}" text-anchor="end">${esc(shortMoney(nice * (1 - i / 4)).replace(`${settings.currency} `, ''))}</text>`; }
+    labels.forEach((l, i) => { g += `<text x="${x(i)}" y="${H - 6}" text-anchor="middle">${esc(l)}</text>`; });
+    const pa = a.map((v, i) => [x(i), y(v)]), pb = b.map((v, i) => [x(i), y(v)]);
+    const id = `lg${++gid}`;
+    const last = pa[pa.length - 1];
+    const tip = shortMoney(a[a.length - 1]);
+    const tw = tip.length * 7 + 14;
+    return `<svg class="lchart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Revenue and profit by month">
+      <defs><linearGradient id="${id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="var(--brand)" stop-opacity=".22"/><stop offset="1" stop-color="var(--brand)" stop-opacity="0"/></linearGradient></defs>${g}
+      <path d="${smoothPath(pa)} L${last[0]},${H - B} L${L},${H - B} Z" fill="url(#${id})"/>
+      <path d="${smoothPath(pb)}" fill="none" stroke="var(--chart-2)" stroke-width="2.4" stroke-dasharray="6 5"/>
+      <path d="${smoothPath(pa)}" fill="none" stroke="var(--brand)" stroke-width="3"/>
+      ${pa.map(([px, py], i) => `<circle cx="${px}" cy="${py}" r="${i === pa.length - 1 ? 6 : 4}" fill="var(--surface)" stroke="var(--brand)" stroke-width="2.5"><title>${esc(labels[i])}: ${esc(money(a[i]))} sales, ${esc(money(b[i]))} profit</title></circle>`).join('')}
+      <g class="tip"><rect x="${Math.min(W - tw - 4, last[0] - tw / 2)}" y="${last[1] - 34}" width="${tw}" height="22" rx="7"/><text x="${Math.min(W - tw - 4, last[0] - tw / 2) + tw / 2}" y="${last[1] - 19}" text-anchor="middle">${esc(tip)}</text></g></svg>`;
+  }
+  const trendHtml = (c) => (c == null ? '<span class="trend flat">&mdash;</span>'
+    : `<span class="trend ${c > 0 ? 'up' : c < 0 ? 'down' : 'flat'}">${icon(c >= 0 ? 'trendUp' : 'trendDown')}${Math.abs(c)}%</span>`);
+  // Fill missing days/months with zeros so sparklines span the whole range.
+  function series(rows, key, dash) {
+    const by = new Map(rows.map((r) => [r.d, r[key] || 0]));
+    const out = [];
+    const pad = (n) => String(n).padStart(2, '0');
+    if (dash.range === 'all') return rows.map((r) => r[key] || 0);
+    const now = new Date();
+    const start = dash.range === 'month' ? new Date(now.getFullYear(), now.getMonth(), 1) : new Date(now.getFullYear(), now.getMonth(), now.getDate() - (dash.days - 1));
+    for (let d = new Date(start); d <= now; d.setDate(d.getDate() + 1)) out.push(by.get(`${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`) || 0);
+    return out;
+  }
+  const RANGES = [['7', 'Last 7 days'], ['30', 'Last 30 days'], ['90', 'Last 90 days'], ['month', 'This month'], ['all', 'All time']];
+
+  async function overview(view) {
+    shell.actions(`<button class="btn sm brand" data-new-product>${icon('plus', 'sm')}<span class="desktop-only">Add product</span></button>`);
+    const range = TN.store.get('ovRange', '30');
+    const o = await refreshBadges(range) || await api(`/api/admin/overview?range=${range}`);
+    const d = o.dash;
+    const vs = d.range === 'all' ? 'all time' : d.range === 'month' ? 'vs last month' : `vs previous ${d.days} days`;
+    const hour = new Date().getHours();
+    const hello = hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';
+
+    // Big amounts are shown short (Rs. 1.1M) so they fit; the exact amount is in the tooltip.
+    const kpiMoney = (n) => (Math.abs(n) >= 100000 ? shortMoney(n) : money(n));
+    const kpi = (label, val, change, ic, tone, pts, color, full, note, period = vs) => `<div class="kpi">
+      <div class="kpi-top"><span class="kpi-ic tone-${tone}">${icon(ic)}</span>
+        <div style="min-width:0"><div class="kpi-label">${label}</div>
+          <div class="kpi-row"><span class="kpi-val" title="${esc(full || val)}">${val}</span>${trendHtml(change)}</div>
+          <div class="kpi-sub">${note ? `${note}${period ? ' &middot; ' : ''}` : ''}${period}</div></div></div>
+      ${pts.length ? sparkSvg(pts, color) : ''}</div>`;
+
+    // Pipeline: every order placed in the range and how far it got.
+    const f = d.funnel;
+    const stages = [['Orders placed', f.placed || 0], ['Slip sent', f.slip || 0], ['Payment confirmed', f.paid || 0], ['Delivered', f.delivered || 0]];
+    const funnelHtml = `<div class="funnel">${stages.map(([label, n], i) => `<div class="fn-row">
+        <div class="fn-bar" style="width:${100 - i * 14}%;--k:${88 - i * 18}%"></div>
+        <div class="fn-meta"><b>${n}</b><span>${label}</span><em>${f.placed ? Math.round((n / f.placed) * 100) : 0}%</em></div></div>`).join('')}</div>`;
+
+    const st = d.by_status;
+    const bars = [['Waiting for payment', st.awaiting_payment || 0, 'var(--warn)'], ['To deliver', (st.in_progress || 0) + (st.paid || 0), 'var(--info)'],
+      ['Delivered', st.delivered || 0, 'var(--ok)'], ['Cancelled', st.cancelled || 0, 'var(--bad)']];
+    const barMax = Math.max(1, ...bars.map((b) => b[1]));
+    const barsHtml = `<div class="vbars">${bars.map(([label, n, c]) => `<div class="vbar"><b>${n}</b><span class="fill" style="--h:${Math.round((n / barMax) * 82)}%;--c:${c}"></span><small>${label}</small></div>`).join('')}</div>`;
+
+    const typeColors = { software: 'var(--brand)', website: 'var(--chart-2)', digital: 'var(--info)' };
+    const typeTotal = d.by_type.reduce((s, t) => s + t.sales, 0);
+    const segs = ['software', 'website', 'digital'].map((t) => { const row = d.by_type.find((x) => x.type === t) || { sales: 0, qty: 0 }; return { label: TN.TYPE_LABEL[t], v: row.sales, qty: row.qty, c: typeColors[t] }; });
+    const donutHtml = `<div class="donut-wrap">${donutSvg(segs, typeTotal ? shortMoney(typeTotal).replace(`${settings.currency} `, '') : '0', `${settings.currency} sales`)}
+      <div class="legend-list">${segs.map((s) => `<div><i style="background:${s.c}"></i><span><b>${esc(s.label)}</b><small>${esc(money(s.v))} &middot; ${s.qty} sold</small></span><em>${typeTotal ? Math.round((s.v / typeTotal) * 100) : 0}%</em></div>`).join('')}</div></div>`;
+
+    // Last 6 months (fill gaps).
+    const months = [];
+    const now = new Date();
+    for (let i = 5; i >= 0; i--) { const m = new Date(now.getFullYear(), now.getMonth() - i, 1); months.push({ key: `${m.getFullYear()}-${String(m.getMonth() + 1).padStart(2, '0')}`, label: m.toLocaleDateString('en-GB', { month: 'short' }) }); }
+    const mBy = new Map(d.monthly.map((m) => [m.m, m]));
+    const lineHtml = lineSvg(months.map((m) => m.label), months.map((m) => (mBy.get(m.key) || {}).rev || 0), months.map((m) => (mBy.get(m.key) || {}).profit || 0));
+
+    const todos = [];
+    if (o.slips_to_check) todos.push(['#orders', `Check ${o.slips_to_check} payment slip${o.slips_to_check === 1 ? '' : 's'}`, 'Confirm the money is in your bank, then press Payment received', 'Now', true]);
+    if (o.to_deliver) todos.push(['#orders', `Deliver ${o.to_deliver} order${o.to_deliver === 1 ? '' : 's'}`, 'Paid websites and manual items', 'Today', true]);
+    if (o.pending_agents) todos.push(['#agents', `Approve ${o.pending_agents} new agent${o.pending_agents === 1 ? '' : 's'}`, 'They are waiting to start selling', 'Today', false]);
+    for (const k of o.low_keys.slice(0, 3)) todos.push(['#products', `Add keys for ${k.name}`, k.keys ? `Only ${k.keys} left` : 'Sold out until you add more', k.keys ? `${k.keys} left` : 'Sold out', !k.keys]);
+    if (o.commission_owed > 0) todos.push(['#payouts', `Pay agents ${money(o.commission_owed)}`, 'Commission earned on delivered orders', 'This week', false]);
+    const todoHtml = todos.length ? `<div class="todo">${todos.map(([href, t, s, when, hot]) => `<a href="${href}"><span class="box"></span><span><b>${esc(t)}</b><small>${esc(s)}</small></span><span class="when ${hot ? 'hot' : ''}">${esc(when)}</span></a>`).join('')}</div>`
+      : `<div class="ov-empty">${icon('check', 'lg')}<b>All done</b>Nothing is waiting for you.</div>`;
+
+    const recentHtml = d.recent.length ? `<div class="table-scroll"><table class="ptable"><thead><tr><th>Order</th><th>Customer</th><th class="num">Value</th><th>Status</th></tr></thead><tbody>
+      ${d.recent.map((r) => `<tr class="go" data-go-order="${esc(r.order_no)}"><td><b>${esc(r.order_no)}</b><div class="small muted">${TN.fmtDate(r.created_at)}</div></td><td>${esc(r.customer_name)}${r.agent_name ? `<div class="small muted">via ${esc(r.agent_name)}</div>` : ''}</td>
+        <td class="num">${money(r.total)}</td><td>${TN.statusPill(r.status)}</td></tr>`).join('')}</tbody></table></div>`
+      : `<div class="ov-empty">${icon('receipt', 'lg')}<b>No orders yet</b>New orders will appear here.</div>`;
+
+    const topProducts = o.top_products || [];
+    const topProductMax = Math.max(1, ...topProducts.map((p) => p.rev));
+    const topProductsHtml = topProducts.length ? `<div class="admin-product-list">${topProducts.map((p, i) => `<div class="admin-product">
+      <span class="admin-product-rank">${i + 1}</span><span class="admin-product-info"><b>${esc(p.name)}</b><small>${p.qty} sold</small><span class="admin-product-track"><i style="width:${Math.round((p.rev / topProductMax) * 100)}%"></i></span></span>
+      <strong>${money(p.rev)}</strong></div>`).join('')}</div>`
+      : `<div class="ov-empty">${icon('tag', 'lg')}<b>No products sold yet</b>Sales will appear here.</div>`;
+
+    const customerMap = new Map();
+    d.recent.forEach((order) => {
+      const name = order.customer_name || 'Customer';
+      const email = order.email || '';
+      const key = (email || name).trim().toLowerCase();
+      const customer = customerMap.get(key) || { name, email, orders: 0, latest: order.created_at };
+      customer.orders += 1;
+      customerMap.set(key, customer);
+    });
+    const recentCustomers = [...customerMap.values()].slice(0, 5);
+    const recentCustomersHtml = recentCustomers.length ? `<div class="admin-customer-list">${recentCustomers.map((customer) => `<div class="admin-customer">
+      <span class="avatar">${esc(TN.initials(customer.name))}</span><span class="admin-customer-info"><b>${esc(customer.name)}</b><small>${esc(customer.email || `${customer.orders} recent order${customer.orders === 1 ? '' : 's'}`)}</small></span>
+      <small class="admin-customer-time">${TN.timeAgo(customer.latest)}</small></div>`).join('')}</div>`
+      : `<div class="ov-empty">${icon('users', 'lg')}<b>No customers yet</b>New customers will appear here.</div>`;
+
+    const teamMax = Math.max(1, ...d.team.map((t) => t.sales));
+    const LEVEL = { 1: 'Main agent', 2: 'Sub-agent', 3: 'Sub-sub-agent' };
+    const teamHtml = d.team.length ? `<div class="table-scroll"><table class="ptable"><thead><tr><th>Agent</th><th class="num">Orders</th><th class="num">Sales</th><th class="num">Earned</th><th>Share</th></tr></thead><tbody>
+      ${d.team.map((t) => `<tr class="go" data-go-agent="${esc(t.agent_code)}"><td><div class="who"><span class="avatar lv-${t.level || 1}">${esc(TN.initials(t.name))}</span><span><b>${esc(t.name)}</b><div class="small lv-text-${t.level || 1}">${LEVEL[t.level] || 'Agent'}</div></span></div></td>
+        <td class="num">${t.orders}</td><td class="num">${money(t.sales)}</td><td class="num">${money(t.earned)}</td>
+        <td><div class="bar-track"><i style="width:${Math.round((t.sales / teamMax) * 100)}%"></i></div></td></tr>`).join('')}</tbody></table></div>`
+      : `<div class="ov-empty">${icon('users', 'lg')}<b>No active agents yet</b></div>`;
+
+    const FEED = { order: ['receipt', 'brand'], slip: ['bank', 'warn'], delivered: ['check', 'ok'], agent: ['users', 'info'], payout: ['wallet', 'accent'] };
+    const feedHtml = d.activity.length ? `<div class="feed">${d.activity.map((a) => `<div class="feed-item"><span class="feed-ic tone-${FEED[a.kind][1]}">${icon(FEED[a.kind][0], 'sm')}</span>
+      <div style="min-width:0"><b>${esc(a.who)}</b><small>${TN.timeAgo(a.t)}</small><p>${esc(a.what)}${a.amount ? ` &middot; ${esc(money(a.amount))}` : ''}</p></div></div>`).join('')}</div>`
+      : `<div class="ov-empty">${icon('clock', 'lg')}<b>No activity yet</b></div>`;
+
+    view.innerHTML = `
+      <div class="ov-head"><div><h2>${hello}, ${esc(user.name.split(' ')[0])} 👋</h2><p>Here's how your store is doing, ${esc(d.label)}.</p></div>
+        <label class="range-select">${icon('calendar', 'sm')}<span class="sr-only">Date range</span><select id="ovRange">${RANGES.map(([k, l]) => `<option value="${k}" ${k === d.range ? 'selected' : ''}>${l}</option>`).join('')}</select></label></div>
+      <div class="kpis">
+        ${kpi('Orders', String(d.kpis.orders.value), d.kpis.orders.change, 'receipt', 'info', series(d.spark, 'n', d), 'var(--info)')}
+        ${kpi('Revenue', kpiMoney(d.kpis.revenue.value), d.kpis.revenue.change, 'cash', 'ok', series(d.spark, 'rev', d), 'var(--ok)', money(d.kpis.revenue.value), 'paid orders')}
+        ${kpi('Customers', String(o.total_customers), null, 'users', 'accent', [], 'var(--chart-2)', '', 'all time', '')}
+        ${kpi('Active agents', String(o.active_agents), null, 'users', 'brand', [], 'var(--brand)', '', 'currently active', '')}
+      </div>
+      <div class="ov-grid g-dashboard">
+        <section class="panel"><div class="panel-head"><h3>Sales overview</h3><div class="legend"><span><i style="background:var(--brand)"></i>Revenue</span><span><i style="background:var(--chart-2)"></i>Profit</span></div></div>${lineHtml}</section>
+        <section class="panel"><div class="panel-head"><h3>Top products</h3><a href="#products" class="link-arrow">View all ${icon('arrowRight', 'sm')}</a></div>${topProductsHtml}</section>
+      </div>
+      <div class="ov-grid g-dashboard-bottom">
+        <section class="panel"><div class="panel-head"><h3>Recent orders</h3><a href="#orders" class="link-arrow">View all ${icon('arrowRight', 'sm')}</a></div>${recentHtml}</section>
+        <section class="panel"><div class="panel-head"><h3>Recent customers</h3><a href="#orders" class="link-arrow">View orders ${icon('arrowRight', 'sm')}</a></div>${recentCustomersHtml}</section>
+      </div>
+      <div class="ov-grid g2">
+        <section class="panel"><div class="panel-head"><h3>Order pipeline</h3><span class="small muted">Value <b class="tnum" style="color:var(--ink)">${money(f.value)}</b></span></div>${funnelHtml}</section>
+        <section class="panel"><div class="panel-head"><h3>Orders by status</h3><span class="small muted">${esc(d.label)}</span></div>${barsHtml}</section>
+      </div>
+      <div class="ov-grid g-wide">
+        <section class="panel"><div class="panel-head"><h3>Sales by type</h3><span class="small muted">${esc(d.label)}</span></div>${donutHtml}</section>
+        <section class="panel"><div class="panel-head"><h3>To do</h3><span class="small muted">${todos.length} item${todos.length === 1 ? '' : 's'}</span></div>${todoHtml}</section>
+      </div>
+      <div class="ov-grid g-team">
+        <section class="panel"><div class="panel-head"><h3>Team performance</h3><a href="#agents" class="link-arrow">All agents ${icon('arrowRight', 'sm')}</a></div>${teamHtml}</section>
+        <section class="panel"><div class="panel-head"><h3>Activity</h3><span class="small muted">Latest</span></div>${feedHtml}</section>
+      </div>`;
+    $('#ovRange').addEventListener('change', (e) => { TN.store.set('ovRange', e.target.value); overview(view); });
+    view.querySelectorAll('[data-go-order]').forEach((r) => r.addEventListener('click', () => goSearch('orders', r.dataset.goOrder)));
+    view.querySelectorAll('[data-go-agent]').forEach((r) => r.addEventListener('click', () => goSearch('agents', r.dataset.goAgent)));
+  }
+
+  // ============================================================ ORDERS
+  const ORDER_TABS = [['', 'All'], ['slip', 'Slip to check'], ['awaiting_payment', 'Waiting for payment'], ['in_progress', 'To deliver'], ['delivered', 'Delivered'], ['cancelled', 'Cancelled']];
+
+  async function orders(view) {
+    const [first, agentList, prodList] = await Promise.all([api('/api/admin/orders'), api('/api/admin/agents').catch(() => []), api('/api/admin/products').catch(() => [])]);
+    let data = first;
+    let filter = data.counts.slip ? 'slip' : (data.counts.in_progress ? 'in_progress' : '');
+    let q = '';
+    // More filters: date, agent (one agent, or a leader with their whole team), product, the agent's district, direct/agent sales.
+    const fs = { date: '', date_from: '', date_to: '', agent: '', product: '', dist: '', kind: '' };
+    const kidsAll = childrenMap(agentList);
+    const teamIds = (id) => new Set([id, ...descendants(id, kidsAll).map((x) => x.a.id)]);
+    const leaders = agentList.filter((a) => (kidsAll.get(a.id) || []).length).sort((a, b) => a.level - b.level || a.name.localeCompare(b.name));
+    const productNames = [...new Set([...prodList.map((p) => p.name), ...data.orders.flatMap((o) => o.items.map((i) => i.product_name))])].sort();
+    const agentDists = [...new Set(agentList.map((a) => a.district).filter(Boolean))];
+    view.innerHTML = `<div class="chips" id="chips" style="margin-bottom:14px"></div>
+      <div class="toolbar"><div class="input-group">${icon('search', 'sm')}<input class="input" id="q" type="search" placeholder="Order no, customer, phone, email or agent" aria-label="Search orders"></div></div>
+      <div id="fbox"></div><div id="fsum"></div>
+      <div id="list"></div>`;
+    let span = null;
+    const load = async () => {
+      const qs = span ? `?${new URLSearchParams({ ...(span.from ? { from: span.from } : {}), ...(span.to ? { to: span.to } : {}) })}` : '';
+      data = await api(`/api/admin/orders${qs}`);
+    };
+    const reload = async () => { await load(); render(); refreshBadges(); };
+    const fb = filterBar($('#fbox'), [
+      { key: 'date', label: 'Date', type: 'date' },
+      { key: 'agent', label: 'Agent', all: 'Any agent', options: [
+        ...(leaders.length ? [{ group: 'Whole team (leader + everyone under them)', items: leaders.map((a) => [`t${a.id}`, `${a.name} + team`]) }] : []),
+        { group: 'One agent only', items: agentList.slice().sort((a, b) => a.name.localeCompare(b.name)).map((a) => [`a${a.id}`, `${a.name} (${a.agent_code})`]) }] },
+      { key: 'kind', label: 'Sold by', all: 'Anyone', options: [['direct', 'Direct (no agent)'], ['agent', 'Through an agent']] },
+      { key: 'product', label: 'Product', all: 'Any product', options: productNames.map((n) => [n, n]) },
+      { key: 'dist', label: "Agent's district", all: 'Any district', options: TN.DISTRICTS.filter((d) => agentDists.includes(d)).map((d) => [d, d]) },
+    ], fs, async () => {
+      const next = dateSpan(fs.date, fs.date_from, fs.date_to);
+      if (JSON.stringify(next) !== JSON.stringify(span)) { span = next; $('#list').innerHTML = '<div class="skel" style="height:220px;border-radius:18px"></div>'; await load(); }
+      render();
+    });
+    const match = (o) => !filter || (filter === 'slip' ? o.status === 'awaiting_payment' && o.slip : filter === 'in_progress' ? ['paid', 'in_progress'].includes(o.status) : o.status === filter);
+    const nextStep = (o) => (o.status === 'awaiting_payment' ? (o.slip ? `<span class="badge warn">${icon('bank', 'sm')}Check slip</span>` : '<span class="badge">No slip yet</span>')
+      : ['paid', 'in_progress'].includes(o.status) ? `<span class="badge info">${icon('code', 'sm')}Deliver</span>` : '');
+    // Everything except the status tabs (so the tab counts show what each tab would hold).
+    const passes = (o) => {
+      const s = q.trim().toLowerCase();
+      if (s && !`${o.order_no} ${o.customer_name} ${o.phone} ${o.email} ${o.agent_name || ''} ${o.agent_code || ''}`.toLowerCase().includes(s)) return false;
+      if (!inSpan(o.created_at, span)) return false;
+      if (fs.kind === 'direct' && o.agent_id) return false;
+      if (fs.kind === 'agent' && !o.agent_id) return false;
+      if (fs.agent) {
+        const id = Number(fs.agent.slice(1));
+        if (fs.agent[0] === 'a' ? o.agent_id !== id : !teamIds(id).has(o.agent_id)) return false;
+      }
+      if (fs.product && !o.items.some((i) => i.product_name === fs.product)) return false;
+      if (fs.dist && o.agent_district !== fs.dist) return false;
+      return true;
+    };
+    let shown = [];
+
+    function render() {
+      const base = data.orders.filter(passes);
+      const cnt = { '': base.length, slip: 0, awaiting_payment: 0, in_progress: 0, delivered: 0, cancelled: 0 };
+      for (const o of base) {
+        if (o.status === 'awaiting_payment' && o.slip) cnt.slip++;
+        if (['paid', 'in_progress'].includes(o.status)) cnt.in_progress++; else if (cnt[o.status] !== undefined) cnt[o.status]++;
+      }
+      $('#chips').innerHTML = ORDER_TABS.map(([k, l]) => `<button class="chip ${filter === k ? 'active' : ''}" data-f="${k}">${l} <span class="count">${cnt[k]}</span></button>`).join('');
+      const rows = base.filter(match);
+      shown = rows;
+      // Totals of what is shown (cancelled orders count, but not their money).
+      const live = rows.filter((o) => o.status !== 'cancelled');
+      const sum = (f) => live.reduce((t, o) => t + f(o), 0);
+      $('#fsum').innerHTML = rows.length ? `<div class="fsum"><span><b>${rows.length}</b> order${rows.length === 1 ? '' : 's'}</span>
+          <span>Sales <b>${money(sum((o) => o.total))}</b></span><span>Profit <b style="color:var(--ok)">${money(sum((o) => o.profit))}</b></span>
+          <span>Commission <b>${money(sum((o) => o.total_commission))}</b></span>
+          ${data.limited ? '<span class="small muted">Newest 2,000 only: pick a date range to see older orders</span>' : ''}
+          <span class="spacer"></span><button type="button" class="btn sm ghost" id="csv">${icon('download', 'sm')}Export CSV</button></div>` : '';
+      if (!rows.length) { $('#list').innerHTML = `<div class="empty card"><div class="ei">${icon('receipt', 'lg')}</div><b>No orders here</b>${fb.active() || q ? 'Try removing a filter.' : ''}</div>`; return; }
+      $('#list').innerHTML = `<div class="table-wrap d-only"><table class="t"><thead><tr><th>Order</th><th>Customer</th><th>Items</th><th>Agent</th><th class="num">Total</th><th class="num">Profit</th><th>Status</th></tr></thead><tbody>
+        ${rows.map((o) => `<tr class="clickable" data-open="${o.id}"><td><b>${esc(o.order_no)}</b><div class="small muted">${TN.fmtDate(o.created_at, true)}</div></td>
+          <td>${esc(o.customer_name)}<div class="small muted">${esc(o.phone)}</div></td>
+          <td class="small">${o.items.map((i) => `${esc(i.product_name)} <span class="muted">${esc(i.plan_name)}${i.qty > 1 ? ` &times;${i.qty}` : ''}</span>`).join('<br>')}</td>
+          <td>${o.agent_name ? `${esc(o.agent_name)}<div class="small muted">${esc(o.agent_code)}</div>` : '<span class="muted small">Direct</span>'}</td>
+          <td class="num"><b>${money(o.total)}</b></td>
+          <td class="num"><b style="color:${o.status === 'cancelled' ? 'var(--ink-3)' : 'var(--ok)'}">${money(o.profit)}</b></td>
+          <td><div class="stack" style="gap:4px">${TN.statusPill(o.status)}${nextStep(o)}</div></td></tr>`).join('')}</tbody></table></div>
+        <div class="m-list m-only">${rows.map((o) => `<div class="m-item" data-open="${o.id}" style="cursor:pointer"><div class="grow"><b>${esc(o.customer_name)}</b>
+          <small>${esc(o.order_no)} &middot; ${TN.timeAgo(o.created_at)}${o.agent_name ? ` &middot; ${esc(o.agent_name)}` : ''}</small>
+          <div class="row wrap-row" style="margin-top:6px;gap:6px">${TN.statusPill(o.status)}${nextStep(o)}</div></div>
+          <div class="end"><b class="tnum">${money(o.total)}</b><div class="small" style="color:var(--ok);font-weight:700">+${money(o.profit)}</div></div></div>`).join('')}</div>`;
+    }
+
+    async function act(o, action, extra, m) {
+      try {
+        const r = await api(`/api/admin/orders/${o.id}`, { method: 'PUT', body: { action, ...extra } });
+        const msg = action === 'confirm_payment' ? (r.status === 'delivered' ? 'Payment confirmed. Keys sent to the order page.' : 'Payment confirmed. Now deliver the work.')
+          : action === 'deliver' ? 'Marked as delivered' : action === 'cancel' ? 'Order cancelled' : 'Saved';
+        if (r.email_error) toast(`${msg} The customer email failed: ${r.email_error}`, 'error');
+        else toast(r.emailed ? `${msg} The customer was emailed.` : msg);
+        if (m) m.close();
+        await reload();
+        const fresh = data.orders.find((x) => x.id === o.id);
+        if (fresh && action !== 'cancel') openOrder(fresh);
+      } catch (e) { toast(e.message, 'error'); }
+    }
+
+    function openOrder(o) {
+      const fullLink = `${location.origin}${o.link}`;
+      const hasManual = o.items.some((i) => i.delivery_mode === 'manual');
+      const allAuto = !hasManual;
+      const waText = o.status === 'delivered'
+        ? `Hi ${o.customer_name}, your ${settings.store_name} order ${o.order_no} is ready. Open it here: ${fullLink}`
+        : o.status === 'awaiting_payment'
+          ? `Hi ${o.customer_name}, thanks for your order ${o.order_no} (${money(o.total)}). Please pay by bank transfer and upload the slip here: ${fullLink}`
+          : `Hi ${o.customer_name}, we got your payment for order ${o.order_no}. We are working on it. You can follow it here: ${fullLink}`;
+      const itemsHtml = o.items.map((i) => `<div style="padding:12px 0;border-bottom:1px solid var(--line)">
+          <div class="row" style="align-items:flex-start"><div style="flex:1;min-width:0"><b>${esc(i.product_name)}</b> <span class="muted small">${esc(i.plan_name)} &times; ${i.qty}</span>
+            <div class="small muted">${i.delivery_mode === 'auto' ? `${icon('key', 'sm')} Auto delivery from key list` : `${icon('code', 'sm')} You deliver`}</div></div>
+          <div class="small" style="text-align:right">${money(i.unit_price * i.qty)}<div class="muted">cost ${money(i.unit_cost * i.qty)} &middot; comm. ${money(i.unit_commission * i.qty)}</div></div></div>
+          ${i.requirements ? `<div class="notice" style="margin-top:8px;padding:10px 12px">${icon('info', 'sm')}<div class="small" style="white-space:pre-line"><b>Customer's project details:</b><br>${esc(i.requirements)}</div></div>` : ''}
+          ${i.delivered ? `<div class="key-box" style="margin-top:8px"><pre>${esc(i.delivered)}</pre></div>` : ''}</div>`).join('');
+      const deliverBox = ['paid', 'in_progress', 'delivered'].includes(o.status) && hasManual || o.status === 'delivered'
+        ? `<label class="field" style="margin-top:14px"><span>Delivery message to the customer <span class="hint">(website link, logins, download link, instructions)</span></span>
+            <textarea class="textarea" id="dNote" style="min-height:110px" placeholder="Your website is live: https://...&#10;Admin login: ...">${esc(o.delivery_note)}</textarea></label>` : '';
+
+      let foot = '<button class="btn ghost" data-close>Close</button>';
+      if (o.status === 'awaiting_payment') {
+        foot = `<button class="btn danger" data-act="cancel">Cancel order</button><span class="spacer"></span>
+          <button class="btn primary" data-act="confirm_payment">${icon('check', 'sm')}${allAuto ? 'Payment received: send keys' : 'Payment received'}</button>`;
+      } else if (['paid', 'in_progress'].includes(o.status)) {
+        foot = `<button class="btn danger" data-act="cancel">Cancel order</button><span class="spacer"></span><button class="btn primary" data-act="deliver">${icon('check', 'sm')}Mark as delivered</button>`;
+      } else if (o.status === 'delivered') {
+        foot = '<span class="spacer"></span><button class="btn ghost" data-close>Close</button><button class="btn primary" data-act="note">Save message</button>';
+      }
+
+      const m = TN.modal({
+        title: `Order ${o.order_no}`, wide: true,
+        body: `<div class="dash-grid" style="margin-top:0">
+          <div>
+            <div class="row wrap-row">${TN.statusPill(o.status)}<span class="muted small">${TN.fmtDate(o.created_at, true)}</span></div>
+            <div style="margin-top:6px">${itemsHtml}</div>
+            <div class="calc" style="margin-top:14px">
+              <div class="sum-row"><span>Total paid by customer</span><b>${money(o.total)}</b></div>
+              <div class="sum-row"><span class="muted">&minus; Cost</span><span>${money(o.total_cost)}</span></div>
+              <div class="sum-row"><span class="muted">&minus; Agent commission</span><span>${money(o.total_commission)}</span></div>
+              <div class="sum-row total"><span>Your profit</span><span style="color:var(--ok)">${money(o.profit)}</span></div>
+            </div>
+            ${deliverBox}
+            ${o.notes ? `<div class="notice" style="margin-top:12px">${icon('info', 'sm')}<div class="small"><b>Customer note:</b> ${esc(o.notes)}</div></div>` : ''}
+          </div>
+          <div class="stack">
+            <div class="card" style="padding:18px"><h3>Payment slip</h3>
+              ${o.slip ? `<a href="${esc(o.slip)}" target="_blank" rel="noopener"><img class="slip-thumb" src="${esc(o.slip)}" alt="Payment slip"></a>
+                <p class="small muted" style="margin:8px 0 0">Check the amount (${money(o.total)}) against your bank before confirming. Tap the photo to open it full size.</p>`
+                : `<p class="muted small" style="margin:0">${o.status === 'awaiting_payment' ? 'No slip uploaded yet. You can still confirm if you see the money in your bank.' : 'No slip was uploaded.'}</p>`}</div>
+            <div class="card" style="padding:18px"><h3>Customer</h3>
+              <div class="stack small"><div><b>${esc(o.customer_name)}</b></div>
+              <div>${icon('phoneCall', 'sm')} <a href="tel:${esc(o.phone)}">${esc(o.phone)}</a></div>
+              <div>${icon('receipt', 'sm')} <a href="mailto:${esc(o.email)}">${esc(o.email)}</a></div></div>
+              <div class="row wrap-row" style="margin-top:12px">
+                <a class="btn sm brand" target="_blank" rel="noopener" href="https://wa.me/${waPhone(o.phone)}?text=${encodeURIComponent(waText)}">${icon('whatsapp', 'sm')}WhatsApp order link</a>
+                <button class="btn sm ghost" data-copy-link>${icon('link', 'sm')}Copy order link</button></div></div>
+            <div class="card" style="padding:18px"><h3>Agent commission</h3>${o.agent_name ? `<b>${esc(o.agent_name)}</b> <span class="code-pill" style="font-size:12px;padding:3px 8px">${esc(o.agent_code)}</span>
+              <div class="list-rows small" style="margin-top:8px">${o.splits.map((s) => `<div><span style="flex:1">${esc(s.name)} <span class="muted">&middot; ${s.role === 'seller' ? 'seller' : s.role === 'parent' ? 'team leader' : 'top leader'}</span></span><b class="tnum">${money(s.amount)}</b></div>`).join('')}</div>
+              <p class="small muted" style="margin:6px 0 0">Total ${money(o.total_commission)} ${o.status === 'delivered' ? 'is earned' : o.status === 'cancelled' ? 'is void' : 'becomes earned when delivered'}.</p>` : '<p class="muted small" style="margin:0">Direct sale, no commission.</p>'}</div>
+          </div></div>`,
+        foot,
+      });
+      $('[data-copy-link]', m.el).onclick = () => TN.copyText(fullLink);
+      $$('[data-act]', m.el).forEach((b) => b.addEventListener('click', async () => {
+        const a = b.dataset.act;
+        if (a === 'cancel' && !(await TN.confirmBox(`Cancel order ${o.order_no}? The agent will not get commission. Keys already shown to the customer stay with them.`, { okText: 'Cancel order', danger: true }))) return;
+        if (a === 'confirm_payment' && !(await TN.confirmBox(`Did you receive ${money(o.total)} in your bank for ${o.order_no}?${allAuto ? ' Keys will be shown to the customer right away.' : ''}`, { okText: 'Yes, payment received' }))) return;
+        const note = $('#dNote', m.el);
+        TN.setBusy(b, true);
+        await act(o, a, { delivery_note: note ? note.value : '' }, m);
+        TN.setBusy(b, false);
+      }));
+    }
+
+    $('#chips').addEventListener('click', (e) => { const c = e.target.closest('[data-f]'); if (c) { filter = c.dataset.f; render(); } });
+    $('#q').addEventListener('input', TN.debounce((e) => { q = e.target.value; render(); }, 150));
+    $('#list').addEventListener('click', (e) => {
+      const r = e.target.closest('[data-open]'); if (r) openOrder(data.orders.find((o) => o.id === Number(r.dataset.open)));
+    });
+    $('#fsum').addEventListener('click', (e) => {
+      if (!e.target.closest('#csv')) return;
+      downloadCsv(`orders-${ymd(new Date())}.csv`,
+        ['Order', 'Date', 'Status', 'Customer', 'Phone', 'Email', 'Agent', 'Agent code', "Agent's district", 'Items', 'Total', 'Cost', 'Commission', 'Profit'],
+        shown.map((o) => [o.order_no, o.created_at, TN.STATUS_LABEL[o.status] || o.status, o.customer_name, o.phone, o.email, o.agent_name || 'Direct', o.agent_code || '', o.agent_district || '',
+          o.items.map((i) => `${i.product_name} (${i.plan_name}) x${i.qty}`).join('; '), o.total, o.total_cost, o.total_commission, o.status === 'cancelled' ? 0 : o.profit]));
+    });
+    // Coming from the top search or the dashboard: show all orders matching it, and open it if it is one order.
+    const fromSearch = takeQuery();
+    if (fromSearch) {
+      q = fromSearch; filter = ''; $('#q').value = fromSearch;
+      const exact = data.orders.find((o) => o.order_no === fromSearch);
+      render();
+      if (exact) openOrder(exact);
+      return;
+    }
+    render();
+  }
+
+  // ============================================================ PRODUCTS
+  let catCache = null;
+  async function getCats(force) { if (!catCache || force) catCache = await api('/api/admin/categories'); return catCache; }
+
+  async function products(view) {
+    shell.actions(`<button class="btn sm ghost" id="loadDemoP">${icon('sparkle', 'sm')}<span class="desktop-only">Load demo products</span></button>
+      <button class="btn sm brand" data-new-product>${icon('plus', 'sm')}<span class="desktop-only">Add product</span></button>`);
+    let list = await api('/api/admin/products');
+    const demoBtn = $('#loadDemoP');
+    if (demoBtn) demoBtn.onclick = async () => {
+      TN.setBusy(demoBtn, true, 'Adding...');
+      try {
+        const r = await api('/api/admin/products/demo', { method: 'POST', body: {} });
+        toast(r.count ? `Added ${r.count} demo product${r.count === 1 ? '' : 's'}` : 'All demo products are already in your store');
+        shell.refresh();
+      } catch (ex) { toast(ex.message || 'Could not load demo products', 'error'); TN.setBusy(demoBtn, false); }
+    };
+    const cats = await getCats(true);
+    const state = { q: '', type: '', show: '' };
+    view.innerHTML = `<div class="toolbar">
+        <div class="input-group">${icon('search', 'sm')}<input class="input" id="q" type="search" placeholder="Search products" aria-label="Search"></div>
+        <select class="select" id="type" aria-label="Type"><option value="">All types</option><option value="software">Software</option><option value="website">Websites</option><option value="digital">Downloads</option></select>
+        <select class="select" id="show" aria-label="Show"><option value="">All</option><option value="active">Visible</option><option value="hidden">Hidden</option><option value="low">Low on keys</option></select>
+      </div><div id="pfbox"></div><div id="psum"></div><div id="list"></div>`;
+    const lowKeys = (p) => p.delivery_mode === 'auto' && p.plans.some((pl) => pl.active && pl.available !== null && pl.available <= 2);
+    // More filters: category, price, stock, featured/video, and sorting.
+    const pr = { cat: '', price: '', stock: '', extra: '', sort: '' };
+    const fromPrice = (p) => (p.plans.length ? Math.min(...p.plans.map((x) => x.price)) : 0);
+    const soldOut = (p) => p.delivery_mode === 'auto' && p.plans.filter((pl) => pl.active).every((pl) => pl.available !== null && pl.available <= 0);
+    const PRICE_BANDS = [['0-2000', 'Under 2,000'], ['2000-10000', '2,000 - 10,000'], ['10000-50000', '10,000 - 50,000'], ['50000-', '50,000 and up']];
+    const extraOkP = (p) => {
+      if (pr.cat && String(p.category_id || '') !== pr.cat) return false;
+      if (pr.price) { const [lo, hi] = pr.price.split('-').map((x) => (x === '' ? null : Number(x))); const v = fromPrice(p); if (v < lo || (hi != null && v >= hi)) return false; }
+      if (pr.stock === 'in' && soldOut(p)) return false;
+      if (pr.stock === 'out' && !soldOut(p)) return false;
+      if (pr.stock === 'low' && !lowKeys(p)) return false;
+      if (pr.stock === 'manual' && p.delivery_mode !== 'manual') return false;
+      if (pr.extra === 'featured' && !p.featured) return false;
+      if (pr.extra === 'video' && !p.video) return false;
+      if (pr.extra === 'novideo' && p.video) return false;
+      if (pr.extra === 'noimage' && p.images.length) return false;
+      return true;
+    };
+    const bestProfit = (p) => Math.max(...p.plans.map((x) => x.profit), 0);
+    const SORTS = { sold: (a, b) => b.sold - a.sold, newest: (a, b) => b.id - a.id, name: (a, b) => a.name.localeCompare(b.name),
+      cheap: (a, b) => fromPrice(a) - fromPrice(b), dear: (a, b) => fromPrice(b) - fromPrice(a), profit: (a, b) => bestProfit(b) - bestProfit(a) };
+    const pfb = filterBar($('#pfbox'), [
+      { key: 'cat', label: 'Category', all: 'Any category', options: [...cats.map((c) => [String(c.id), c.name]), ['', 'No category']].filter(([k]) => k) },
+      { key: 'price', label: 'Price (from)', all: 'Any price', options: PRICE_BANDS.map(([k, l]) => [k, `${settings.currency} ${l}`]) },
+      { key: 'stock', label: 'Stock', all: 'Any', options: [['in', 'Has stock'], ['out', 'Sold out'], ['low', 'Low on keys (2 or less)'], ['manual', 'You deliver (no keys)']] },
+      { key: 'extra', label: 'Shows', all: 'Anything', options: [['featured', 'Featured on home page'], ['video', 'Has a video'], ['novideo', 'No video'], ['noimage', 'No photos']] },
+      { key: 'sort', label: 'Sort by', all: 'Newest first', options: [['sold', 'Best selling'], ['profit', 'Most profit'], ['cheap', 'Price: low to high'], ['dear', 'Price: high to low'], ['name', 'Name A-Z']] },
+    ], pr, () => render());
+    const keySummary = (p) => {
+      if (p.delivery_mode !== 'auto') return '<span class="badge">You deliver</span>';
+      const n = p.plans.reduce((s, pl) => s + (pl.available || 0), 0);
+      return `<button class="btn sm ${lowKeys(p) ? 'danger' : 'ghost'}" data-keys="${p.id}">${icon('key', 'sm')}${n} key${n === 1 ? '' : 's'}</button>`;
+    };
+    const render = () => {
+      const q = state.q.toLowerCase();
+      const rows = list.filter((p) => (!state.type || p.type === state.type) && (!q || `${p.name} ${p.brand}`.toLowerCase().includes(q))
+        && (state.show !== 'active' || p.active) && (state.show !== 'hidden' || !p.active) && (state.show !== 'low' || lowKeys(p)) && extraOkP(p));
+      if (pr.sort && SORTS[pr.sort]) rows.sort(SORTS[pr.sort]);
+      const filtered = state.q || state.type || state.show || pfb.active();
+      $('#psum').innerHTML = list.length && filtered ? `<div class="fsum"><span><b>${rows.length}</b> of ${list.length} product${list.length === 1 ? '' : 's'}</span>
+        <span>Sold <b>${rows.reduce((s, p) => s + p.sold, 0)}</b></span></div>` : '';
+      if (!rows.length && list.length) { $('#list').innerHTML = `<div class="empty card"><div class="ei">${icon('tag', 'lg')}</div><b>No products match</b>Try removing a filter.</div>`; return; }
+      if (!rows.length) { $('#list').innerHTML = `<div class="empty card"><div class="ei">${icon('tag', 'lg')}</div><b>No products</b><br><button class="btn brand" data-new-product>${icon('plus', 'sm')}Add product</button></div>`; return; }
+      $('#list').innerHTML = `<div class="table-wrap d-only"><table class="t"><thead><tr><th>Product</th><th>Plans: price / agent / you keep</th><th>Delivery</th><th class="num">Sold</th><th></th></tr></thead><tbody>
+        ${rows.map((p) => `<tr class="clickable" data-edit="${p.id}" style="${p.active ? '' : 'opacity:.55'}"><td><div class="prod-cell">${TN.media(p)}<div><b>${esc(p.name)}</b><small>${esc(TN.TYPE_LABEL[p.type])} &middot; ${esc(p.category_name || 'No category')}</small>
+            <div class="row" style="gap:4px;margin-top:3px">${p.video ? `<span class="badge">${icon('play', 'sm')}Video</span>` : ''}${p.images.length ? `<span class="badge">${icon('image', 'sm')}${p.images.length}</span>` : ''}${p.featured ? '<span class="badge brand">Featured</span>' : ''}${p.active ? '' : '<span class="badge">Hidden</span>'}</div></div></div></td>
+          <td class="small">${p.plans.map((pl) => `<div style="${pl.active ? '' : 'opacity:.5'}"><b>${esc(pl.name)}</b>: ${money(pl.price)} <span class="muted">/ ${money(pl.commission)} /</span> <b style="color:${pl.profit >= 0 ? 'var(--ok)' : 'var(--bad)'}">${money(pl.profit)}</b></div>`).join('')}</td>
+          <td>${keySummary(p)}</td>
+          <td class="num">${p.sold}</td>
+          <td class="num"><button class="btn icon-btn sm ghost" data-edit="${p.id}" aria-label="Edit">${icon('edit', 'sm')}</button></td></tr>`).join('')}</tbody></table></div>
+        <div class="m-list m-only">${rows.map((p) => `<div class="m-item" data-edit="${p.id}" style="cursor:pointer;${p.active ? '' : 'opacity:.55'};flex-wrap:wrap">${TN.media(p)}<div class="grow"><b>${esc(p.name)}</b>
+          <small>${p.plans.length} plan${p.plans.length === 1 ? '' : 's'} &middot; from ${money(Math.min(...p.plans.map((x) => x.price)))}</small></div>
+          <div class="end">${keySummary(p)}</div></div>`).join('')}</div>`;
+    };
+    const reload = async () => { list = await api('/api/admin/products'); render(); };
+    $('#q').addEventListener('input', TN.debounce((e) => { state.q = e.target.value; render(); }, 150));
+    $('#type').addEventListener('change', (e) => { state.type = e.target.value; render(); });
+    $('#show').addEventListener('change', (e) => { state.show = e.target.value; render(); });
+    $('#list').addEventListener('click', (e) => {
+      const k = e.target.closest('[data-keys]');
+      if (k) { e.stopPropagation(); keysModal(Number(k.dataset.keys), reload); return; }
+      const r = e.target.closest('[data-edit]');
+      if (r) productForm(list.find((p) => p.id === Number(r.dataset.edit)), reload);
+    });
+    TN.onProductSaved = reload;
+    const fromSearch = takeQuery();
+    if (fromSearch) { state.q = fromSearch; $('#q').value = fromSearch; }
+    render();
+  }
+
+  document.addEventListener('click', (e) => {
+    if (e.target.closest('[data-new-product]')) productForm(null, () => { if (TN.onProductSaved && location.hash === '#products') TN.onProductSaved(); else location.hash = 'products'; });
+  });
+
+  // Upload a video file with a progress bar (raw body, not JSON).
+  function uploadVideo(file, onProgress) {
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', '/api/admin/upload-video');
+      xhr.setRequestHeader('Content-Type', file.type || 'video/mp4');
+      xhr.upload.onprogress = (e) => { if (e.lengthComputable) onProgress(Math.round((e.loaded / e.total) * 100)); };
+      xhr.onload = () => {
+        let d = {};
+        try { d = JSON.parse(xhr.responseText); } catch { /* ignore */ }
+        if (xhr.status >= 200 && xhr.status < 300) resolve(d); else reject(new Error(d.error || 'Upload failed'));
+      };
+      xhr.onerror = () => reject(new Error('Upload failed. Check your connection.'));
+      xhr.send(file);
+    });
+  }
+
+  const LENGTHS = ['1 Month', '2 Months', '3 Months', '6 Months', '1 Year', '2 Years', 'Lifetime'];
+  const TYPE_DEFAULTS = {
+    software: { delivery_mode: 'auto', delivery_time: 'Right after your payment is confirmed', plans: [['1 Month'], ['1 Year']] },
+    website: { delivery_mode: 'manual', delivery_time: '5–7 working days after payment', plans: [['Standard']],
+      requirements_prompt: 'Your business name, what you sell or do, colours you like, a link to your logo, and the domain name you want (if any).' },
+    digital: { delivery_mode: 'auto', delivery_time: 'Right after your payment is confirmed', plans: [['Full pack']] },
+  };
+
+  async function productForm(p, onSaved) {
+    const cats = await getCats();
+    const isNew = !p;
+    p = p ? JSON.parse(JSON.stringify(p)) : {
+      name: '', brand: '', type: 'software', category_id: cats[0] ? cats[0].id : '', tagline: '', description: '', images: [], video: '',
+      features: [], specs: [], delivery_mode: 'auto', delivery_time: TYPE_DEFAULTS.software.delivery_time, requirements_prompt: '',
+      featured: false, active: true,
+      plans: [{ name: '1 Month', price: '', compare_price: '', cost_price: '', commission_type: 'percent', commission_value: 10, active: true }],
+    };
+    let images = [...p.images];
+    const m = TN.modal({
+      title: isNew ? 'Add product' : `Edit ${p.name}`, wide: true,
+      body: `<form id="pform" class="product-wizard" novalidate>
+        <div class="product-wizard-intro"><span class="product-wizard-icon">${icon('box')}</span><div><b>${isNew ? 'Add Product' : 'Edit Product'}</b><p>${isNew ? 'Fill in the details to add a new product to your store.' : 'Update the details shown in your store.'}</p></div></div>
+        <nav class="product-stepper" aria-label="Product setup steps">
+          ${['Basic Info', 'Media', 'Pricing', 'Description', 'Delivery', 'Publish'].map((label, i) => `<button type="button" class="product-step ${i === 0 ? 'active' : ''}" data-product-step="${i}" aria-current="${i === 0 ? 'step' : 'false'}"><span>${i + 1}</span><small>${label}</small></button>`).join('')}
+        </nav>
+        <div class="product-wizard-grid">
+          <div class="product-wizard-col">
+            <section class="product-form-card" id="product-basic" data-product-section="0">
+              <header class="product-form-card-head"><span class="product-form-icon">${icon('info')}</span><div><b>Basic Information</b><small>Tell us about your product</small></div></header>
+              <div class="product-form-fields">
+                <input type="hidden" name="type" value="${esc(p.type || 'software')}">
+                <label class="field"><span>Product name <b class="req">*</b></span><div class="input-with-status"><input class="input" name="name" value="${esc(p.name)}" required maxlength="140" placeholder="e.g. CapCut Pro"><span class="input-valid-dot" id="nameValid" hidden>${icon('check', 'sm')}</span></div></label>
+                <div class="grid-2">${field('Brand / maker', `<input class="input" name="brand" value="${esc(p.brand)}" maxlength="60" placeholder="e.g. Adobe">`)}
+                  <div class="field"><span>Category</span>
+                    <select class="select" name="category_id" id="catSelect"></select>
+                    <div class="row" id="newCatRow" hidden style="gap:6px;margin-top:6px"><input class="input" id="newCatName" placeholder="New category name" maxlength="40" style="flex:1;min-width:0"><button type="button" class="btn sm brand" id="newCatSave">Add</button><button type="button" class="btn sm ghost" id="newCatCancel" aria-label="Cancel">${icon('x', 'sm')}</button></div>
+                  </div></div>
+                <label class="field"><span>Short description</span><div class="input-with-count"><input class="input" name="tagline" value="${esc(p.tagline)}" maxlength="160" placeholder="One sentence shown under the name"><small class="char-count" id="taglineCount">${(p.tagline || '').length}/160</small></div></label>
+              </div>
+            </section>
+            <section class="product-form-card" id="product-media" data-product-section="1">
+              <header class="product-form-card-head"><span class="product-form-icon">${icon('image')}</span><div><b>Product Media</b><small>Add images and preview video</small></div></header>
+              <div class="product-form-fields">
+                <div class="media-studio">
+                  <label class="media-dropzone" id="imgDropzone">
+                    <input type="file" accept="image/png,image/jpeg,image/webp" multiple id="imgFiles" hidden>
+                    <span class="media-drop-icon">${icon('upload')}</span>
+                    <b>Drag &amp; drop images here</b>
+                    <small>or <span>click to browse</span></small>
+                    <em>Supports: JPG, PNG, WebP (Max 5MB)</em>
+                  </label>
+                  <div class="img-list" id="imgList"></div>
+                </div>
+                <div class="row" style="gap:6px"><input class="input" id="imgUrl" placeholder="or paste an https:// image link" style="height:38px;font-size:13px"><button type="button" class="btn sm ghost" id="imgUrlAdd">Add</button></div>
+                <div class="field"><span>Preview video <span class="hint">(YouTube link or MP4 up to 50 MB)</span></span>
+                  <div class="row" style="gap:6px"><input class="input" name="video" value="${esc(p.video)}" placeholder="https://www.youtube.com/watch?v=..." style="flex:1">
+                    <button type="button" class="btn sm ghost" id="vidPrevBtn">${icon('play', 'sm')}Preview</button>
+                    <label class="btn sm ghost" style="flex:none">${icon('upload', 'sm')}Upload<input type="file" accept="video/mp4,video/webm" id="vidFile" hidden></label></div>
+                  <div id="vidStatus" class="small muted"></div><div id="vidPrev"></div></div>
+              </div>
+            </section>
+            <section class="product-form-card" id="product-description" data-product-section="3">
+              <header class="product-form-card-head"><span class="product-form-icon">${icon('book')}</span><div><b>Description</b><small>Help customers understand what they get</small></div></header>
+              <div class="product-form-fields">
+                ${field('Product description', `<textarea class="textarea" name="description" maxlength="5000" style="min-height:110px" placeholder="Describe the product and how it helps">${esc(p.description)}</textarea>`)}
+                ${field('What you get', `<textarea class="textarea" name="features" maxlength="3000" placeholder="One per line&#10;All Pro effects&#10;Setup help on WhatsApp">${esc(p.features.join('\n'))}</textarea>`, '(one per line, shown with a tick)')}
+                <div class="field"><span>Details table <span class="hint">(e.g. Platform: Windows, Mac)</span></span><div id="specs" class="stack"></div>
+                  <button type="button" class="btn sm ghost" id="addSpec" style="width:max-content">${icon('plus', 'sm')}Add detail</button></div>
+              </div>
+            </section>
+          </div>
+          <div class="product-wizard-col">
+            <section class="product-form-card" id="product-pricing" data-product-section="2">
+              <header class="product-form-card-head"><span class="product-form-icon">${icon('wallet')}</span><div><b>Plans and Prices</b><small>Sell by month, by year, or with any plan name you like</small></div></header>
+              <div class="product-form-fields">
+                <div class="plan-tabs" id="planTabs"></div>
+                <div id="plans" class="stack"></div>
+                <div class="plan-profit-banner" id="planProfitBanner"></div>
+                <div class="plan-lengths" id="planLengths"></div>
+                <div class="plan-custom">
+                  <input class="input" id="lenNum" type="number" min="1" max="999" value="2" inputmode="numeric" aria-label="How many">
+                  <select class="select" id="lenUnit" aria-label="Days, weeks, months or years"><option>Day</option><option>Week</option><option selected>Month</option><option>Year</option></select>
+                  <button type="button" class="btn sm ghost" id="addLen">${icon('plus', 'sm')}Add this length</button>
+                  <button type="button" class="btn sm ghost" id="addPlan">${icon('edit', 'sm')}Add with my own name</button>
+                </div>
+              </div>
+            </section>
+            <section class="product-form-card" id="product-delivery" data-product-section="4">
+              <header class="product-form-card-head"><span class="product-form-icon">${icon('truck')}</span><div><b>Delivery &amp; Visibility</b><small>Set delivery time and visibility options</small></div></header>
+              <div class="product-form-fields">
+                <div class="seg" id="modeSeg">
+                  <label><input type="radio" name="delivery_mode" value="auto" ${p.delivery_mode === 'auto' ? 'checked' : ''}><span>${icon('key', 'sm')}Automatic from key list</span></label>
+                  <label><input type="radio" name="delivery_mode" value="manual" ${p.delivery_mode === 'manual' ? 'checked' : ''}><span>${icon('code', 'sm')}I deliver it</span></label></div>
+                <p class="small muted" id="modeHelp" style="margin:0"></p>
+                ${field('Delivery time', `<input class="input" name="delivery_time" value="${esc(p.delivery_time)}" maxlength="80">`)}
+                <div class="product-publish-options">
+                  <label class="check"><input type="checkbox" name="featured" ${p.featured ? 'checked' : ''}> Feature on the home page</label>
+                  <label class="check"><input type="checkbox" name="active" ${p.active ? 'checked' : ''}> Visible in the store</label>
+                </div>
+                ${field('Questions for the customer at checkout', `<textarea class="textarea" name="requirements_prompt" maxlength="600" style="min-height:56px" placeholder="Leave empty if you don't need details">${esc(p.requirements_prompt)}</textarea>`, '(optional)')}
+              </div>
+            </section>
+            <section class="product-form-card product-publish-card" id="product-publish" data-product-section="5">
+              <header class="product-form-card-head"><span class="product-form-icon">${icon('send')}</span><div><b>Publish</b><small>Review your product before adding it</small></div></header>
+              <div class="product-preview-summary"><b id="previewProductName"></b><span id="previewProductType"></span><small id="previewPlanCount"></small></div>
+              ${isNew ? '' : `<button type="button" class="btn ghost" id="openKeys" ${p.delivery_mode === 'auto' ? '' : 'hidden'}>${icon('key', 'sm')}Manage keys / download links</button>`}
+            </section>
+          </div>
+        </div>
+        <div id="perr" class="form-error" hidden></div>
+      </form>`,
+      foot: `${isNew ? '' : '<button class="btn danger" id="delP">Delete</button>'}<button type="button" class="btn ghost" id="draftP">${icon('check', 'sm')}Save as Draft</button><span class="spacer"></span><button class="btn ghost" data-close>Cancel</button><button type="button" class="btn ghost" id="stepBack" hidden>Back</button><button type="button" class="btn ghost" id="stepNext">Next: Media ${icon('arrowRight', 'sm')}</button><button type="button" class="btn brand" id="saveP">${isNew ? 'Add Product' : 'Save changes'} ${icon('arrowRight', 'sm')}</button>`,
+    });
+    const f = $('#pform', m.el);
+    m.el.classList.add('product-modal-back');
+    $('.modal', m.el).classList.add('product-modal');
+
+    // --- unified Category dropdown (built-in Software/Website/Download + custom categories + inline creator)
+    const catSelect = $('#catSelect', m.el);
+    const newCatRow = $('#newCatRow', m.el);
+    const newCatName = $('#newCatName', m.el);
+    let lastCatVal = p.category_id ? String(p.category_id) : `type:${p.type || 'software'}`;
+    const renderCatOptions = (selectedVal) => {
+      const customOpts = cats.length
+        ? `<optgroup label="Custom categories">${cats.map((c) => `<option value="${c.id}">${esc(c.name)}</option>`).join('')}</optgroup>`
+        : '';
+      catSelect.innerHTML = `<option value="type:software">Software</option><option value="type:website">Website</option><option value="type:digital">Download / file</option>${customOpts}<option value="__new__">+ Add new category...</option>`;
+      catSelect.value = selectedVal || `type:${f.type.value || 'software'}`;
+      lastCatVal = catSelect.value;
+    };
+    renderCatOptions(lastCatVal);
+    const applyTypeDefaults = () => {
+      const d = TYPE_DEFAULTS[f.type.value] || TYPE_DEFAULTS.software;
+      f.delivery_mode.value = d.delivery_mode;
+      $$('#modeSeg input', m.el).forEach((i) => { i.checked = i.value === d.delivery_mode; });
+      f.delivery_time.value = d.delivery_time;
+      if (d.requirements_prompt && !f.requirements_prompt.value) f.requirements_prompt.value = d.requirements_prompt;
+      if (f.type.value !== 'website' && f.requirements_prompt.value === TYPE_DEFAULTS.website.requirements_prompt) f.requirements_prompt.value = '';
+      const rows = $$('.plan-row', $('#plans', m.el));
+      if (isNew && rows.every((r) => !r.querySelector('[data-f=price]').value)) {
+        $('#plans', m.el).innerHTML = '';
+        d.plans.forEach(([name]) => addPlan({ name, commission_type: 'percent', commission_value: 10 }));
+      }
+      if (typeof modeHelp === 'function') modeHelp();
+    };
+    catSelect.addEventListener('change', () => {
+      if (catSelect.value === '__new__') {
+        newCatRow.hidden = false;
+        newCatName.value = '';
+        newCatName.focus();
+      } else {
+        lastCatVal = catSelect.value;
+        if (catSelect.value.startsWith('type:')) {
+          f.type.value = catSelect.value.slice(5);
+          applyTypeDefaults();
+        }
+        updateProductPreview();
+      }
+    });
+    $('#newCatCancel', m.el).onclick = () => {
+      newCatRow.hidden = true;
+      catSelect.value = lastCatVal === '__new__' ? `type:${f.type.value || 'software'}` : lastCatVal;
+    };
+    const saveInlineCat = async () => {
+      const name = newCatName.value.trim();
+      if (!name) { toast('Enter a category name', 'error'); return; }
+      const btn = $('#newCatSave', m.el);
+      TN.setBusy(btn, true, '...');
+      try {
+        const created = await api('/api/admin/categories', { method: 'POST', body: { name, icon: 'tag', sort_order: cats.length } });
+        cats = await getCats(true);
+        const match = cats.find((c) => (created && created.id ? c.id === created.id : c.name.toLowerCase() === name.toLowerCase()));
+        renderCatOptions(match ? String(match.id) : `type:${f.type.value || 'software'}`);
+        newCatRow.hidden = true;
+        toast('Category added');
+      } catch (ex) {
+        toast(ex.message || 'Could not add category', 'error');
+      } finally { TN.setBusy(btn, false); }
+    };
+    $('#newCatSave', m.el).onclick = saveInlineCat;
+    newCatName.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); saveInlineCat(); } });
+    const stepLabels = ['Basic Info', 'Media', 'Pricing', 'Description', 'Delivery', 'Publish'];
+    const stepButtons = $$('[data-product-step]', m.el);
+    let activeStep = 0;
+    function setProductStep(index, scroll) {
+      activeStep = Math.max(0, Math.min(stepLabels.length - 1, index));
+      stepButtons.forEach((button, i) => {
+        button.classList.toggle('active', i === activeStep);
+        button.classList.toggle('complete', i < activeStep);
+        button.setAttribute('aria-current', i === activeStep ? 'step' : 'false');
+      });
+      $('#stepBack', m.el).hidden = activeStep === 0;
+      $('#stepNext', m.el).hidden = activeStep === stepLabels.length - 1;
+      if (activeStep < stepLabels.length - 1) $('#stepNext', m.el).innerHTML = `Next: ${stepLabels[activeStep + 1]} ${icon('arrowRight', 'sm')}`;
+      if (scroll) $(`[data-product-section="${activeStep}"]`, m.el).scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+    stepButtons.forEach((button) => button.addEventListener('click', () => setProductStep(Number(button.dataset.productStep), true)));
+    $('#stepBack', m.el).onclick = () => setProductStep(activeStep - 1, true);
+    $('#stepNext', m.el).onclick = () => setProductStep(activeStep + 1, true);
+    setProductStep(0, false);
+    function updateProductPreview() {
+      const nameVal = f.name.value.trim();
+      $('#previewProductName', m.el).textContent = nameVal || 'Your product name';
+      $('#nameValid', m.el).hidden = !nameVal;
+      $('#taglineCount', m.el).textContent = `${f.tagline.value.length}/160`;
+      $('#previewProductType', m.el).textContent = TN.TYPE_LABEL[f.type.value] || 'Download';
+      const count = $$('.plan-row', m.el).length;
+      $('#previewPlanCount', m.el).textContent = `${count} plan${count === 1 ? '' : 's'} configured`;
+    }
+    f.addEventListener('input', updateProductPreview);
+    f.addEventListener('change', updateProductPreview);
+    updateProductPreview();
+
+    // --- photos (drag & drop + browse + URL)
+    async function uploadImageFiles(fileList) {
+      for (const file of Array.from(fileList || []).slice(0, 10 - images.length)) {
+        if (!/^image\/(png|jpeg|webp)$/i.test(file.type)) { toast('Only JPG, PNG, or WebP images are supported', 'error'); continue; }
+        try {
+          toast('Uploading photo...');
+          const data = await TN.resizeImage(file, 1400);
+          const r = await api('/api/admin/upload', { method: 'POST', body: { data } });
+          images.push(r.url);
+        } catch (ex) { toast(ex.message || 'Upload failed', 'error'); }
+      }
+      renderImages();
+    }
+    function renderImages() {
+      $('#imgList', m.el).innerHTML = images.map((u, i) => `<div class="img-item"><img src="${esc(u)}" alt="">${i === 0 ? '<span class="main-tag">Main</span>' : ''}
+        <button type="button" data-rm="${i}" aria-label="Remove photo">${icon('trash', 'sm')}</button></div>`).join('')
+        + (images.length < 10 ? `<label class="img-add" title="Add photos">${icon('plus')}<input type="file" accept="image/png,image/jpeg,image/webp" multiple class="img-add-input" hidden></label>` : '');
+      const addInp = $('.img-add-input', m.el);
+      if (addInp) addInp.addEventListener('change', () => uploadImageFiles(addInp.files));
+    }
+    const dropzone = $('#imgDropzone', m.el);
+    const mainFileInp = $('#imgFiles', m.el);
+    mainFileInp.addEventListener('change', () => uploadImageFiles(mainFileInp.files));
+    dropzone.addEventListener('dragover', (e) => { e.preventDefault(); dropzone.classList.add('drag'); });
+    dropzone.addEventListener('dragleave', () => dropzone.classList.remove('drag'));
+    dropzone.addEventListener('drop', (e) => {
+      e.preventDefault();
+      dropzone.classList.remove('drag');
+      if (e.dataTransfer && e.dataTransfer.files.length) uploadImageFiles(e.dataTransfer.files);
+    });
+    $('#imgList', m.el).addEventListener('click', (e) => { const b = e.target.closest('[data-rm]'); if (b) { images.splice(Number(b.dataset.rm), 1); renderImages(); } });
+    $('#imgUrlAdd', m.el).onclick = () => {
+      const u = $('#imgUrl', m.el).value.trim();
+      if (!/^https:\/\//.test(u)) { toast('Paste a link that starts with https://', 'error'); return; }
+      if (images.length >= 10) return;
+      images.push(u); $('#imgUrl', m.el).value = ''; renderImages();
+    };
+    renderImages();
+
+    // --- video
+    const showVid = () => { const v = f.video.value.trim(); $('#vidPrev', m.el).innerHTML = v ? `<div class="vid-prev" style="margin-top:8px">${TN.videoEmbed(v, 'Preview')}</div>` : ''; };
+    f.video.addEventListener('change', showVid);
+    $('#vidPrevBtn', m.el).onclick = showVid;
+    showVid();
+    $('#vidFile', m.el).addEventListener('change', async (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      if (file.size > 50 * 1024 * 1024) { toast('Video is larger than 50 MB. Put it on YouTube (unlisted) and paste the link instead.', 'error'); return; }
+      const st = $('#vidStatus', m.el);
+      try {
+        const r = await uploadVideo(file, (pct) => { st.textContent = `Uploading video... ${pct}%`; });
+        f.video.value = r.url; st.textContent = 'Video uploaded.'; showVid();
+      } catch (ex) { st.textContent = ''; toast(ex.message, 'error'); }
+    });
+
+    // --- specs
+    const specBox = $('#specs', m.el);
+    const addSpec = (k = '', v = '') => {
+      const row = document.createElement('div');
+      row.className = 'spec-row';
+      row.innerHTML = `<input class="input" placeholder="Name (e.g. Platform)" value="${esc(k)}" data-k maxlength="40"><input class="input" placeholder="Value (e.g. Windows, Mac)" value="${esc(v)}" data-v maxlength="160">
+        <button type="button" class="btn icon-btn sm ghost" aria-label="Remove">${icon('x', 'sm')}</button>`;
+      row.querySelector('button').onclick = () => row.remove();
+      specBox.appendChild(row);
+    };
+    (p.specs || []).forEach((s) => addSpec(s.k, s.v));
+    if (!(p.specs || []).length) addSpec();
+    $('#addSpec', m.el).onclick = () => addSpec();
+
+    // --- plans (tabbed selector + live profit banner)
+    const planBox = $('#plans', m.el);
+    const planTabs = $('#planTabs', m.el);
+    const profitBanner = $('#planProfitBanner', m.el);
+    let activePlanIdx = 0;
+
+    function syncPlanTabs() {
+      const rows = $$('.plan-row', planBox);
+      if (activePlanIdx >= rows.length) activePlanIdx = Math.max(0, rows.length - 1);
+      rows.forEach((r, i) => { r.hidden = i !== activePlanIdx; });
+      planTabs.innerHTML = rows.map((r, i) => {
+        const nm = r.querySelector('[data-f=name]').value.trim() || `Plan ${i + 1}`;
+        const pr = Number(r.querySelector('[data-f=price]').value) || 0;
+        return `<button type="button" class="plan-tab ${i === activePlanIdx ? 'active' : ''}" data-plan-idx="${i}">
+          <span class="plan-tab-check">${icon('check', 'sm')}</span>
+          <b>${esc(nm)}</b>
+          <small>${pr ? money(pr) : 'Set price'}</small>
+        </button>`;
+      }).join('');
+      const names = rows.map((r) => r.querySelector('[data-f=name]').value.trim().toLowerCase());
+      $('#planLengths', m.el).innerHTML = `<span>Add a length</span>${LENGTHS.map((n) =>
+        `<button type="button" class="len" data-len="${n}" ${names.includes(n.toLowerCase()) ? 'disabled' : ''}>${n}</button>`).join('')}`;
+      const activeRow = rows[activePlanIdx];
+      if (activeRow) calcPlan(activeRow);
+    }
+    planTabs.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-plan-idx]');
+      if (!b) return;
+      activePlanIdx = Number(b.dataset.planIdx);
+      syncPlanTabs();
+    });
+
+    // Adds "3 Months" and so on. The price and cost start from the shortest priced month plan times the number of months; the admin can change them.
+    function addLength(name) {
+      const rows = $$('.plan-row', planBox);
+      const val = (r, k) => r.querySelector(`[data-f=${k}]`).value;
+      if (rows.some((r) => val(r, 'name').trim().toLowerCase() === name.toLowerCase())) { toast(`${name} is already in the list`, 'error'); return; }
+      if (rows.length >= 12) { toast('A product can have up to 12 plans', 'error'); return; }
+      const months = TN.planMonths(name);
+      const base = rows.filter((r) => TN.planMonths(val(r, 'name')) && Number(val(r, 'price')))
+        .sort((x, y) => TN.planMonths(val(x, 'name')) - TN.planMonths(val(y, 'name')))[0];
+      const times = (k) => (base && months && Number(val(base, k)) ? Math.round(Number(val(base, k)) / TN.planMonths(val(base, 'name')) * months) : '');
+      const like = base || rows[0];
+      const fixed = like && val(like, 'commission_type') === 'fixed';
+      addPlan({ name, price: times('price'), cost_price: times('cost_price'),
+        commission_type: fixed ? 'fixed' : 'percent', commission_value: like ? (fixed ? times('commission_value') || 0 : val(like, 'commission_value')) : 10 });
+      const price = planBox.lastElementChild.querySelector('[data-f=price]');
+      price.focus({ preventScroll: true }); price.select();
+    }
+    const addPlan = (pl = {}) => {
+      const row = document.createElement('div');
+      row.className = 'plan-row';
+      if (pl.id) row.dataset.id = pl.id;
+      row.innerHTML = `${field('Plan name', `<input class="input" data-f="name" value="${esc(pl.name || '')}" placeholder="Any name: 1 Month, Family pack..." maxlength="60">`)}
+        ${field('Price *', `<input class="input" data-f="price" type="number" min="1" inputmode="numeric" value="${esc(pl.price ?? '')}">`)}
+        ${field('Old price', `<input class="input" data-f="compare_price" type="number" min="0" inputmode="numeric" value="${esc(pl.compare_price || '')}" placeholder="optional">`)}
+        ${field('Your cost', `<input class="input" data-f="cost_price" type="number" min="0" inputmode="numeric" value="${esc(pl.cost_price ?? '')}">`)}
+        <div class="field"><span>Agent commission</span><div class="row" style="gap:4px">
+          <input class="input" data-f="commission_value" type="number" min="0" step="0.5" value="${esc(pl.commission_value ?? 10)}" style="min-width:0">
+          <select class="select" data-f="commission_type" style="width:64px;padding:0 6px;background-image:none"><option value="percent" ${pl.commission_type !== 'fixed' ? 'selected' : ''}>%</option><option value="fixed" ${pl.commission_type === 'fixed' ? 'selected' : ''}>${esc(settings.currency)}</option></select></div></div>
+        <button type="button" class="btn icon-btn sm ghost" data-rm-plan aria-label="Remove plan" style="align-self:end">${icon('trash', 'sm')}</button>
+        <div class="plan-move"><button type="button" class="btn sm ghost" data-move="-1">Move earlier</button><button type="button" class="btn sm ghost" data-move="1">Move later</button></div>
+        <div class="out" data-out hidden></div>`;
+      row.querySelectorAll('[data-move]').forEach((b) => {
+        b.onclick = () => {
+          if (b.dataset.move === '-1') { if (row.previousElementSibling) row.previousElementSibling.before(row); } else if (row.nextElementSibling) row.nextElementSibling.after(row);
+          activePlanIdx = $$('.plan-row', planBox).indexOf(row);
+          syncPlanTabs();
+        };
+      });
+      row.querySelector('[data-rm-plan]').onclick = () => {
+        if ($$('.plan-row', planBox).length <= 1) { toast('A product needs at least one plan', 'error'); return; }
+        row.remove();
+        syncPlanTabs();
+        updateProductPreview();
+      };
+      planBox.appendChild(row);
+      activePlanIdx = $$('.plan-row', planBox).length - 1;
+      syncPlanTabs();
+      updateProductPreview();
+    };
+    function calcPlan(row) {
+      const g = (k) => row.querySelector(`[data-f=${k}]`).value;
+      const price = Number(g('price')) || 0;
+      const comm = commOf(price, g('commission_type'), g('commission_value'));
+      const cost = Number(g('cost_price')) || 0;
+      const keep = price - cost - comm;
+      const direct = price - cost;
+      profitBanner.innerHTML = price
+        ? `<span class="ppb-icon">${icon('wallet')}</span><div class="ppb-copy"><div>Agent Earnings: <b>${money(comm)}</b></div><div>Your Profit: <b style="color:${keep >= 0 ? 'var(--ok)' : 'var(--bad)'}">${money(keep)}</b> <small>(${money(direct)} direct)</small></div></div><span class="ppb-chart">${icon('chart')}</span>`
+        : `<span class="ppb-icon">${icon('wallet')}</span><div class="ppb-copy"><div>Enter a price to preview <b>Agent Earnings</b> &amp; <b>Your Profit</b></div></div>`;
+    }
+    planBox.addEventListener('input', (e) => { const r = e.target.closest('.plan-row'); if (r) { calcPlan(r); syncPlanTabs(); } });
+    planBox.addEventListener('change', (e) => { const r = e.target.closest('.plan-row'); if (r) { calcPlan(r); syncPlanTabs(); } });
+    (p.plans || []).forEach(addPlan);
+    activePlanIdx = 0;
+    syncPlanTabs();
+    $('#planLengths', m.el).addEventListener('click', (e) => { const b = e.target.closest('[data-len]'); if (b) addLength(b.dataset.len); });
+    $('#addLen', m.el).onclick = () => {
+      const n = Math.floor(Number($('#lenNum', m.el).value));
+      if (!(n >= 1 && n <= 999)) { toast('Enter a number from 1 to 999', 'error'); return; }
+      addLength(`${n} ${$('#lenUnit', m.el).value}${n === 1 ? '' : 's'}`);
+    };
+    $('#addPlan', m.el).onclick = () => {
+      if ($$('.plan-row', planBox).length >= 12) { toast('A product can have up to 12 plans', 'error'); return; }
+      addPlan({ commission_type: 'percent', commission_value: 10 });
+      planBox.lastElementChild.querySelector('[data-f=name]').focus();
+    };
+
+    // --- type + delivery mode helpers
+    const modeHelp = () => {
+      const auto = f.delivery_mode.value === 'auto';
+      $('#modeHelp', m.el).textContent = auto
+        ? 'You add keys, account details or download links to a list. When you confirm a payment, the customer gets the next one on their order page. A new plan shows "Sold out" until you add keys for it.'
+        : 'When you confirm a payment, the order moves to "To deliver". You then send the website link, logins or files from the order screen.';
+      const k = $('#openKeys', m.el); if (k) k.hidden = !auto;
+    };
+    modeHelp();
+    $('#modeSeg', m.el).addEventListener('change', modeHelp);
+    const ok = $('#openKeys', m.el);
+    if (ok) ok.onclick = () => keysModal(p.id, onSaved);
+
+    async function saveProduct(isDraft) {
+      const err = $('#perr', m.el);
+      err.hidden = true;
+      const body = {
+        name: f.name.value, brand: f.brand.value, type: f.type.value, category_id: (f.category_id.value && !f.category_id.value.startsWith('type:') && f.category_id.value !== '__new__') ? f.category_id.value : null, tagline: f.tagline.value,
+        description: f.description.value, images, video: f.video.value.trim(),
+        features: f.features.value.split('\n').map((s) => s.trim()).filter(Boolean),
+        specs: $$('.spec-row', specBox).map((r) => ({ k: r.querySelector('[data-k]').value.trim(), v: r.querySelector('[data-v]').value.trim() })).filter((s) => s.k && s.v),
+        delivery_mode: f.delivery_mode.value, delivery_time: f.delivery_time.value, requirements_prompt: f.requirements_prompt.value,
+        featured: f.featured.checked, active: !isDraft && f.active.checked,
+        plans: $$('.plan-row', planBox).map((r) => {
+          const g = (k) => r.querySelector(`[data-f=${k}]`).value;
+          return { id: r.dataset.id ? Number(r.dataset.id) : null, name: g('name'), price: g('price'), compare_price: g('compare_price') || null,
+            cost_price: g('cost_price') || 0, commission_type: g('commission_type'), commission_value: g('commission_value') || 0 };
+        }),
+      };
+      const btn = $(isDraft ? '#draftP' : '#saveP', m.el);
+      TN.setBusy(btn, true, 'Saving...');
+      try {
+        const r = await api(isNew ? '/api/admin/products' : `/api/admin/products/${p.id}`, { method: isNew ? 'POST' : 'PUT', body });
+        toast(isDraft ? 'Draft saved as a hidden product' : isNew ? 'Product added' : 'Product saved');
+        m.close();
+        if (onSaved) await onSaved();
+        if (!isDraft && isNew && body.delivery_mode === 'auto' && r.id) {
+          if (await TN.confirmBox('Add the keys, account details or download links for this product now? Customers get one each when you confirm their payment.', { title: 'Add keys?', okText: 'Add keys' })) keysModal(r.id, onSaved);
+        }
+      } catch (ex) { err.textContent = ex.message; err.hidden = false; TN.setBusy(btn, false); }
+    }
+    $('#saveP', m.el).onclick = () => saveProduct(false);
+    $('#draftP', m.el).onclick = () => saveProduct(true);
+    const del = $('#delP', m.el);
+    if (del) del.onclick = async () => {
+      if (!(await TN.confirmBox(`Delete "${p.name}"? If it has past orders it will be hidden instead, so your sales history stays correct.`, { okText: 'Delete', danger: true }))) return;
+      try {
+        const r = await api(`/api/admin/products/${p.id}`, { method: 'DELETE' });
+        toast(r.hidden ? 'Product hidden (it has past orders)' : 'Product deleted');
+        m.close(); if (onSaved) onSaved();
+      } catch (ex) { toast(ex.message, 'error'); }
+    };
+  }
+
+  // Keys, account details or download links that are handed out automatically.
+  async function keysModal(productId, onChange) {
+    let d = await api(`/api/admin/products/${productId}/keys`);
+    const m = TN.modal({ title: `Keys for ${d.product.name}`, wide: true, body: '<div id="kb"></div>', onClose: () => { if (onChange) onChange(); } });
+    const planName = (id) => (id == null ? 'Any plan' : (d.plans.find((p) => p.id === id) || {}).name || 'Removed plan');
+    function render() {
+      $('#kb', m.el).innerHTML = `<div class="stats">${d.plans.map((pl) => TN.statCard({ label: pl.name, value: `${pl.free} left`, sub: `${pl.used} given out`, ic: 'key', hl: pl.free <= 2 }))
+          .join('')}${d.any_plan_free ? TN.statCard({ label: 'Any plan', value: `${d.any_plan_free} left`, ic: 'key' }) : ''}</div>
+        <div class="dash-grid">
+          <form class="card" id="kf" style="padding:18px"><h3>Add keys or links</h3><div class="form-grid">
+            ${field('For which plan?', `<select class="select" name="plan_id">${d.plans.map((pl) => `<option value="${pl.id}">${esc(pl.name)}</option>`).join('')}<option value="">Any plan</option></select>`)}
+            ${field('Paste one per line', '<textarea class="textarea" name="text" style="min-height:160px;font-family:ui-monospace,Consolas,monospace;font-size:13px" placeholder="XXXX-XXXX-XXXX-XXXX&#10;email: user@example.com / password: ...&#10;https://drive.google.com/..."></textarea>', '(each line goes to one customer)')}
+            <div><button class="btn primary">Add to list</button></div></div></form>
+          <div class="card" style="padding:18px"><h3>How it works</h3><div class="list-rows small">
+            <div>${icon('key', 'sm')}<span>Each line is one key, one account login or one download link.</span></div>
+            <div>${icon('check', 'sm')}<span>When you confirm a payment, the customer gets the next free line on their order page.</span></div>
+            <div>${icon('alert', 'sm')}<span>When a plan runs out, it shows "Sold out" in the store until you add more.</span></div></div></div>
+        </div>
+        <div class="table-wrap" style="margin-top:14px"><table class="t" style="min-width:560px"><thead><tr><th>Key / link</th><th>Plan</th><th>Status</th><th></th></tr></thead><tbody>
+          ${d.keys.length ? d.keys.map((k) => `<tr><td style="max-width:360px"><code style="word-break:break-all;font-size:12.5px">${esc(k.content)}</code></td><td class="small">${esc(planName(k.plan_id))}</td>
+            <td>${k.assigned_at ? `<span class="badge ok">Given &middot; ${esc(k.order_no || '')}</span>` : '<span class="badge">Free</span>'}</td>
+            <td class="num">${k.assigned_at ? '' : `<button class="btn icon-btn sm ghost" data-delkey="${k.id}" aria-label="Delete">${icon('trash', 'sm')}</button>`}</td></tr>`).join('')
+            : '<tr><td colspan="4" class="muted">No keys yet.</td></tr>'}</tbody></table></div>`;
+      $('#kf', m.el).addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const f = e.target;
+        try {
+          const r = await api(`/api/admin/products/${productId}/keys`, { method: 'POST', body: { plan_id: f.plan_id.value || null, text: f.text.value } });
+          toast(`${r.added} added`);
+          d = await api(`/api/admin/products/${productId}/keys`); render();
+        } catch (ex) { toast(ex.message, 'error'); }
+      });
+    }
+    $('#kb', m.el).addEventListener('click', async (e) => {
+      const b = e.target.closest('[data-delkey]');
+      if (!b) return;
+      try { await api(`/api/admin/keys/${b.dataset.delkey}`, { method: 'DELETE' }); d = await api(`/api/admin/products/${productId}/keys`); render(); }
+      catch (ex) { toast(ex.message, 'error'); }
+    });
+    render();
+  }
+
+  // ============================================================ CATEGORIES
+  const ICONS = ['palette', 'film', 'briefcase', 'globe', 'grid', 'code', 'key', 'book', 'music', 'camera', 'laptop', 'phone', 'gamepad', 'box'];
+  async function categories(view) {
+    shell.actions(`<button class="btn sm brand" id="addCat">${icon('plus', 'sm')}<span class="desktop-only">Add category</span></button>`);
+    const list = await getCats(true);
+    view.innerHTML = `<div id="catWrap"><div class="cat-grid">${list.map((c) => `<button class="cat-card" data-cat="${c.id}" style="text-align:left;cursor:pointer;font:inherit;color:inherit">
+      <div class="ci media gen hue-${esc(c.icon)}" style="aspect-ratio:auto">${icon(c.icon, 'gi')}</div><div><b>${esc(c.name)}</b><br><small>${c.count} product${c.count === 1 ? '' : 's'}</small></div></button>`).join('')}</div>
+      ${list.length ? '' : `<div class="empty card">${icon('grid', 'lg')}<b>No categories yet</b></div>`}</div>`;
+    const open = (c) => {
+      const isNew = !c;
+      c = c || { name: '', icon: 'box', count: 0 };
+      const m = TN.modal({
+        title: isNew ? 'Add category' : 'Edit category',
+        body: `<div class="form-grid">${field('Name', `<input class="input" id="cn" value="${esc(c.name)}" maxlength="40">`)}
+          <div class="field"><span>Icon</span><div class="row wrap-row" id="icons">${ICONS.map((i) => `<label class="choice" style="padding:10px"><input type="radio" name="ic" value="${i}" ${i === c.icon ? 'checked' : ''}>${icon(i)}</label>`).join('')}</div></div></div>`,
+        foot: `${isNew ? '' : '<button class="btn danger" id="cdel">Delete</button>'}<span class="spacer"></span><button class="btn ghost" data-close>Cancel</button><button class="btn primary" id="csave">Save</button>`,
+      });
+      $('#csave', m.el).onclick = async () => {
+        const body = { name: $('#cn', m.el).value, icon: ($('input[name=ic]:checked', m.el) || {}).value };
+        try { await api(isNew ? '/api/admin/categories' : `/api/admin/categories/${c.id}`, { method: isNew ? 'POST' : 'PUT', body }); toast('Category saved'); m.close(); shell.refresh(); }
+        catch (ex) { toast(ex.message, 'error'); }
+      };
+      const d = $('#cdel', m.el);
+      if (d) d.onclick = async () => {
+        if (!(await TN.confirmBox(`Delete "${c.name}"? Its ${c.count} product(s) will stay, but without a category.`, { okText: 'Delete', danger: true }))) return;
+        await api(`/api/admin/categories/${c.id}`, { method: 'DELETE' }); toast('Category deleted'); m.close(); shell.refresh();
+      };
+    };
+    $('#addCat').onclick = () => open(null);
+    $('#catWrap').addEventListener('click', (e) => { const b = e.target.closest('[data-cat]'); if (b) open(list.find((c) => c.id === Number(b.dataset.cat))); });
+  }
+
+  // ============================================================ AGENTS
+  // ---------- team tree helpers (all agents come from /api/admin/agents with parent_id + level)
+  const LEVEL_NAME = { 1: 'Main agent', 2: 'Sub-agent', 3: 'Sub-sub-agent' };
+  // The agent's district, shown under their name (a pin and the district, or "No district").
+  const distTag = (a, cls = '') => `<span class="dist-tag ${cls}">${icon('pin', 'sm')}${a.district ? esc(a.district) : '<i>No district</i>'}</span>`;
+  const districtOptions = (cur) => `<option value="">Choose district</option>${TN.DISTRICTS.map((d) => `<option ${cur === d ? 'selected' : ''}>${esc(d)}</option>`).join('')}`;
+  // Colour key for the three agent types (colours come from --lv1/--lv2/--lv3 in style.css).
+  const LEVEL_KEY = `<div class="lv-key" aria-label="Agent colours"><span class="k1"><i></i>Main agent</span><span class="k2"><i></i>Sub-agent</span><span class="k3"><i></i>Sub-sub-agent</span></div>`;
+  function childrenMap(all) {
+    const m = new Map();
+    for (const a of all) if (a.parent_id) { if (!m.has(a.parent_id)) m.set(a.parent_id, []); m.get(a.parent_id).push(a); }
+    for (const kids of m.values()) kids.sort((x, y) => x.id - y.id);
+    return m;
+  }
+  // Everyone below an agent, in tree order, with their depth (1 = direct sub-agent).
+  function descendants(id, kids) {
+    const out = [];
+    const walk = (pid, d) => { for (const c of kids.get(pid) || []) { out.push({ a: c, depth: d }); if (d < 5) walk(c.id, d + 1); } };
+    walk(id, 1);
+    return out;
+  }
+  function uplineOf(a, byId) {
+    const chain = [];
+    let p = byId.get(a.parent_id);
+    while (p && chain.length < 5) { chain.unshift(p); p = byId.get(p.parent_id); }
+    return chain;
+  }
+  function teamTotals(id, kids) {
+    const ds = descendants(id, kids).map((x) => x.a);
+    return { people: ds.length, orders: ds.reduce((s, x) => s + x.orders, 0), sales: ds.reduce((s, x) => s + x.sales, 0) };
+  }
+
+  async function agents(view) {
+    shell.actions(`<button class="btn sm brand" id="addAgent">${icon('plus', 'sm')}<span class="desktop-only">Add agent</span></button>`);
+    let list = await api('/api/admin/agents');
+    let filter = '';
+    let q = '';
+    let dist = '';
+    // More filters: level, sales, balance, joined date, and sorting. "Everyone" lists every agent in one table.
+    const af = { level: '', sales: '', balance: '', joined: '', joined_from: '', joined_to: '', sort: '' };
+    let mode = TN.store.get('agentsMode') === 'all' ? 'all' : 'leaders';
+    view.innerHTML = `<div id="reqs"></div><div class="chips" id="chips" style="margin-bottom:14px"></div>
+      <div class="toolbar"><div class="input-group">${icon('search', 'sm')}<input class="input" id="q" type="search" placeholder="Search any agent: name, email, phone or code" aria-label="Search agents"></div>
+        <label class="dist-filter">${icon('pin', 'sm')}<span class="sr-only">District</span><select class="select" id="dist" aria-label="Filter by district"></select></label>
+        <div class="tt-switch" role="group" aria-label="Show"><button type="button" data-mode="leaders" aria-pressed="${mode === 'leaders'}">${icon('crown', 'sm')}Team leaders</button>
+          <button type="button" data-mode="all" aria-pressed="${mode === 'all'}">${icon('users', 'sm')}Everyone</button></div></div>
+      <div id="afbox"></div><div id="afsum"></div>
+      <div class="lv-note"><p class="small muted" id="modeNote"></p>${LEVEL_KEY}</div>
+      <div id="list"></div>`;
+    const afb = filterBar($('#afbox'), [
+      { key: 'level', label: 'Level', all: 'Any level', options: [['1', 'Main agents'], ['2', 'Sub-agents'], ['3', 'Sub-sub-agents']] },
+      { key: 'sales', label: 'Sales', all: 'Any', options: [['yes', 'Has sales'], ['no', 'No sales yet']] },
+      { key: 'balance', label: 'Balance', all: 'Any', options: [['owed', 'Has a balance to pay'], ['zero', 'Nothing to pay']] },
+      { key: 'joined', label: 'Joined', type: 'date' },
+      { key: 'sort', label: 'Sort by', all: 'Default', options: [['sales', 'Most sales'], ['earned', 'Most earned'], ['balance', 'Highest balance'], ['team', 'Biggest team'], ['newest', 'Newest first'], ['oldest', 'Oldest first'], ['name', 'Name A-Z']] },
+    ], af, () => render());
+    // Filters other than status/district/search (the "more filters" panel).
+    const extraOk = (a) => {
+      if (af.level && String(a.level) !== af.level) return false;
+      if (af.sales === 'yes' && !a.sales) return false;
+      if (af.sales === 'no' && a.sales) return false;
+      if (af.balance === 'owed' && !(a.stats.balance > 0)) return false;
+      if (af.balance === 'zero' && a.stats.balance > 0) return false;
+      if (!inSpan(a.created_at, dateSpan(af.joined, af.joined_from, af.joined_to))) return false;
+      return true;
+    };
+    const extraOn = () => !!(af.level || af.sales || af.balance || dateSpan(af.joined, af.joined_from, af.joined_to));
+    const sorter = (key, teamSales) => ({
+      sales: (x, y) => teamSales(y) - teamSales(x), earned: (x, y) => y.stats.earned - x.stats.earned, balance: (x, y) => y.stats.balance - x.stats.balance,
+      team: (x, y) => (y.team_size || 0) - (x.team_size || 0), newest: (x, y) => y.id - x.id, oldest: (x, y) => x.id - y.id, name: (x, y) => x.name.localeCompare(y.name),
+    }[key]);
+    view.querySelector('.tt-switch').addEventListener('click', (e) => {
+      const b = e.target.closest('[data-mode]'); if (!b) return;
+      mode = b.dataset.mode; TN.store.set('agentsMode', mode);
+      $$('[data-mode]', view).forEach((x) => x.setAttribute('aria-pressed', String(x.dataset.mode === mode)));
+      render();
+    });
+    const reload = async () => { list = await api('/api/admin/agents'); render(); refreshBadges(); };
+
+    // New agent applications and team requests stay inactive until approved here.
+    function renderReqs() {
+      const byId = new Map(list.map((a) => [a.id, a]));
+      const reqs = list.filter((a) => a.status === 'pending').sort((x, y) => String(x.created_at).localeCompare(String(y.created_at)));
+      $('#reqs').innerHTML = reqs.length ? `<div class="card req-card"><div class="card-title"><h3>${icon('users', 'sm')}Agent applications and team requests <span class="count">${reqs.length}</span></h3>
+          <span class="small muted">New agents can't sign in until you approve them.</span></div>
+        <div class="req-list">${reqs.map((r) => {
+          const lead = byId.get(r.parent_id);
+          const top = lead && byId.get(lead.parent_id);
+          return `<div class="req-row" data-req="${r.id}">
+            <span class="avatar lv-${r.level}">${esc(TN.initials(r.name))}</span>
+            <div class="req-who"><b>${esc(r.name)}</b>${distTag(r)}
+              <span class="small muted">${esc(r.email)} &middot; ${esc(r.phone)}${r.city ? ` &middot; ${esc(r.city)}` : ''}</span>
+              <span class="small">${lead ? `Asked by <b>${esc(lead.name)}</b> (${esc(LEVEL_NAME[lead.level] || '').toLowerCase()}, ${esc(lead.agent_code)})` : 'Public application'} &middot; ${TN.fmtDate(r.created_at)}</span>
+              ${lead ? `<span class="req-chain">${top ? `<span class="kind kind-1 sm">${esc(top.name)}</span>${icon('chevronRight', 'sm')}` : ''}<span class="kind kind-${lead.level} sm">${esc(lead.name)}</span>${icon('chevronRight', 'sm')}<span class="kind kind-${r.level} sm"><b>${esc(r.name)}</b> &middot; new ${esc((LEVEL_NAME[r.level] || '').toLowerCase())}</span></span>` : ''}
+              ${r.request_note ? `<span class="req-note">&ldquo;${esc(r.request_note)}&rdquo;</span>` : ''}</div>
+            <div class="req-act"><button type="button" class="btn sm primary" data-approve="${r.id}">${icon('check', 'sm')}Approve</button>
+              <button type="button" class="btn sm ghost" data-reject="${r.id}">${icon('x', 'sm')}Reject</button></div></div>`;
+        }).join('')}</div></div>` : '';
+    }
+    $('#reqs').addEventListener('click', async (e) => {
+      const ap = e.target.closest('[data-approve]');
+      const rj = e.target.closest('[data-reject]');
+      if (!ap && !rj) return;
+      const r = list.find((a) => a.id === Number(ap ? ap.dataset.approve : rj.dataset.reject));
+      if (!r) return;
+      const mi = await getMail();
+      if (ap) {
+        const publicApplication = !r.parent_id;
+        const approvalFields = publicApplication
+          ? (mi.configured
+            ? `<label class="check-row"><input type="checkbox" id="inv"><span><b>Email them a link to reset their password</b><br><span class="small muted">Otherwise, they can use the password they chose when applying.</span></span></label>`
+            : `<div class="notice" style="padding:10px 12px">${icon('check', 'sm')}<div class="small">They can sign in with the password they chose when applying.</div></div>`)
+          : inviteFields(mi, 'them');
+        const m = TN.modal({
+          title: `Approve ${r.name}?`,
+          body: `<div class="form-grid"><p style="margin:0">${esc(r.name)} (${esc(r.email)}) becomes an active ${esc((LEVEL_NAME[r.level] || 'sub-agent').toLowerCase())} and can start selling.</p>
+            ${approvalFields}<div class="form-error" id="aperr" hidden></div></div>`,
+          foot: '<button type="button" class="btn ghost" data-close>Cancel</button><button type="button" class="btn primary" id="apok">Approve</button>',
+        });
+        const pw = $('#apw', m.el);
+        if (!publicApplication && !mi.configured) { const rnd = new Uint8Array(8); crypto.getRandomValues(rnd); pw.value = Array.from(rnd, (b) => 'abcdefghjkmnpqrstuvwxyz23456789'[b % 31]).join(''); }
+        $('#apok', m.el).onclick = async (ev) => {
+          const btn = ev.currentTarget; const err = $('#aperr', m.el); err.hidden = true;
+          TN.setBusy(btn, true, 'Approving');
+          try {
+            const body = publicApplication
+              ? ($('#inv', m.el)?.checked ? { send_invite: true } : { keep_password: true })
+              : { password: pw.value, send_invite: $('#inv', m.el) ? $('#inv', m.el).checked : false };
+            const res = await api(`/api/admin/agents/${r.id}/approve`, { method: 'POST', body });
+            if (res.invited) toast(`${r.name} approved. Welcome email sent to ${r.email}`);
+            else if (res.email_error) toast(`${r.name} approved, but the email failed: ${res.email_error}`, 'error');
+            else toast(publicApplication ? `${r.name} approved. They can sign in with their chosen password.` : `${r.name} approved. Share the password with them.`);
+            m.close(); reload();
+          } catch (ex) { err.textContent = ex.message; err.hidden = false; TN.setBusy(btn, false); }
+        };
+      } else {
+        const m = TN.modal({
+          title: `Reject ${r.name}?`,
+          body: `<div class="form-grid"><p style="margin:0">The request is removed and no account is made.${mi.configured ? ' The agent who asked gets an email.' : ''}</p>
+            ${field('Reason', '<input class="input" id="rjr" maxlength="300" placeholder="Optional, e.g. already works with another agent">', mi.configured ? '(sent to the agent)' : '(optional)')}
+            <div class="form-error" id="rjerr" hidden></div></div>`,
+          foot: '<button type="button" class="btn ghost" data-close>Cancel</button><button type="button" class="btn danger" id="rjok">Reject request</button>',
+        });
+        $('#rjok', m.el).onclick = async (ev) => {
+          const btn = ev.currentTarget; TN.setBusy(btn, true, 'Rejecting');
+          try { await api(`/api/admin/agents/${r.id}/reject`, { method: 'POST', body: { reason: $('#rjr', m.el).value } }); toast(`Request for ${r.name} rejected`); m.close(); reload(); }
+          catch (ex) { const err = $('#rjerr', m.el); err.textContent = ex.message; err.hidden = false; TN.setBusy(btn, false); }
+        };
+      }
+    });
+
+    // Only main agents (team leaders) are listed. A leader shows when they, or anyone in their team, match
+    // the filter/search; matching team members appear as buttons that open their own profile.
+    function render() {
+      renderReqs();
+      const kids = childrenMap(list);
+      const ids = new Set(list.map((a) => a.id));
+      const roots = list.filter((a) => !a.parent_id || !ids.has(a.parent_id));
+      const teamOf = new Map(roots.map((r) => [r.id, descendants(r.id, kids).map((x) => x.a)]));
+      const s = q.trim().toLowerCase();
+      const statusOk = (a, f) => !f || a.status === f;
+      const textOk = (a) => !s || `${a.name} ${a.email} ${a.phone} ${a.agent_code} ${a.city} ${a.district}`.toLowerCase().includes(s);
+      const distOk = (a) => !dist || a.district === dist;
+      const teamHas = (r, f) => statusOk(r, f) || teamOf.get(r.id).some((a) => statusOk(a, f));
+      $('#chips').innerHTML = [['', 'All'], ['pending', 'Waiting approval'], ['active', 'Active'], ['suspended', 'Suspended']]
+        .map(([k, l]) => `<button class="chip ${filter === k ? 'active' : ''}" data-f="${k}">${l} <span class="count">${roots.filter((r) => teamHas(r, k)).length}</span></button>`).join('');
+      // District list with how many agents (any level) are in each; districts with nobody yet come last.
+      const perDist = new Map();
+      for (const a of list) if (a.district) perDist.set(a.district, (perDist.get(a.district) || 0) + 1);
+      const noDist = list.filter((a) => !a.district).length;
+      $('#dist').innerHTML = `<option value="">All districts (${list.length})</option>`
+        + TN.DISTRICTS.filter((d) => perDist.has(d)).map((d) => `<option value="${esc(d)}" ${dist === d ? 'selected' : ''}>${esc(d)} (${perDist.get(d)})</option>`).join('')
+        + (noDist ? `<option value="-" ${dist === '-' ? 'selected' : ''}>No district set (${noDist})</option>` : '')
+        + `<optgroup label="No agents yet">${TN.DISTRICTS.filter((d) => !perDist.has(d)).map((d) => `<option value="${esc(d)}" ${dist === d ? 'selected' : ''}>${esc(d)}</option>`).join('')}</optgroup>`;
+
+      const inDist = (a) => (dist === '-' ? !a.district : distOk(a));
+      const ok = (a) => statusOk(a, filter) && textOk(a) && inDist(a) && extraOk(a);
+      const byIdA = new Map(list.map((a) => [a.id, a]));
+
+      // "Everyone": one row per agent, any level.
+      if (mode === 'all') {
+        $('#modeNote').textContent = 'Every agent, any level. Click one to open their profile.';
+        const flat = list.filter(ok).sort(sorter(af.sort, (a) => a.sales) || ((x, y) => y.id - x.id));
+        const sumA = (f) => flat.reduce((t, a) => t + f(a), 0);
+        $('#afsum').innerHTML = flat.length ? `<div class="fsum"><span><b>${flat.length}</b> agent${flat.length === 1 ? '' : 's'}</span><span>Sales <b>${money(sumA((a) => a.sales))}</b></span>
+          <span>Earned <b>${money(sumA((a) => a.stats.earned))}</b></span><span>To pay <b>${money(sumA((a) => Math.max(0, a.stats.balance)))}</b></span>
+          <span class="spacer"></span><button type="button" class="btn sm ghost" id="acsv">${icon('download', 'sm')}Export CSV</button></div>` : '';
+        const csvA = $('#acsv');
+        if (csvA) csvA.onclick = () => downloadCsv(`agents-${ymd(new Date())}.csv`, ['Name', 'Code', 'Level', 'Leader', 'District', 'City', 'Phone', 'Email', 'Status', 'Joined', 'Orders', 'Sales', 'Earned', 'Paid', 'Balance', 'Team'],
+          flat.map((a) => [a.name, a.agent_code, LEVEL_NAME[a.level], a.parent_name || '', a.district, a.city, a.phone, a.email, TN.STATUS_LABEL[a.status] || a.status, a.created_at, a.orders, a.sales, a.stats.earned, a.stats.paid, a.stats.balance, a.team_size || 0]));
+        if (!flat.length) { $('#list').innerHTML = `<div class="empty card"><div class="ei">${icon('users', 'lg')}</div><b>No agents match</b>Try removing a filter.</div>`; return; }
+        $('#list').innerHTML = `<div class="table-wrap d-only"><table class="t"><thead><tr><th>Agent</th><th>Level</th><th>Leader</th><th class="num">Sales</th><th class="num">Earned</th><th class="num">Balance</th><th>Joined</th><th>Status</th></tr></thead><tbody>
+          ${flat.map((a) => `<tr class="clickable" data-manage="${a.id}"><td><div class="row" style="align-items:flex-start"><div class="avatar lv-${a.level}">${esc(TN.initials(a.name))}</div><div><b>${esc(a.name)}</b>${distTag(a)}
+            <div class="small muted">${esc(a.agent_code)} &middot; ${esc(a.phone)}</div></div></div></td>
+            <td><span class="kind kind-${a.level} sm">${esc(LEVEL_NAME[a.level])}</span>${a.team_limit ? `<div class="small muted" style="margin-top:4px">team ${a.team_size}/${a.team_limit}</div>` : ''}</td>
+            <td class="small">${a.parent_id && byIdA.get(a.parent_id) ? `<button type="button" class="linkish" data-manage="${a.parent_id}">${esc(byIdA.get(a.parent_id).name)}</button>` : '<span class="muted">&mdash;</span>'}</td>
+            <td class="num">${money(a.sales)}<div class="small muted">${a.orders} order${a.orders === 1 ? '' : 's'}</div></td>
+            <td class="num">${money(a.stats.earned)}</td><td class="num"><b>${money(a.stats.balance)}</b></td>
+            <td class="small">${TN.fmtDate(a.created_at)}</td><td>${TN.statusPill(a.status)}</td></tr>`).join('')}</tbody></table></div>
+          <div class="m-list m-only">${flat.map((a) => `<div class="m-item" data-manage="${a.id}" style="cursor:pointer"><div class="avatar lv-${a.level}">${esc(TN.initials(a.name))}</div>
+            <div class="grow"><b>${esc(a.name)}</b>${distTag(a)}<small>${esc(LEVEL_NAME[a.level])} &middot; ${esc(a.agent_code)}${a.parent_name ? ` &middot; under ${esc(a.parent_name.split(' ')[0])}` : ''}</small><div style="margin-top:6px">${TN.statusPill(a.status)}</div></div>
+            <div class="end"><b class="tnum">${money(a.sales)}</b><div class="small muted">sales</div></div></div>`).join('')}</div>`;
+        return;
+      }
+
+      $('#modeNote').textContent = 'Team leaders (main agents). Open one to see their sub-agents; people in a team who match your search or filters show under their leader.';
+      const rows = [];
+      const anyFilter = s || filter || dist || extraOn();
+      for (const r of roots) {
+        const team = teamOf.get(r.id);
+        const selfHit = ok(r);
+        // Team members worth pointing at: they match the search, district or filters, or the status filter when it isn't the leader's.
+        const hits = anyFilter ? team.filter(ok) : [];
+        if (selfHit || hits.length) rows.push({ r, team, hits: selfHit && !s && !dist && !extraOn() ? hits.filter((a) => filter && a.status === filter) : hits });
+      }
+      const teamSales = (x) => x.team.reduce((t, a) => t + a.sales, x.r.sales);
+      const srt = sorter(af.sort, (x) => x);
+      rows.sort(srt && af.sort !== 'sales' ? (x, y) => srt(x.r, y.r)
+        : (x, y) => (af.sort ? 0 : (y.r.status === 'pending') - (x.r.status === 'pending')) || teamSales(y) - teamSales(x));
+      const sumR = (f) => rows.reduce((t, x) => t + f(x), 0);
+      $('#afsum').innerHTML = rows.length && anyFilter ? `<div class="fsum"><span><b>${rows.length}</b> team${rows.length === 1 ? '' : 's'}</span>
+        <span>Team sales <b>${money(sumR(teamSales))}</b></span></div>` : '';
+      if (!rows.length) { $('#list').innerHTML = `<div class="empty card"><div class="ei">${icon('users', 'lg')}</div><b>No agents here</b>${dist ? `No agents in ${esc(dist === '-' ? 'this list' : dist)} yet.` : anyFilter ? 'Try removing a filter.' : 'Add one with the "Add agent" button.'}</div>`; return; }
+
+      const quick = (a) => (a.status === 'pending' ? `<button class="btn sm brand" data-approve="${a.id}">Approve</button>` : '');
+      const hitChips = (hits) => (hits.length ? `<div class="row wrap-row" style="gap:6px;margin-top:6px"><span class="small muted">${dist ? `In ${esc(dist === '-' ? 'no district' : dist)}:` : 'Found in team:'}</span>${hits.slice(0, dist ? 12 : 6).map((a) =>
+        `<button type="button" class="chip" data-manage="${a.id}" style="height:28px;font-size:12.5px"><i class="lv-dot lv-${a.level}"></i>${esc(a.name)} <span class="count">${LEVEL_NAME[a.level]}${a.district && !dist ? ` &middot; ${esc(a.district)}` : ''}${a.status !== 'active' ? ` &middot; ${TN.STATUS_LABEL[a.status]}` : ''}</span></button>`).join('')}${hits.length > (dist ? 12 : 6) ? `<span class="small muted">+${hits.length - (dist ? 12 : 6)} more</span>` : ''}</div>` : '');
+      const teamCell = (r, team) => {
+        if (!team.length) return `<span class="muted small">No team yet</span><div class="small muted">0/${r.team_limit} direct</div>`;
+        const n2 = team.filter((a) => a.level === 2).length;
+        const n3 = team.filter((a) => a.level === 3).length;
+        return `<b>${team.length}</b> ${team.length === 1 ? 'person' : 'people'}
+          <div class="lvl-mini">${n2 ? `<span class="kind kind-2 sm">${n2} sub</span>` : ''}${n3 ? `<span class="kind kind-3 sm">${n3} sub-sub</span>` : ''}</div>
+          <div class="small muted">${money(team.reduce((t, a) => t + a.sales, 0))} team sales</div>`;
+      };
+
+      $('#list').innerHTML = `<div class="table-wrap d-only"><table class="t"><thead><tr><th>Team leader</th><th>Code</th><th>Team</th><th class="num">Own sales</th><th class="num">Earned</th><th class="num">Balance</th><th>Status</th><th></th></tr></thead><tbody>
+        ${rows.map(({ r, team, hits }) => `<tr class="clickable" data-manage="${r.id}"><td><div class="row" style="align-items:flex-start"><div class="avatar lv-1">${esc(TN.initials(r.name))}</div><div><b>${esc(r.name)}</b>
+          ${distTag(r)}<div class="small muted">${esc(r.phone)}${r.city ? ` &middot; ${esc(r.city)}` : ''}</div>${hitChips(hits)}</div></div></td>
+          <td><span class="code-pill" style="font-size:12px;padding:3px 8px">${esc(r.agent_code)}</span>${r.commission_rate != null ? `<div class="small muted" style="margin-top:4px">${r.commission_rate}% on all</div>` : ''}${r.overrides ? `<div class="small muted">${r.overrides} custom plan${r.overrides === 1 ? '' : 's'}</div>` : ''}</td>
+          <td>${teamCell(r, team)}</td>
+          <td class="num">${money(r.sales)}<div class="small muted">${r.orders} order${r.orders === 1 ? '' : 's'}</div></td>
+          <td class="num">${money(r.stats.earned)}${r.stats.team_earned ? `<div class="small muted">${money(r.stats.team_earned)} from team</div>` : ''}</td>
+          <td class="num"><b>${money(r.stats.balance)}</b></td>
+          <td>${TN.statusPill(r.status)}</td>
+          <td class="num"><div class="row" style="gap:6px;justify-content:flex-end">${quick(r)}<button class="btn sm ghost" data-manage="${r.id}">Open</button></div></td></tr>`).join('')}</tbody></table></div>
+        <div class="m-list m-only">${rows.map(({ r, team, hits }) => `<div class="m-item" data-manage="${r.id}" style="cursor:pointer;flex-wrap:wrap"><div class="avatar lv-1">${esc(TN.initials(r.name))}</div>
+          <div class="grow"><b>${esc(r.name)}</b>${distTag(r)}<small>${esc(r.agent_code)} &middot; team ${team.length} &middot; ${r.orders} orders</small><div style="margin-top:6px">${TN.statusPill(r.status)}</div></div>
+          <div class="end"><b class="tnum">${money(r.stats.balance)}</b><div class="small muted">balance</div>${quick(r)}</div>
+          ${hits.length ? `<div style="width:100%">${hitChips(hits)}</div>` : ''}</div>`).join('')}</div>`;
+    }
+    $('#chips').addEventListener('click', (e) => { const c = e.target.closest('[data-f]'); if (c) { filter = c.dataset.f; render(); } });
+    $('#q').addEventListener('input', TN.debounce((e) => { q = e.target.value; render(); }, 150));
+    $('#dist').addEventListener('change', (e) => { dist = e.target.value; if (dist) filter = ''; render(); });
+    $('#list').addEventListener('click', async (e) => {
+      const ap = e.target.closest('[data-approve]');
+      if (ap) {
+        e.stopPropagation();
+        try { await api(`/api/admin/agents/${ap.dataset.approve}`, { method: 'PUT', body: { status: 'active' } }); toast('Agent approved'); await reload(); }
+        catch (ex) { toast(ex.message, 'error'); }
+        return;
+      }
+      const r = e.target.closest('[data-manage]');
+      if (r) manageAgent(list.find((a) => a.id === Number(r.dataset.manage)), reload, list);
+    });
+    $('#addAgent').onclick = () => addAgent(reload, list);
+    // From the top search or dashboard: filter to that agent and open their profile.
+    const fromSearch = takeQuery();
+    if (fromSearch) {
+      q = fromSearch; filter = ''; $('#q').value = fromSearch;
+      render();
+      const hit = list.find((a) => a.agent_code === fromSearch);
+      if (hit) manageAgent(hit, reload, list);
+      return;
+    }
+    render();
+  }
+
+  // Is sending emails set up (Gmail)? Asked once.
+  let mailInfo = null;
+  const getMail = async () => { if (!mailInfo) { try { mailInfo = await api('/api/admin/mail'); } catch { mailInfo = { configured: false }; } } return mailInfo; };
+  // The "email them a link" checkbox + password box for a new agent or admin.
+  // With email set up, the password can stay empty: they choose their own from the email.
+  const inviteFields = (mi, who) => `${mi.configured
+    ? `<label class="check-row"><input type="checkbox" id="inv" checked><span><b>Email ${who} a sign-in link &amp; temporary password</b><br><span class="small muted">They receive their sign-in link and temporary password by email, and change it on first login.</span></span></label>`
+    : `<div class="notice" style="padding:10px 12px">${icon('mail', 'sm')}<div class="small">Welcome emails are off until Gmail is connected (Settings &rarr; Email). Type a temporary password and share it yourself.</div></div>`}
+    ${field('Temporary password', `<input class="input" id="apw" type="text" minlength="8" autocomplete="new-password" placeholder="${mi.configured ? 'Optional: leave empty to auto-generate' : '8+ characters'}">`, mi.configured ? '(optional)' : '(share it with them)')}`;
+  const createdToast = (what, r, email) => {
+    if (r.invited) toast(`${what} created. Welcome email sent to ${email}`);
+    else if (r.email_error) toast(`${what} created, but the email failed: ${r.email_error}`, 'error');
+    else toast(`${what} created`);
+  };
+
+  async function addAgent(onDone, all) {
+    // Only active agents with free places can take a new sub-agent.
+    const uplines = (all || []).filter((a) => a.status === 'active' && a.team_limit > a.team_size);
+    const mi = await getMail();
+    const m = TN.modal({
+      title: 'Add agent',
+      body: `<div class="form-grid">
+        ${field('Team / Role', `<select class="select" id="apar"><option value="">Main agent (no upline)</option>${uplines.map((a) => `<option value="${a.id}">Sub-agent under ${esc(a.name)} (${a.level === 1 ? 'Main' : 'Sub'} · ${a.team_size}/${a.team_limit})</option>`).join('')}</select>`)}
+        <div class="grid-2">${field('Full name', '<input class="input" id="an">')}${field('Mobile number', '<input class="input" id="ap" type="tel">')}</div>
+        ${field('Email', '<input class="input" id="ae" type="email" autocomplete="off">', '(they sign in with it)')}
+        <div class="grid-2">${field('District', `<select class="select" id="ad">${districtOptions('')}</select>`)}${field('City / town', '<input class="input" id="ac">')}</div>
+        ${field('Commission on all items', '<input class="input" id="ar" type="number" min="0" max="100" step="0.5" placeholder="Use plan defaults">', '(%)')}
+        ${inviteFields(mi, 'them')}
+        <div id="aerr" class="form-error" hidden></div></div>`,
+      foot: '<button class="btn ghost" data-close>Cancel</button><button class="btn primary" id="asave">Create agent</button>',
+    });
+    const pw = $('#apw', m.el);
+    if (!mi.configured) {
+      const rnd = new Uint8Array(8); crypto.getRandomValues(rnd);
+      pw.value = Array.from(rnd, (b) => 'abcdefghjkmnpqrstuvwxyz23456789'[b % 31]).join('');
+    }
+    $('#asave', m.el).onclick = async () => {
+      const err = $('#aerr', m.el); err.hidden = true;
+      const btn = $('#asave', m.el);
+      TN.setBusy(btn, true, 'Creating');
+      try {
+        const email = $('#ae', m.el).value.trim();
+        const r = await api('/api/admin/agents', { method: 'POST', body: { name: $('#an', m.el).value, phone: $('#ap', m.el).value, email,
+          city: $('#ac', m.el).value, district: $('#ad', m.el).value, password: pw.value, commission_rate: $('#ar', m.el).value, parent_id: $('#apar', m.el).value || null,
+          send_invite: $('#inv', m.el) ? $('#inv', m.el).checked : false } });
+        createdToast('Agent', r, email); m.close(); onDone();
+      } catch (ex) { err.textContent = ex.message; err.hidden = false; TN.setBusy(btn, false); }
+    };
+  }
+  // "Email a set-password link" for an existing agent or admin.
+  const sendLink = async (id, btn) => {
+    TN.setBusy(btn, true, 'Sending');
+    try { const r = await api(`/api/admin/users/${id}/invite`, { method: 'POST', body: {} }); toast(`Set-password link sent to ${r.to}`); }
+    catch (ex) { toast(ex.message, 'error'); }
+    TN.setBusy(btn, false);
+  };
+
+  // The three kinds of agent. Level decides where they sit in a team.
+  const KIND = {
+    1: { name: 'Main agent', hint: 'Team leader', ic: 'crown', many: 'main agents' },
+    2: { name: 'Sub-agent', hint: 'Level 2', ic: 'users', many: 'sub-agents' },
+    3: { name: 'Sub-sub-agent', hint: 'Level 3', ic: 'user', many: 'sub-sub-agents' },
+  };
+  const kindName = (lvl) => (KIND[lvl] || KIND[1]).name;
+  const kindBadge = (lvl, small) => {
+    const k = KIND[lvl] || KIND[1];
+    return `<span class="kind kind-${lvl || 1}${small ? ' sm' : ''}">${icon(k.ic, 'sm')}${k.name}<i>${k.hint}</i></span>`;
+  };
+
+  async function manageAgent(a, onDone, all = [], opts = {}) {
+    // Full team: who is above this agent, and everyone below them (sub-agents and their sub-agents).
+    const kids = childrenMap(all);
+    const byId = new Map(all.map((x) => [x.id, x]));
+    const chain = uplineOf(a, byId);
+    const totals = teamTotals(a.id, kids);
+    const lvl = a.level || 1;
+    const first = esc(a.name.split(' ')[0]);
+    const hasTeam = !!a.team_limit || totals.people > 0;
+    // Team shares and limits are admin-only settings, so load them once.
+    if (settings.team_parent_pct == null) {
+      try {
+        const s = await api('/api/admin/settings');
+        for (const k of ['team_parent_pct', 'team_grand_pct', 'team_limit_l1', 'team_limit_l2']) settings[k] = s[k];
+      } catch { /* show the profile without share lines */ }
+    }
+    const p1 =Number(settings.team_parent_pct) || 0;
+    const p2 = Number(settings.team_grand_pct) || 0;
+    const parent = byId.get(a.parent_id);
+    const grand = parent ? byId.get(parent.parent_id) : null;
+    // How many people sit at each level under this agent.
+    const below = descendants(a.id, kids);
+    const byDepth = [1, 2].map((d) => below.filter((x) => x.depth === d).length);
+    const levelSplit = [byDepth[0] ? `${byDepth[0]} ${KIND[lvl + 1].many}` : '', byDepth[1] ? `${byDepth[1]} ${KIND[lvl + 2].many}` : ''].filter(Boolean).join(' · ');
+
+    // Where this agent sits: Main agent > Sub-agent > Level 3, with their own step lit up.
+    const ladder = `<div class="ap-ladder" aria-label="Agent level">${[1, 2, 3].map((n) => `<div class="step ${n === lvl ? 'on' : n < lvl ? 'past' : ''}">
+        <span class="dot">${n}</span><div><b>${kindName(n)}</b><small>${n === 1 ? 'Up to ' + (Number(settings.team_limit_l1) || 10) + ' subs' : n === 2 ? 'Up to ' + (Number(settings.team_limit_l2) || 5) + ' subs' : 'No subs'}</small></div></div>`).join('')}</div>`;
+
+    const head = `<div class="ap-head lvl-${lvl}">
+        <div class="ap-top">
+          <span class="avatar xl">${esc(TN.initials(a.name))}</span>
+          <div class="ap-name">
+            ${kindBadge(lvl)}
+            <h2>${esc(a.name)}</h2>
+            ${distTag(a, 'lg')}
+            <div class="ap-meta"><span class="code-pill" style="font-size:12px;padding:3px 9px">${esc(a.agent_code)}</span>${TN.statusPill(a.status)}
+              <span>${icon('mail', 'sm')}${esc(a.email)}</span>${a.phone ? `<span>${icon('phone', 'sm')}${esc(a.phone)}</span>` : ''}${a.city ? `<span>${icon('pin', 'sm')}${esc(a.city)}</span>` : ''}
+              <span>${icon('calendar', 'sm')}Joined ${TN.fmtDate(a.created_at)}</span></div>
+          </div>
+          <div class="ap-actions">
+            <button type="button" class="btn brand" id="editA">${icon('edit', 'sm')}Edit</button>
+            <button type="button" class="btn ghost" id="payBtn">${icon('wallet', 'sm')}Record payout</button>
+            ${a.status !== 'pending' ? `<button type="button" class="btn ghost" id="msgA">${icon('chat', 'sm')}Message</button>` : ''}
+          </div>
+        </div>
+        ${ladder}
+        ${chain.length ? `<div class="ap-upline"><span class="small muted">Reports to</span>
+          ${chain.map((p) => `<button type="button" class="chip" data-manage="${p.id}">${esc(p.name)} <span class="count">${KIND[p.level] ? KIND[p.level].hint : ''}</span></button>`).join(`<span class="sep">${icon('chevronRight', 'sm')}</span>`)}
+          <span class="sep">${icon('chevronRight', 'sm')}</span><span class="chip here">${first}</span></div>` : ''}
+      </div>`;
+
+    const tabs = [['overview', 'Overview', 'chart'], ...(hasTeam ? [['team', `Team <span class="count">${totals.people}</span>`, 'users']] : []), ['pricing', `Custom pricing${a.overrides ? ` <span class="count">${a.overrides}</span>` : ''}`, 'tag']];
+    let tab = tabs.some((t) => t[0] === opts.tab) ? opts.tab : 'overview';
+
+    // Team share lines change with the level: leaders receive, level 3 only gives.
+    const shareLines = [
+      lvl < 3 && p1 ? `<li>${icon('arrowDown', 'sm')}<span>Gets <b>${p1}%</b> of each direct sub-agent's commission.</span></li>` : '',
+      lvl === 1 && p2 ? `<li>${icon('arrowDown', 'sm')}<span>Gets <b>${p2}%</b> of each sub-sub-agent's commission.</span></li>` : '',
+      parent && p1 ? `<li>${icon('arrowUp', 'sm')}<span><b>${p1}%</b> of ${first}'s commission goes to ${esc(parent.name)}.</span></li>` : '',
+      grand && p2 ? `<li>${icon('arrowUp', 'sm')}<span><b>${p2}%</b> goes to ${esc(grand.name)}.</span></li>` : '',
+    ].join('');
+    const dl = (k, v) => `<div><dt>${k}</dt><dd>${v}</dd></div>`;
+
+    const m = TN.modal({
+      title: 'Agent profile', wide: true, onClose: onDone,
+      body: `${head}
+        <div class="ap-tabs" role="tablist">${tabs.map(([k, l, ic]) => `<button type="button" role="tab" data-tab="${k}" aria-selected="${k === tab}">${icon(ic, 'sm')}${l}</button>`).join('')}</div>
+
+        <section data-panel="overview" role="tabpanel">
+          <div class="stats">
+            ${TN.statCard({ label: 'Orders', value: String(a.orders), sub: money(a.sales) + ' sales', ic: 'receipt' })}
+            ${TN.statCard({ label: 'Earned', value: money(a.stats.earned), sub: `${money(a.stats.pending)} pending`, ic: 'chart' })}
+            ${TN.statCard({ label: 'Paid', value: money(a.stats.paid), ic: 'check' })}
+            ${TN.statCard({ label: 'Balance', value: money(a.stats.balance), ic: 'wallet', hl: true })}
+          </div>
+          <div class="dash-grid">
+            <div class="card" style="padding:18px"><div class="card-title"><h3>Account details</h3><button type="button" class="btn sm ghost" data-edit>${icon('edit', 'sm')}Edit</button></div>
+              <dl class="ap-dl">
+                ${dl('Name', esc(a.name))}${dl('Agent type', kindBadge(lvl, true))}
+                ${dl('Email', esc(a.email))}${dl('Phone', esc(a.phone) || '<span class="muted">Not set</span>')}
+                ${dl('District', esc(a.district) || '<span class="muted">Not set</span>')}${dl('City / town', esc(a.city) || '<span class="muted">Not set</span>')}
+                ${dl('Status', TN.statusPill(a.status))}
+                ${dl('Team leader', parent ? esc(parent.name) : '<span class="muted">None (top of team)</span>')}${dl('Team size', a.team_limit ? `${a.team_size} of ${a.team_limit} direct` : '<span class="muted">Cannot add subs</span>')}
+              </dl>
+              ${a.bank_details ? `<div class="notice" style="margin-top:12px;padding:10px 12px;white-space:pre-line">${icon('bank', 'sm')}<div><b>Bank details</b><br>${esc(a.bank_details)}</div></div>` : ''}
+            </div>
+            <div class="card" style="padding:18px"><h3>How ${first} earns</h3>
+              <ul class="ap-rules">
+                <li>${icon('percent', 'sm')}<span>${a.commission_rate != null ? `<b>${a.commission_rate}%</b> on all items (replaces plan defaults).` : 'Uses each plan\'s <b>default</b> commission.'}</span></li>
+                <li>${icon('sparkle', 'sm')}<span>${a.overrides ? `<b>${a.overrides}</b> custom plan rule${a.overrides === 1 ? '' : 's'} (these win).` : 'No custom plan rules.'}</span></li>
+                ${shareLines}
+              </ul>
+              <p class="small muted" style="margin:12px 0 0">Team shares are set in Settings. Custom plan rules are in the Custom pricing tab.</p>
+            </div>
+          </div>
+        </section>
+
+        ${hasTeam ? `<section data-panel="team" role="tabpanel">
+          <div class="stats" style="margin-bottom:14px">
+            ${TN.statCard({ label: 'People under', value: String(totals.people), sub: levelSplit, ic: 'users' })}
+            ${TN.statCard({ label: 'Team orders', value: String(totals.orders), ic: 'receipt' })}
+            ${TN.statCard({ label: 'Team sales', value: money(totals.sales), ic: 'chart' })}
+            ${TN.statCard({ label: 'Earned from team', value: money(a.stats.team_earned), ic: 'wallet' })}
+          </div>
+          ${totals.people ? '<div id="teamX"></div>' : `<div class="ov-empty" style="min-height:110px">${icon('users')}<span>${first} has no sub-agents yet.</span></div>`}
+        </section>` : ''}
+
+        <section data-panel="pricing" role="tabpanel">
+          <div class="card-title" style="margin-bottom:12px"><span class="small muted">Special price or commission for ${first}'s customers, per plan.</span>
+            <div class="input-group" style="max-width:240px">${icon('search', 'sm')}<input class="input" id="oq" type="search" placeholder="Filter" style="height:38px"></div></div>
+          <div id="ovs"><div class="skel" style="height:200px"></div></div>
+        </section>`,
+    });
+    m.el.querySelector('.modal').classList.add('ap-modal');
+
+    let ovLoaded = false;
+    const showTab = (k) => {
+      tab = k;
+      $$('[data-tab]', m.el).forEach((b) => b.setAttribute('aria-selected', String(b.dataset.tab === k)));
+      $$('[data-panel]', m.el).forEach((p) => { p.hidden = p.dataset.panel !== k; });
+      if (k === 'pricing' && !ovLoaded) { ovLoaded = true; loadOverrides(); }
+    };
+    $('.ap-tabs', m.el).addEventListener('click', (e) => { const b = e.target.closest('[data-tab]'); if (b) showTab(b.dataset.tab); });
+
+    // Jump to another agent's profile from the team tree or the "Above" links.
+    const openOther = (el) => {
+      const id = Number(el.dataset.manage);
+      const next = byId.get(id);
+      if (!next || id === a.id) return;
+      m.close();
+      setTimeout(() => manageAgent(next, onDone, all), 220);
+    };
+    m.el.addEventListener('click', (e) => { const n = e.target.closest('[data-manage]'); if (n) openOther(n); });
+
+    // Team view: the whole team at once. "Tree" draws leader > sub-agents > their sub-agents with lines,
+    // "List" is a grouped table. Clicking anyone shows their full details in the panel below.
+    const teamBox = $('#teamX', m.el);
+    if (teamBox) {
+      const STATUS = { active: 'Active', pending: 'Waiting approval', suspended: 'Suspended' };
+      const got = (x) => (a.from_team && a.from_team[x.id]) || 0;
+      let view = TN.store.get('teamView3') === 'list' ? 'list' : 'map';
+      let sel = null;
+      // Find box and district filter: matches get a ring, everyone else fades (the team shape stays the same).
+      let dsel = '';
+      let q = '';
+      const teamDists = new Map();
+      for (const x of [a, ...below.map((b) => b.a)]) if (x.district) teamDists.set(x.district, (teamDists.get(x.district) || 0) + 1);
+
+      // Full screen: the team view is lifted out of the profile window onto the whole page, and put back on exit.
+      let full = false;
+      let holder = null;
+      const escFull = (e) => { if (e.key === 'Escape') { e.stopImmediatePropagation(); e.preventDefault(); setFull(false); } };
+      const setFull = (on) => {
+        if (on === full) return;
+        full = on;
+        if (on) {
+          holder = document.createComment('team view');
+          teamBox.parentNode.insertBefore(holder, teamBox);
+          const wrap = document.createElement('div');
+          wrap.className = 'tt-fullwrap';
+          wrap.setAttribute('role', 'dialog');
+          wrap.setAttribute('aria-label', `${a.name}'s team`);
+          document.body.appendChild(wrap);
+          wrap.appendChild(teamBox);
+          teamBox.classList.add('tt-full');
+          window.addEventListener('keydown', escFull, true);
+        } else {
+          const wrap = teamBox.parentNode;
+          holder.parentNode.insertBefore(teamBox, holder);
+          holder.remove();
+          wrap.remove();
+          teamBox.classList.remove('tt-full');
+          window.removeEventListener('keydown', escFull, true);
+        }
+        render();
+        if (!on) teamBox.scrollIntoView({ block: 'nearest' });
+      };
+
+      // Team map, left to right like a wireframe: this agent -> their sub-agents (one row each) -> those sub-agents' people.
+      const cls = (x) => `lv-${x.level}${x.sales ? ' sold' : ''}${x.status !== 'active' ? ' off' : ''}`;
+      const tipOf = (x) => `${x.name} · ${kindName(x.level)}${x.district ? ` · ${x.district}` : ''}${x.sales ? ` · sales ${money(x.sales)}` : ' · no sales yet'}${got(x) ? ` · ${first} got ${money(got(x))}` : ''}`;
+      const findText = (x) => `${x.name} ${x.agent_code} ${x.phone || ''} ${x.email || ''} ${x.city || ''} ${x.district || ''}`.toLowerCase();
+      const rootCard = () => `<button type="button" class="wf-card root lv-${a.level}" data-tt="${a.id}" aria-pressed="false">
+          <span class="avatar lv-${a.level}">${esc(TN.initials(a.name))}</span>
+          <span class="wf-id"><b>${esc(a.name)}</b>${distTag(a)}
+            <small>Team sales ${money(totals.sales)}</small><small class="ok">From team ${money(a.stats.team_earned)}</small></span></button>`;
+      const subCard = (x) => {
+        const n = (kids.get(x.id) || []).length;
+        return `<button type="button" class="wf-card ${cls(x)}" data-tt="${x.id}" aria-pressed="false" title="${esc(tipOf(x))}">
+          <span class="avatar lv-${x.level}">${esc(TN.initials(x.name))}</span>
+          <span class="wf-id"><b>${esc(x.name)}</b>${distTag(x)}
+            <small>${x.sales ? `Sales ${money(x.sales)}` : 'No sales yet'}</small>${got(x) ? `<small class="ok">${first} got ${money(got(x))}</small>` : ''}</span>
+          ${n ? `<span class="wf-n" title="${n} in ${esc(x.name.split(' ')[0])}'s team">${n}</span>` : ''}
+          ${x.status !== 'active' ? `<span class="wf-st">${esc(STATUS[x.status] || x.status)}</span>` : ''}</button>`;
+      };
+      const kidPill = (x) => `<button type="button" class="wf-kid ${cls(x)}" data-tt="${x.id}" aria-pressed="false" title="${esc(tipOf(x))}">
+          <span class="avatar">${esc(TN.initials(x.name))}</span>
+          <span class="wf-kid-id"><b>${esc(x.name)}</b><small>${icon('pin', 'sm')}${x.district ? esc(x.district) : 'No district'}${x.sales ? ` &middot; ${money(x.sales)}` : ''}</small></span></button>`;
+      const mapView = () => {
+        const d1 = kids.get(a.id) || [];
+        return `<div class="wf-scroll"><div class="wf">
+          <div class="wf-root">${rootCard()}</div>
+          <div class="wf-branches">${d1.map((c) => {
+            const gk = kids.get(c.id) || [];
+            return `<div class="wf-row">${subCard(c)}${gk.length ? `<div class="wf-kids">${gk.map(kidPill).join('')}</div>` : ''}</div>`;
+          }).join('')}</div></div></div>`;
+      };
+
+      const list = () => {
+        const sumOf = (f) => below.reduce((s, { a: x }) => s + f(x), 0);
+        return `<div class="table-wrap"><table class="t tt-table"><thead><tr><th>Agent</th><th class="num">Orders</th><th class="num">Sales</th>
+            <th class="num">Earned</th><th class="num">To leaders</th><th class="num">${first} got</th><th class="num">Balance</th></tr></thead><tbody>
+          ${below.map(({ a: x, depth }) => `<tr class="tt-row d${depth} lv-${x.level}" data-tt="${x.id}" tabindex="0">
+            <td><div class="tt-who">${depth > 1 ? '<span class="tt-branch" aria-hidden="true"></span>' : ''}<span class="avatar">${esc(TN.initials(x.name))}</span>
+              <span style="min-width:0"><b>${esc(x.name)}</b>${distTag(x)}<small class="muted">${kindName(x.level)} &middot; ${esc(x.agent_code)}${x.status !== 'active' ? ` ${TN.statusPill(x.status)}` : ''}</small></span></div></td>
+            <td class="num">${x.orders}</td><td class="num">${money(x.sales)}</td>
+            <td class="num" style="color:var(--ok);font-weight:700">${money(x.stats.earned)}</td>
+            <td class="num">${x.stats.gave_up ? money(x.stats.gave_up) : '<span class="muted">&mdash;</span>'}</td>
+            <td class="num">${got(x) ? `<b>${money(got(x))}</b>` : '<span class="muted">&mdash;</span>'}</td>
+            <td class="num"><b>${money(x.stats.balance)}</b></td></tr>`).join('')}</tbody>
+          <tfoot><tr><td><b>Whole team (${below.length})</b></td><td class="num"><b>${sumOf((x) => x.orders)}</b></td><td class="num"><b>${money(sumOf((x) => x.sales))}</b></td>
+            <td class="num"><b>${money(sumOf((x) => x.stats.earned))}</b></td><td class="num"><b>${money(sumOf((x) => x.stats.gave_up))}</b></td>
+            <td class="num"><b>${money(sumOf(got))}</b></td><td class="num"><b>${money(sumOf((x) => x.stats.balance))}</b></td></tr></tfoot></table></div>`;
+      };
+
+      const detail = () => {
+        if (!sel) return `<div class="tt-hint">${icon('user')}<span>Click anyone in the team to see their full details here.</span></div>`;
+        const x = byId.get(sel);
+        const up = uplineOf(x, byId);
+        const t = teamTotals(x.id, kids);
+        const box = (l, v, tone) => `<div class="tx-stat"><small>${l}</small><b class="tnum"${tone ? ` style="color:var(--${tone})"` : ''}>${v}</b></div>`;
+        const isRoot = x.id === a.id;
+        return `<div class="tt-detail lv-${x.level}">
+          <div class="tt-dhead"><span class="avatar xl">${esc(TN.initials(x.name))}</span>
+            <div class="tt-dname">${kindBadge(x.level, true)}<h3>${esc(x.name)}</h3>${distTag(x, 'lg')}
+              <div class="ap-meta"><span class="code-pill" style="font-size:12px;padding:3px 9px">${esc(x.agent_code)}</span>${TN.statusPill(x.status)}
+                <span>${icon('mail', 'sm')}${esc(x.email)}</span>${x.phone ? `<span>${icon('phone', 'sm')}${esc(x.phone)}</span>` : ''}${x.city ? `<span>${icon('pin', 'sm')}${esc(x.city)}</span>` : ''}
+                <span>${icon('calendar', 'sm')}Joined ${TN.fmtDate(x.created_at)}</span></div></div>
+            <div class="tt-dact">${isRoot ? '' : `<button type="button" class="btn sm brand" data-manage="${x.id}">${icon('user', 'sm')}Open full profile</button>`}
+              <button type="button" class="btn icon-btn sm ghost" data-tt-close aria-label="Close details">${icon('x', 'sm')}</button></div></div>
+          ${up.length ? `<div class="ap-upline"><span class="small muted">Reports to</span>${up.map((p) => `<button type="button" class="chip" data-tt="${p.id}">${esc(p.name)} <span class="count">${(KIND[p.level] || KIND[1]).hint}</span></button>`).join(`<span class="sep">${icon('chevronRight', 'sm')}</span>`)}
+            <span class="sep">${icon('chevronRight', 'sm')}</span><span class="chip here">${esc(x.name.split(' ')[0])}</span></div>` : ''}
+          <div class="tx-stats">
+            ${box('Orders', x.orders)}${box('Sales', money(x.sales))}${box('Earned', money(x.stats.earned), 'ok')}${box('Pending', money(x.stats.pending))}
+            ${box('Paid out', money(x.stats.paid))}${box('Balance', money(x.stats.balance))}${box('Gave to leaders', money(x.stats.gave_up))}
+            ${isRoot ? box('From team', money(x.stats.team_earned), 'ok') : box(`${first} got`, money(got(x)), 'brand')}
+            ${box('Team', x.team_limit ? `${x.team_size}/${x.team_limit}` : 'No subs')}${t.people ? box('Team sales', money(t.sales)) : ''}
+          </div></div>`;
+      };
+
+      const render = () => {
+        const sellers = below.filter((x) => x.a.sales > 0).length;
+        teamBox.innerHTML = `<div class="tt-bar">
+            ${full ? `<h3 class="tt-fulltitle">${esc(a.name)}'s team</h3>` : ''}
+            <div class="tt-legend">
+              <span class="tt-count lv-${lvl}"><i></i>${esc(a.name.split(' ')[0])} &middot; ${kindName(lvl)}</span>
+              ${byDepth[0] ? `<span class="tt-count lv-${lvl + 1}"><i></i><b>${byDepth[0]}</b> ${KIND[lvl + 1].many}</span>` : ''}
+              ${byDepth[1] ? `<span class="tt-count lv-${lvl + 2}"><i></i><b>${byDepth[1]}</b> ${KIND[lvl + 2].many}</span>` : ''}
+              <span class="tt-count sold"><i></i><b>${sellers}</b> of ${below.length} have sales</span>
+            </div>
+            <div class="tt-switch" role="group" aria-label="Team view">
+              <button type="button" data-view="map" aria-pressed="${view === 'map'}">${icon('users', 'sm')}Map</button>
+              <button type="button" data-view="list" aria-pressed="${view === 'list'}">${icon('receipt', 'sm')}List</button></div>
+            <div class="wf-find"><div class="input-group">${icon('search', 'sm')}<input class="input" type="search" data-find value="${esc(q)}" placeholder="Find: name, code, phone or email" aria-label="Find someone in this team"></div>
+              <span class="wf-found" data-found aria-live="polite"></span></div>
+            ${teamDists.size ? `<label class="dist-filter sm">${icon('pin', 'sm')}<span class="sr-only">District</span><select data-dist aria-label="Show one district">
+              <option value="">All districts</option>${TN.DISTRICTS.filter((d) => teamDists.has(d)).map((d) => `<option value="${esc(d)}" ${dsel === d ? 'selected' : ''}>${esc(d)} (${teamDists.get(d)})</option>`).join('')}</select></label>` : ''}
+            <button type="button" class="tt-fullbtn" data-full aria-pressed="${full}">${icon(full ? 'shrink' : 'expand', 'sm')}<span>${full ? 'Exit full screen' : 'Full screen'}</span></button></div>
+          <div class="tt-view">${view === 'map' ? mapView() : list()}${full ? '' : `<div class="wf-fab"><button type="button" data-full>${icon('expand', 'sm')}Full screen</button></div>`}</div>
+          <div class="tt-dbox">${detail()}</div>`;
+        mark();
+      };
+      // Highlight the chosen person without redrawing; with Find or a district, ring the matches and fade the rest.
+      const matches = (x) => (!dsel || x.district === dsel) && (!q || findText(x).includes(q));
+      const mark = () => {
+        const filtering = !!(dsel || q);
+        $$('.tt-view [data-tt]', teamBox).forEach((el) => {
+          const on = Number(el.dataset.tt) === sel;
+          el.classList.toggle('sel', on);
+          if (el.tagName === 'BUTTON') el.setAttribute('aria-pressed', String(on));
+          const x = byId.get(Number(el.dataset.tt));
+          const hit = filtering && !!x && matches(x);
+          el.classList.toggle('dist-off', filtering && !!x && !hit);
+          el.classList.toggle('dist-on', hit);
+        });
+        const v = $('.tt-view', teamBox);
+        if (v) v.classList.toggle('dist-filtered', filtering);
+        const out = $('[data-found]', teamBox);
+        if (out) {
+          const n = below.filter(({ a: x }) => matches(x)).length;
+          out.textContent = filtering ? (n ? `${n} found` : 'Nobody found') : '';
+          out.classList.toggle('none', filtering && !n);
+        }
+      };
+      // Bring the first match into view (sideways in the map, and in the window).
+      const showFirst = () => {
+        const hit = $$('.tt-view .dist-on', teamBox).find((el) => Number(el.dataset.tt) !== a.id) || $('.tt-view .dist-on', teamBox);
+        if (!hit) return;
+        const sc = hit.closest('.wf-scroll');
+        if (sc) {
+          const hr = hit.getBoundingClientRect();
+          sc.scrollTo({ left: Math.max(0, sc.scrollLeft + hr.left - sc.getBoundingClientRect().left - 40), behavior: 'smooth' });
+        }
+        hit.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      };
+      const select = (id) => {
+        sel = id;
+        mark();
+        const box = $('.tt-dbox', teamBox);
+        box.innerHTML = detail();
+        if (id) box.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      };
+      teamBox.addEventListener('click', (e) => {
+        const mg = e.target.closest('[data-manage]');
+        // In full screen the team view is outside the profile window, so open the other profile from here.
+        if (mg) { if (full) { setFull(false); openOther(mg); } return; }
+        if (e.target.closest('[data-full]')) { setFull(!full); return; }
+        const v = e.target.closest('[data-view]');
+        if (v) { view = v.dataset.view; TN.store.set('teamView3', view); render(); return; }
+        if (e.target.closest('[data-tt-close]')) { select(null); return; }
+        const t = e.target.closest('[data-tt]');
+        if (t) select(Number(t.dataset.tt));
+      });
+      teamBox.addEventListener('change', (e) => {
+        if (!e.target.matches('[data-dist]')) return;
+        dsel = e.target.value;
+        mark();
+        showFirst();
+      });
+      const onFind = TN.debounce(() => { mark(); if (q) showFirst(); }, 150);
+      teamBox.addEventListener('input', (e) => { if (e.target.matches('[data-find]')) { q = e.target.value.trim().toLowerCase(); onFind(); } });
+      teamBox.addEventListener('keydown', (e) => {
+        // Enter in Find opens the first match's details.
+        if (e.target.matches('[data-find]') && e.key === 'Enter') {
+          e.preventDefault();
+          const first1 = below.find(({ a: x }) => matches(x));
+          if (q && first1) select(first1.a.id);
+          return;
+        }
+        const r = e.target.closest('tr[data-tt]');
+        if (r && e.target === r && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); r.click(); }
+      });
+      render();
+    }
+
+    // Account changes happen only in this separate Edit window. After saving, the profile reloads with fresh data.
+    const reopen = async () => {
+      const fresh = await api('/api/admin/agents');
+      const me = fresh.find((x) => x.id === a.id);
+      m.close();
+      if (me) setTimeout(() => manageAgent(me, onDone, fresh, { tab }), 220);
+    };
+    const openEdit = async () => {
+      const mi = await getMail();
+      const e = TN.modal({
+        title: `Edit ${a.name}`,
+        body: `<form id="af" class="form-grid">
+          <div class="ap-editing">${kindBadge(lvl, true)}<span class="small muted">${esc(a.email)} &middot; ${esc(a.agent_code)}</span></div>
+          <div class="grid-2">${field('Name', `<input class="input" name="name" value="${esc(a.name)}" required>`)}${field('Phone', `<input class="input" name="phone" type="tel" value="${esc(a.phone)}">`)}</div>
+          ${field('Email', `<input class="input" name="email" type="email" value="${esc(a.email)}" required>`, '(the agent signs in with this)')}
+          <div class="grid-2">${field('District', `<select class="select" name="district">${districtOptions(a.district)}</select>`)}${field('City / town', `<input class="input" name="city" value="${esc(a.city)}">`)}</div>
+          <div class="grid-2">${field('Status', `<select class="select" name="status">${['pending', 'active', 'suspended'].map((s) => `<option value="${s}" ${a.status === s ? 'selected' : ''}>${s === 'pending' ? 'Waiting approval' : TN.STATUS_LABEL[s]}</option>`).join('')}</select>`)}</div>
+          ${field('Commission on all items', `<input class="input" name="commission_rate" type="number" min="0" max="100" step="0.5" value="${a.commission_rate == null ? '' : a.commission_rate}" placeholder="Empty = use each plan's default">`, '(%) replaces plan defaults')}
+          ${field('Bank details for payouts', `<textarea class="textarea" name="bank_details" maxlength="400" placeholder="Account name&#10;Bank and branch&#10;Account number">${esc(a.bank_details || '')}</textarea>`, '(only you can change these)')}
+          ${field('Set new password', '<input class="input" name="password" type="text" minlength="8" placeholder="Leave empty to keep current" autocomplete="off">')}
+          ${mi.configured ? `<div class="row wrap-row" style="gap:8px;align-items:center"><button type="button" class="btn sm ghost" id="linkA">${icon('mail', 'sm')}Email a set-password link</button>
+            <span class="small muted">They choose a new password themselves.</span></div>` : ''}
+          <div id="aerr" class="form-error" hidden></div>
+          <button hidden></button></form>`,
+        foot: `<button type="button" class="btn danger ghost" id="delA" style="margin-right:auto">${icon('trash', 'sm')}Delete agent</button>
+          <button type="button" class="btn ghost" data-close>Cancel</button><button type="button" class="btn primary" id="saveA">Save changes</button>`,
+      });
+      const f = $('#af', e.el);
+      const save = async () => {
+        const err = $('#aerr', e.el); err.hidden = true;
+        if (!f.name.value.trim()) { err.textContent = 'Name is required.'; err.hidden = false; return; }
+        const body = { name: f.name.value.trim(), email: f.email.value.trim(), phone: f.phone.value, city: f.city.value, district: f.district.value, status: f.status.value,
+          commission_rate: f.commission_rate.value === '' ? null : f.commission_rate.value, bank_details: f.bank_details.value };
+        if (f.password.value) body.password = f.password.value;
+        const btn = $('#saveA', e.el);
+        TN.setBusy(btn, true, 'Saving');
+        try { await api(`/api/admin/agents/${a.id}`, { method: 'PUT', body }); toast('Agent saved'); e.close(); await reopen(); }
+        catch (ex) { err.textContent = ex.message; err.hidden = false; TN.setBusy(btn, false); }
+      };
+      f.addEventListener('submit', (ev) => { ev.preventDefault(); save(); });
+      $('#saveA', e.el).onclick = save;
+      if ($('#linkA', e.el)) $('#linkA', e.el).onclick = (ev) => sendLink(a.id, ev.currentTarget);
+      $('#delA', e.el).onclick = async () => {
+        if (!(await TN.confirmBox(`Delete ${a.name}? This only works if they have no orders and no sub-agents. Otherwise, set the status to Suspended.`, { okText: 'Delete agent', danger: true }))) return;
+        try { await api(`/api/admin/agents/${a.id}`, { method: 'DELETE' }); toast('Agent deleted'); e.close(); m.close(); }
+        catch (ex) { toast(ex.message, 'error'); }
+      };
+    };
+    $('#editA', m.el).onclick = openEdit;
+    $$('[data-edit]', m.el).forEach((b) => { b.onclick = openEdit; });
+    $('#payBtn', m.el).onclick = () => payoutForm(a.id, () => { m.close(); });
+    if ($('#msgA', m.el)) $('#msgA', m.el).onclick = () => { m.close(); openStoreChat(a.id); };
+
+    let rows = [];
+    async function loadOverrides() { rows = await api(`/api/admin/agents/${a.id}/plans`); renderOv(); }
+    function renderOv() {
+      const s = ($('#oq', m.el).value || '').toLowerCase();
+      const list = rows.filter((r) => !s || `${r.product_name} ${r.name}`.toLowerCase().includes(s));
+      $('#ovs', m.el).innerHTML = `<div class="table-wrap"><table class="t" style="min-width:860px"><thead><tr><th>Product &middot; plan</th><th class="num">Cost</th><th class="num">Normal</th>
+        <th>Special price</th><th>Commission rule</th><th class="num">Agent gets</th><th class="num">You keep</th><th></th></tr></thead><tbody>
+        ${list.map((r) => {
+          const o = r.override || {};
+          return `<tr data-pid="${r.id}" style="${r.active ? '' : 'opacity:.55'}"><td><b>${esc(r.product_name)}</b><div class="small muted">${esc(r.name)}</div>${r.override ? '<span class="badge brand">Custom</span>' : ''}</td>
+          <td class="num">${money(r.cost_price)}</td>
+          <td class="num">${money(r.base_price)}<div class="small muted">${money(r.base_commission)} comm.</div></td>
+          <td><input class="input" data-f="price" type="number" min="1" placeholder="${r.base_price}" value="${o.price == null ? '' : o.price}" style="height:36px;width:120px"></td>
+          <td><div class="row" style="gap:6px"><select class="select" data-f="ctype" style="height:36px;width:118px;font-size:13px">
+              <option value="" ${!o.commission_type ? 'selected' : ''}>Default</option><option value="percent" ${o.commission_type === 'percent' ? 'selected' : ''}>Percent %</option><option value="fixed" ${o.commission_type === 'fixed' ? 'selected' : ''}>Fixed</option></select>
+            <input class="input" data-f="cval" type="number" min="0" step="0.5" value="${o.commission_value == null ? '' : o.commission_value}" style="height:36px;width:92px" ${o.commission_type ? '' : 'disabled'}></div></td>
+          <td class="num" data-out="comm"><b style="color:var(--ok)">${money(r.commission)}</b></td>
+          <td class="num" data-out="profit"><b>${money(r.profit)}</b></td>
+          <td class="num"><div class="row" style="gap:4px;justify-content:flex-end"><button class="btn sm primary" data-save>Save</button>${r.override ? `<button class="btn icon-btn sm ghost" data-reset title="Remove custom rule" aria-label="Remove custom rule">${icon('refresh', 'sm')}</button>` : ''}</div></td></tr>`;
+        }).join('')}</tbody></table></div>`;
+    }
+    const ovBox = $('#ovs', m.el);
+    ovBox.addEventListener('input', (e) => {
+      const tr = e.target.closest('tr[data-pid]');
+      if (!tr) return;
+      const r = rows.find((x) => x.id === Number(tr.dataset.pid));
+      const ctype = tr.querySelector('[data-f=ctype]').value;
+      const cvalIn = tr.querySelector('[data-f=cval]');
+      cvalIn.disabled = !ctype;
+      const price = Number(tr.querySelector('[data-f=price]').value) || r.base_price;
+      const comm = ctype ? commOf(price, ctype, cvalIn.value) : commOf(price, r.base_type, r.base_value);
+      const profit = price - r.cost_price - comm;
+      tr.querySelector('[data-out=comm]').innerHTML = `<b style="color:var(--ok)">${money(comm)}</b>`;
+      tr.querySelector('[data-out=profit]').innerHTML = `<b style="color:${profit >= 0 ? 'inherit' : 'var(--bad)'}">${money(profit)}</b>`;
+    });
+    ovBox.addEventListener('change', (e) => { if (e.target.matches('[data-f=ctype]')) e.target.dispatchEvent(new Event('input', { bubbles: true })); });
+    ovBox.addEventListener('click', async (e) => {
+      const tr = e.target.closest('tr[data-pid]');
+      if (!tr) return;
+      const pid = tr.dataset.pid;
+      if (e.target.closest('[data-save]')) {
+        const ctype = tr.querySelector('[data-f=ctype]').value;
+        const body = { price: tr.querySelector('[data-f=price]').value || null, commission_type: ctype || null, commission_value: ctype ? tr.querySelector('[data-f=cval]').value || 0 : null };
+        const url = `/api/admin/agents/${a.id}/plans/${pid}`;
+        try {
+          let r;
+          try { r = await api(url, { method: 'PUT', body }); }
+          catch (ex) {
+            // 409 = this rule sells at a loss. Save only if the admin confirms.
+            if (ex.status !== 409) throw ex;
+            if (!(await TN.confirmBox(`${ex.message} Save it anyway?`, { title: 'Sell at a loss?', okText: 'Yes, sell at a loss', danger: true }))) return;
+            r = await api(url, { method: 'PUT', body: { ...body, allow_loss: true } });
+          }
+          toast(r.removed ? 'Custom rule removed' : 'Custom rule saved'); loadOverrides();
+        } catch (ex) { toast(ex.message, 'error'); }
+      }
+      if (e.target.closest('[data-reset]')) {
+        try { await api(`/api/admin/agents/${a.id}/plans/${pid}`, { method: 'DELETE' }); toast('Custom rule removed'); loadOverrides(); }
+        catch (ex) { toast(ex.message, 'error'); }
+      }
+    });
+    $('#oq', m.el).addEventListener('input', TN.debounce(renderOv, 120));
+    showTab(tab);
+  }
+
+  // ============================================================ PAYOUTS
+  async function payoutForm(agentId, onDone) {
+    const agentsList = await api('/api/admin/agents');
+    const opts = agentsList.filter((a) => a.status !== 'pending');
+    if (!opts.length) { toast('No agents yet', 'error'); return; }
+    const sel = agentId || (opts.find((a) => a.stats.balance > 0) || opts[0]).id;
+    const m = TN.modal({
+      title: 'Record payout',
+      body: `<div class="form-grid">
+        ${field('Agent', `<select class="select" id="pa">${opts.map((a) => `<option value="${a.id}" ${a.id === sel ? 'selected' : ''}>${esc(a.name)} (${esc(a.agent_code)}) - balance ${money(a.stats.balance)}</option>`).join('')}</select>`)}
+        <div id="pbank"></div>
+        <div class="grid-2">${field('Amount', '<input class="input" id="pamt" type="number" min="1" inputmode="numeric">', '<span id="pmax"></span>')}
+          ${field('Method', '<select class="select" id="pm"><option>Bank transfer</option><option>Cash</option><option>Other</option></select>')}</div>
+        ${field('Note', '<input class="input" id="pn" maxlength="200" placeholder="e.g. reference number">', '(optional)')}
+        <div id="perr2" class="form-error" hidden></div></div>`,
+      foot: '<button class="btn ghost" data-close>Cancel</button><button class="btn primary" id="psave">Save payout</button>',
+    });
+    const fill = () => {
+      const a = opts.find((x) => x.id === Number($('#pa', m.el).value));
+      const max = Math.max(0, a.stats.balance);
+      $('#pamt', m.el).value = max || '';
+      $('#pamt', m.el).max = max;
+      $('#psave', m.el).disabled = !max;
+      $('#pbank', m.el).innerHTML = (max ? '' : `<div class="notice warn" style="margin-bottom:10px">${icon('alert')}<div>Nothing to pay yet. Commission becomes payable when this agent's orders are delivered.</div></div>`)
+        + (a.bank_details ? `<div class="notice" style="white-space:pre-line">${icon('bank')}<div>${esc(a.bank_details)}</div></div>`
+        : `<div class="notice warn">${icon('alert')}<div>This agent has not added bank details yet.</div></div>`);
+      $('#pmax', m.el).textContent = max ? `(at most ${money(max)})` : '';
+    };
+    $('#pa', m.el).addEventListener('change', fill);
+    fill();
+    $('#psave', m.el).onclick = async () => {
+      const err = $('#perr2', m.el); err.hidden = true;
+      try {
+        await api('/api/admin/payouts', { method: 'POST', body: { agent_id: $('#pa', m.el).value, amount: $('#pamt', m.el).value, method: $('#pm', m.el).value, note: $('#pn', m.el).value } });
+        toast('Payout recorded'); m.close(); if (onDone) onDone();
+      } catch (ex) { err.textContent = ex.message; err.hidden = false; }
+    };
+  }
+
+  async function payouts(view) {
+    shell.actions(`<button class="btn sm brand" id="newPay">${icon('plus', 'sm')}<span class="desktop-only">Record payout</span></button>`);
+    const [list, agentsList] = await Promise.all([api('/api/admin/payouts'), api('/api/admin/agents')]);
+    const allOwed = agentsList.filter((a) => a.stats.balance > 0).sort((a, b) => b.stats.balance - a.stats.balance);
+    const totalOwed = allOwed.reduce((s, a) => s + a.stats.balance, 0);
+    const totalPaid = list.reduce((s, p) => s + p.amount, 0);
+    // Filters: agent (or a leader's whole team), date, method, the agent's district.
+    const pf = { agent: '', date: '', date_from: '', date_to: '', method: '', dist: '' };
+    const kidsP = childrenMap(agentsList);
+    const byIdP = new Map(agentsList.map((a) => [a.id, a]));
+    const leadersP = agentsList.filter((a) => (kidsP.get(a.id) || []).length).sort((a, b) => a.level - b.level || a.name.localeCompare(b.name));
+    const methods = [...new Set(list.map((p) => p.method).filter(Boolean))].sort();
+    const distsP = [...new Set(agentsList.map((a) => a.district).filter(Boolean))];
+    view.innerHTML = `<div id="payWrap"><div class="stats">
+        ${TN.statCard({ label: 'To pay now', value: money(totalOwed), sub: `${allOwed.length} agent${allOwed.length === 1 ? '' : 's'} with a balance`, ic: 'wallet', hl: true })}
+        ${TN.statCard({ label: 'Paid so far', value: money(totalPaid), sub: `${list.length} payment${list.length === 1 ? '' : 's'}`, ic: 'check' })}
+      </div>
+      <div id="pfbox" style="margin-top:14px"></div>
+      <div class="dash-grid" style="margin-top:0">
+        <div class="card"><div class="card-title"><h3>Payment history</h3><button type="button" class="btn sm ghost" id="pcsv">${icon('download', 'sm')}Export CSV</button></div><div id="pfsum"></div><div id="payHist"></div></div>
+        <div class="card"><h3>Balances to pay</h3><div id="payOwed"></div></div>
+      </div></div>`;
+    const agentOk = (id) => {
+      if (pf.agent) { const n = Number(pf.agent.slice(1)); if (pf.agent[0] === 'a' ? id !== n : !new Set([n, ...descendants(n, kidsP).map((x) => x.a.id)]).has(id)) return false; }
+      if (pf.dist && (byIdP.get(id) || {}).district !== pf.dist) return false;
+      return true;
+    };
+    let histShown = [];
+    const renderPay = () => {
+      const span = dateSpan(pf.date, pf.date_from, pf.date_to);
+      const rows = list.filter((p) => agentOk(p.agent_id) && inSpan(p.created_at, span) && (!pf.method || p.method === pf.method));
+      histShown = rows;
+      const owed = allOwed.filter((a) => agentOk(a.id));
+      $('#pfsum').innerHTML = rows.length && (pf.agent || pf.date || pf.method || pf.dist) ? `<div class="fsum"><span><b>${rows.length}</b> payment${rows.length === 1 ? '' : 's'}</span><span>Total <b>${money(rows.reduce((s, p) => s + p.amount, 0))}</b></span></div>` : '';
+      $('#payHist').innerHTML = rows.length ? `<div class="list-rows">${rows.map((p) => `<div><div class="avatar" style="width:32px;height:32px;font-size:12px">${esc(TN.initials(p.agent_name))}</div>
+            <div style="flex:1;min-width:0"><b>${esc(p.agent_name)}</b><div class="small muted">${TN.fmtDate(p.created_at)}${p.method ? ` &middot; ${esc(p.method)}` : ''}${p.note ? ` &middot; ${esc(p.note)}` : ''}</div></div>
+            <b class="tnum">${money(p.amount)}</b><button class="btn icon-btn sm ghost" data-delpay="${p.id}" aria-label="Delete payout" title="Delete (undo a mistake)">${icon('trash', 'sm')}</button></div>`).join('')}</div>`
+        : `<p class="muted small">${list.length ? 'No payments match these filters.' : 'No payouts recorded yet.'}</p>`;
+      $('#payOwed').innerHTML = owed.length ? `<div class="list-rows">${owed.map((a) => `<div><div style="flex:1;min-width:0"><b>${esc(a.name)}</b><div class="small muted">${esc(a.agent_code)}${a.district ? ` &middot; ${esc(a.district)}` : ''}</div></div>
+            <b class="tnum">${money(a.stats.balance)}</b><button class="btn sm primary" data-pay="${a.id}">Pay</button></div>`).join('')}</div>`
+        : `<p class="muted small">${allOwed.length ? 'Nobody in this filter is owed anything.' : 'Nobody is owed anything right now.'}</p>`;
+    };
+    filterBar($('#pfbox'), [
+      { key: 'agent', label: 'Agent', all: 'Any agent', options: [
+        ...(leadersP.length ? [{ group: 'Whole team (leader + everyone under them)', items: leadersP.map((a) => [`t${a.id}`, `${a.name} + team`]) }] : []),
+        { group: 'One agent only', items: agentsList.slice().sort((a, b) => a.name.localeCompare(b.name)).map((a) => [`a${a.id}`, `${a.name} (${a.agent_code})`]) }] },
+      { key: 'date', label: 'Paid on', type: 'date' },
+      { key: 'method', label: 'Method', all: 'Any method', options: methods.map((m) => [m, m]) },
+      { key: 'dist', label: "Agent's district", all: 'Any district', options: TN.DISTRICTS.filter((d) => distsP.includes(d)).map((d) => [d, d]) },
+    ], pf, renderPay);
+    renderPay();
+    $('#pcsv').onclick = () => downloadCsv(`payouts-${ymd(new Date())}.csv`, ['Date', 'Agent', 'Code', 'Amount', 'Method', 'Note'],
+      histShown.map((p) => [p.created_at, p.agent_name, p.agent_code, p.amount, p.method, p.note]));
+    $('#newPay').onclick = () => payoutForm(null, shell.refresh);
+    $('#payWrap').addEventListener('click', async (e) => {
+      const p = e.target.closest('[data-pay]');
+      if (p) payoutForm(Number(p.dataset.pay), shell.refresh);
+      const d = e.target.closest('[data-delpay]');
+      if (d && await TN.confirmBox('Delete this payout record? The amount goes back to the agent\'s balance.', { okText: 'Delete', danger: true })) {
+        await api(`/api/admin/payouts/${d.dataset.delpay}`, { method: 'DELETE' }); toast('Payout deleted'); shell.refresh();
+      }
+    });
+  }
+
+  // ============================================================ MESSAGES
+  // Every chat in one place: agents with the store (you answer these) and agents with each other (you can read these).
+  let pendingConv = null; // { id, agentId }: open this store chat when the Messages page loads
+  async function openStoreChat(agentId) {
+    try { const r = await api('/api/admin/messages/start', { method: 'POST', body: { agent_id: agentId } }); pendingConv = { id: r.id, agentId }; }
+    catch (ex) { toast(ex.message, 'error'); return; }
+    if (location.hash === '#messages') shell.refresh(); else location.hash = 'messages';
+  }
+  const LV = { 1: 'main agent', 2: 'sub-agent', 3: 'sub-sub-agent' };
+  async function messagesView(view) {
+    shell.actions(`<button class="btn sm brand" id="newMsg">${icon('plus', 'sm')}<span class="desktop-only">New message</span></button>`);
+    let convs = await api('/api/admin/messages');
+    const pend = pendingConv; pendingConv = null;
+    let cur = pend ? pend.id : null;
+    let tab = '';
+    let q = '';
+    let lastId = 0;
+    view.innerHTML = `<div class="chips" id="mchips" style="margin-bottom:12px"></div>
+      <div class="msg-wrap" id="mw"><aside class="msg-side"><div class="input-group" style="margin-bottom:10px">${icon('search', 'sm')}<input class="input" id="mq" type="search" placeholder="Find an agent" aria-label="Find an agent"></div>
+        <div id="mlist"></div></aside><section class="msg-main" id="mmain"></section></div>`;
+    const who = (c) => (c.kind === 'store' ? `${esc(c.a.name)}` : `${esc(c.a.name)} &harr; ${esc(c.b.name)}`);
+    const avatar = (c) => (c.kind === 'store' ? `<span class="avatar msg-av lv-${c.a.level}">${esc(TN.initials(c.a.name))}</span>`
+      : `<span class="msg-av2"><span class="avatar lv-${c.a.level}">${esc(TN.initials(c.a.name))}</span><span class="avatar lv-${c.b.level}">${esc(TN.initials(c.b.name))}</span></span>`);
+    const renderList = () => {
+      const s = q.trim().toLowerCase();
+      const counts = { '': convs.length, store: convs.filter((c) => c.kind === 'store').length, team: convs.filter((c) => c.kind === 'team').length, unread: convs.filter((c) => c.unread).length };
+      $('#mchips').innerHTML = [['', 'All'], ['unread', 'Waiting for you'], ['store', 'With the store'], ['team', 'Between agents']]
+        .map(([k, l]) => `<button class="chip ${tab === k ? 'active' : ''}" data-tab="${k}">${l} <span class="count">${counts[k]}</span></button>`).join('');
+      const rows = convs.filter((c) => (!tab || (tab === 'unread' ? c.unread : c.kind === tab))
+        && (!s || `${c.a.name} ${c.a.code} ${c.b ? `${c.b.name} ${c.b.code}` : ''}`.toLowerCase().includes(s)));
+      $('#mlist').innerHTML = rows.length ? rows.map((c) => `<button type="button" class="msg-row ${c.id === cur ? 'on' : ''}" data-conv="${c.id}">${avatar(c)}
+          <span class="msg-row-t"><b>${who(c)}</b><small>${c.last ? `${c.last.from_admin ? 'You: ' : ''}${esc(c.last.body)}` : ''}</small></span>
+          <span class="msg-row-e">${c.last ? `<small>${TN.timeAgo(c.last.at)}</small>` : ''}${c.unread ? `<span class="badge brand">${c.unread}</span>` : c.kind === 'team' ? '<span class="badge">read only</span>' : ''}</span></button>`).join('')
+        : `<p class="small muted" style="padding:10px">${convs.length ? 'No chats match.' : 'No messages yet. Agents can write to the store from their Messages page, or start one with "New message".'}</p>`;
+    };
+    const renderEmpty = () => { $('#mmain').innerHTML = `<div class="msg-empty">${icon('chat', 'lg')}<b>Pick a chat</b><span class="small muted">You answer chats with the store. Chats between agents are shown so you can see everything, but only they can write in them.</span></div>`; };
+    const open = async (id, quiet) => {
+      cur = id;
+      $('#mw').classList.add('open');
+      renderList();
+      const c = convs.find((x) => x.id === id);
+      if (!quiet) $('#mmain').innerHTML = '<div class="skel" style="height:100%;min-height:300px;border-radius:16px"></div>';
+      const t = await api(`/api/admin/messages/${id}`);
+      if (cur !== id) return;
+      const newest = t.messages.length ? t.messages[t.messages.length - 1].id : 0;
+      if (quiet && newest === lastId) return;
+      lastId = newest;
+      const draft = $('#mtext') ? $('#mtext').value : '';
+      const head = c ? (c.kind === 'store'
+        ? `${avatar(c)}<div style="flex:1;min-width:0"><b>${esc(c.a.name)}</b><div class="small muted">${LV[c.a.level] || 'agent'} &middot; ${esc(c.a.code)}${c.a.district ? ` &middot; ${esc(c.a.district)}` : ''}</div></div>
+           <button type="button" class="btn sm ghost" data-profile="${c.a.id}">${icon('user', 'sm')}<span class="desktop-only">Profile</span></button>`
+        : `${avatar(c)}<div style="flex:1;min-width:0"><b>${esc(c.a.name)} &harr; ${esc(c.b.name)}</b><div class="small muted">${LV[c.a.level]} and ${LV[c.b.level]} &middot; chat between agents</div></div>`) : '';
+      // Store chats: the store's messages (any admin) on the right. Agent-to-agent chats: the leader on the right,
+      // with both names shown.
+      const leaderId = c && c.kind === 'team' ? (c.a.level <= c.b.level ? c.a.id : c.b.id) : null;
+      const msgs = t.messages.map((m) => (leaderId
+        ? { ...m, mine: m.sender_id === leaderId, showFrom: true }
+        : { ...m, mine: m.admin, showFrom: m.admin, from: m.admin ? `${m.mine ? 'You' : m.from} (store)` : m.from }));
+      $('#mmain').innerHTML = `<div class="msg-head"><button type="button" class="btn icon-btn sm ghost msg-back" data-back aria-label="Back to list">${icon('arrowLeft', 'sm')}</button>${head}</div>
+        <div class="msg-body" id="mbody">${msgs.length ? TN.chatHtml(msgs)
+          : `<div class="msg-empty small">${icon('chat')}<span>No messages yet. Write the first one.</span></div>`}</div>
+        ${t.can_reply ? `<form class="msg-send" id="msend"><textarea class="input" id="mtext" rows="1" maxlength="2000" placeholder="Reply as the store" aria-label="Message"></textarea>
+          <button class="btn primary icon-btn" id="mgo" aria-label="Send">${icon('send', 'sm')}</button></form>
+          <p class="msg-note">The agent sees this as from the store. Other admins see it too.</p>`
+          : `<p class="msg-note readonly">${icon('eye', 'sm')}You can read this chat between two agents. To talk to one of them, open their store chat ("New message").</p>`}`;
+      if ($('#mtext')) $('#mtext').value = draft;
+      const b = $('#mbody'); b.scrollTop = b.scrollHeight;
+      if (c && c.unread) { c.unread = 0; renderList(); refreshBadges(); }
+    };
+    const send = async () => {
+      const ta = $('#mtext'); const text = ta.value.trim();
+      if (!text || !cur) return;
+      const btn = $('#mgo'); TN.setBusy(btn, true);
+      try { await api(`/api/admin/messages/${cur}`, { method: 'POST', body: { body: text } }); ta.value = ''; convs = await api('/api/admin/messages'); await open(cur, true); ta.focus(); }
+      catch (ex) { toast(ex.message, 'error'); }
+      TN.setBusy(btn, false);
+    };
+    $('#mchips').addEventListener('click', (e) => { const c = e.target.closest('[data-tab]'); if (c) { tab = c.dataset.tab; renderList(); } });
+    $('#mlist').addEventListener('click', (e) => { const r = e.target.closest('[data-conv]'); if (r) open(Number(r.dataset.conv)); });
+    $('#mq').addEventListener('input', TN.debounce((e) => { q = e.target.value; renderList(); }, 120));
+    $('#mmain').addEventListener('click', async (e) => {
+      if (e.target.closest('[data-back]')) { cur = null; $('#mw').classList.remove('open'); renderList(); renderEmpty(); return; }
+      const p = e.target.closest('[data-profile]');
+      if (p) { const all = await api('/api/admin/agents'); const ag = all.find((x) => x.id === Number(p.dataset.profile)); if (ag) manageAgent(ag, () => {}, all); }
+    });
+    $('#mmain').addEventListener('submit', (e) => { e.preventDefault(); send(); });
+    $('#mmain').addEventListener('keydown', (e) => { if (e.target.id === 'mtext' && e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } });
+    $('#mmain').addEventListener('input', (e) => { if (e.target.id === 'mtext') { e.target.style.height = 'auto'; e.target.style.height = `${Math.min(140, e.target.scrollHeight)}px`; } });
+    // New message: pick any approved agent.
+    $('#newMsg').onclick = async () => {
+      const all = (await api('/api/admin/agents')).filter((a) => a.status !== 'pending').sort((a, b) => a.name.localeCompare(b.name));
+      const m = TN.modal({ title: 'New message', body: `<div class="form-grid">${field('To', `<select class="select" id="nmTo"><option value="">Choose an agent</option>${all.map((a) => `<option value="${a.id}">${esc(a.name)} (${esc(LV[a.level])}, ${esc(a.agent_code)})</option>`).join('')}</select>`)}</div>`,
+        foot: '<button type="button" class="btn ghost" data-close>Cancel</button><button type="button" class="btn primary" id="nmGo">Open chat</button>' });
+      $('#nmGo', m.el).onclick = () => { const v = Number($('#nmTo', m.el).value); if (!v) return; m.close(); openStoreChat(v); };
+    };
+    // A chat just started from "New message" or an agent's profile has no messages yet, so it isn't in the list: add it.
+    if (pend && !convs.some((c) => c.id === pend.id)) {
+      const ag = (await api('/api/admin/agents')).find((x) => x.id === pend.agentId);
+      if (ag) convs.unshift({ id: pend.id, kind: 'store', a: { id: ag.id, name: ag.name, level: ag.level, code: ag.agent_code, district: ag.district }, b: null, last: null, unread: 0, count: 0 });
+    }
+    renderList();
+    if (cur && convs.some((c) => c.id === cur)) open(cur); else renderEmpty();
+    const timer = setInterval(async () => {
+      if (location.hash !== '#messages') { clearInterval(timer); return; }
+      if (document.visibilityState !== 'visible') return;
+      try { const fresh = await api('/api/admin/messages'); const keep = convs.filter((c) => !c.count && !fresh.some((f) => f.id === c.id)); convs = keep.concat(fresh); if (!$('#mq')) return; renderList(); if (cur) await open(cur, true); refreshBadges(); } catch { /* later */ }
+    }, 12000);
+  }
+
+  // ============================================================ SETTINGS
+  // [key, name, main, second, accent] for the colour theme picker (same colours as style.css).
+  const PALETTE_LIST = [
+    ['forest', 'SmartTime navy & gold', '#0a1f3a', '#1f4a80', '#dca94f'],
+    ['indigo', 'Indigo & lime', '#4f46e5', '#7c3aed', '#d7ff3d'],
+    ['ocean', 'Ocean', '#0369a1', '#0891b2', '#fde047'],
+    ['sunset', 'Sunset', '#ea580c', '#e11d48', '#d9f99d'],
+    ['berry', 'Berry', '#db2777', '#9333ea', '#a5f3fc'],
+    ['royal', 'Royal', '#6d28d9', '#a21caf', '#fcd34d'],
+  ];
+  let savedPalette = null;
+  // Leaving Settings without saving puts the saved colour theme back.
+  window.addEventListener('hashchange', () => { if (savedPalette && location.hash !== '#settings') TN.applyPalette(savedPalette); });
+
+  async function settingsView(view) {
+    const s = await api('/api/admin/settings');
+    savedPalette = s.palette || 'forest';
+    view.innerHTML = `<div class="dash-grid" style="margin-top:0">
+      <form class="card" id="sf"><h3>Store</h3><div class="form-grid">
+        <div class="field"><span>Colour theme <span class="hint">(changes the whole site; you see it right away, Save to keep it)</span></span>
+          <div class="palette-grid" id="palGrid">${PALETTE_LIST.map(([k, label, a, b, c]) => `<label class="pal-opt">
+            <input type="radio" name="palette" value="${k}" ${(s.palette || 'forest') === k ? 'checked' : ''}>
+            <span class="pal-sw"><i style="background:${a}"></i><i style="background:${b}"></i><i style="background:${c}"></i></span><b>${label}</b></label>`).join('')}</div></div>
+        <div class="grid-2">${field('Store name', `<input class="input" name="store_name" value="${esc(s.store_name)}" maxlength="40">`)}
+          ${field('Currency symbol', `<input class="input" name="currency" value="${esc(s.currency)}" maxlength="6">`)}</div>
+        ${field('Tagline', `<input class="input" name="tagline" value="${esc(s.tagline)}" maxlength="100">`)}
+        <div class="grid-2">${field('WhatsApp number', `<input class="input" name="whatsapp" value="${esc(s.whatsapp)}" placeholder="94771234567">`, '(with country code)')}
+          ${field('Hotline', `<input class="input" name="hotline" value="${esc(s.hotline)}" placeholder="011 234 5678">`)}</div>
+        ${field('Bank details for customers', `<textarea class="textarea" name="bank_details" placeholder="Account name&#10;Bank and branch&#10;Account number">${esc(s.bank_details)}</textarea>`, '(shown at checkout and on the order page)')}
+        <div class="card" style="padding:16px"><h3 style="margin-bottom:6px">Agent teams</h3>
+          <p class="small muted" style="margin:0 0 12px">When a sub-agent sells, part of their commission goes up to the agents above them. The customer price and your cost do not change.</p>
+          <div class="grid-2">${field('Team leader gets', `<input class="input" name="team_parent_pct" type="number" min="0" max="90" step="0.5" value="${esc(s.team_parent_pct)}">`, '(% of the seller\'s commission)')}
+            ${field('Top leader gets', `<input class="input" name="team_grand_pct" type="number" min="0" max="90" step="0.5" value="${esc(s.team_grand_pct)}">`, '(% when a level-3 agent sells)')}</div>
+          <div class="grid-2" style="margin-top:12px">${field('Sub-agents per main agent', `<input class="input" name="team_limit_l1" type="number" min="0" value="${esc(s.team_limit_l1)}">`)}
+            ${field('Sub-agents per sub-agent', `<input class="input" name="team_limit_l2" type="number" min="0" value="${esc(s.team_limit_l2)}">`)}</div>
+          <p class="small muted" style="margin:10px 0 0" id="teamEx"></p></div>
+        <div><button class="btn primary">Save settings</button></div></div></form>
+      <div style="display:grid;gap:14px;align-self:start">
+      <div class="card" id="mailCard"><div class="card-title"><h3>Email</h3><span id="mailBadge"></span></div><div id="mailBody"><div class="skel" style="height:60px"></div></div></div>
+      <div class="card" id="admins"><div class="card-title"><h3>Admin accounts</h3><button type="button" class="btn sm brand" id="addAdmin">${icon('plus', 'sm')}Add admin</button></div>
+        <p class="small muted" style="margin:0 0 10px">People who can sign in to this admin panel, each with their own email and password.</p>
+        <div id="adminList"><div class="skel" style="height:60px"></div></div></div>
+      <form class="card" id="pw"><h3>Your password</h3><div style="display:grid;gap:12px">
+        ${field('Current password', '<input class="input" type="password" name="current" autocomplete="current-password">')}
+        ${field('New password', '<input class="input" type="password" name="password" autocomplete="new-password" minlength="8">', '(8+ characters)')}
+        <div><button class="btn ghost">Update password</button></div></div></form></div></div>`;
+    // Email: is Gmail connected? A test button, or the steps to connect it.
+    mailInfo = null;
+    getMail().then((mi) => {
+      $('#mailBadge').innerHTML = mi.configured ? `<span class="badge ok">${icon('check', 'sm')}On</span>` : '<span class="badge">Off</span>';
+      const sends = '<ul class="small muted" style="margin:8px 0 12px;padding-left:18px;line-height:1.7"><li>New agents and admins: a welcome email with a link to set their password</li><li>"Forgot password?" on the sign-in page</li><li>Customers: order received, payment confirmed, delivered, cancelled</li></ul>';
+      $('#mailBody').innerHTML = mi.configured
+        ? `<p class="small" style="margin:0">Sending from <b>${esc(mi.from)}</b>. Links in emails open <b>${esc(mi.site_url)}</b>.</p>${sends}
+          <div class="row wrap-row" style="gap:8px">
+            <button type="button" class="btn sm ghost" id="mailTest">${icon('mail', 'sm')}Send a test email to me</button>
+            <button type="button" class="btn sm brand" id="mailAllAgents">${icon('send', 'sm')}Send sign-in &amp; temp password to all agents</button>
+          </div>`
+        : `<p class="small" style="margin:0 0 6px">Emails are off. Connect a Gmail account to send:</p>${sends}
+          <details class="small"><summary style="cursor:pointer;font-weight:700">How to connect Gmail</summary>
+          <ol style="margin:8px 0 0;padding-left:18px;line-height:1.7">
+            <li>In your Google account, turn on <b>2-Step Verification</b>.</li>
+            <li>Open <b>myaccount.google.com/apppasswords</b>, make an App password (name it "Shop"), copy the 16 letters.</li>
+            <li>Vercel &rarr; this project &rarr; Settings &rarr; Environment Variables: add <code>GMAIL_USER</code> (your Gmail address) and <code>GMAIL_APP_PASSWORD</code> (the 16 letters).</li>
+            <li>Redeploy (Deployments &rarr; &hellip; &rarr; Redeploy). This card then shows <b>On</b>.</li>
+          </ol></details>`;
+      if ($('#mailTest')) $('#mailTest').onclick = async (ev) => {
+        const b = ev.currentTarget; TN.setBusy(b, true, 'Sending');
+        try { const r = await api('/api/admin/mail/test', { method: 'POST', body: {} }); toast(`Test email sent to ${r.to}. Check the inbox (and Spam).`); }
+        catch (ex) { toast(ex.message, 'error'); }
+        TN.setBusy(b, false);
+      };
+      if ($('#mailAllAgents')) $('#mailAllAgents').onclick = async (ev) => {
+        if (!(await TN.confirmBox('This will generate a new temporary password for every active agent and sub-agent and email them their sign-in link. They will be asked to change it on their next login.', { title: 'Email all agents?', okText: 'Send to all agents' }))) return;
+        const b = ev.currentTarget; TN.setBusy(b, true, 'Sending...');
+        try {
+          const r = await api('/api/admin/agents/send-invites', { method: 'POST', body: {} });
+          toast(r.failed ? `Sent to ${r.sent} of ${r.total} agents (${r.failed} failed)` : `Sign-in & temporary password emailed to ${r.sent} agent${r.sent === 1 ? '' : 's'}`);
+        } catch (ex) { toast(ex.message, 'error'); }
+        TN.setBusy(b, false);
+      };
+    });
+
+    // Admin accounts: list, add, edit (name, email, and a new password for someone else), remove.
+    const loadAdmins = async () => {
+      const list = await api('/api/admin/admins');
+      $('#adminList').innerHTML = `<div class="list-rows">${list.map((x) => `<div><span class="avatar">${esc(TN.initials(x.name))}</span>
+          <div style="flex:1;min-width:0"><b>${esc(x.name)}</b>${x.me ? ' <span class="badge brand">You</span>' : ''}<div class="small muted" style="overflow-wrap:anywhere">${esc(x.email)}</div></div>
+          <button type="button" class="btn sm ghost" data-ed="${x.id}">${icon('edit', 'sm')}Edit</button>
+          ${x.me ? '' : `<button type="button" class="btn sm ghost icon-btn" data-rm="${x.id}" aria-label="Remove ${esc(x.name)}" title="Remove">${icon('trash', 'sm')}</button>`}</div>`).join('')}</div>`;
+      return list;
+    };
+    let admins = await loadAdmins().catch(() => []);
+    const adminForm = async (x) => {
+      const me = x && x.me;
+      const mi = await getMail();
+      const m = TN.modal({
+        title: x ? `Edit ${x.name}` : 'Add admin',
+        body: `<form class="form-grid" id="adf">
+          ${field('Full name', `<input class="input" name="name" value="${esc(x ? x.name : '')}" required>`)}
+          ${field('Email', `<input class="input" name="email" type="email" value="${esc(x ? x.email : '')}" autocomplete="off" required>`, '(used to sign in)')}
+          ${me ? '<p class="small muted" style="margin:0">Change your own password in "Your password" on the Settings page.</p>'
+            : x ? `${field('Set new password', '<input class="input" id="apw" type="text" minlength="8" autocomplete="new-password" placeholder="Leave empty to keep current">')}
+              ${mi.configured ? `<div><button type="button" class="btn sm ghost" id="adlink">${icon('mail', 'sm')}Email a set-password link</button></div>` : ''}`
+              : inviteFields(mi, 'them')}
+          <div class="form-error" id="aderr" hidden></div><button hidden></button></form>`,
+        foot: `<button type="button" class="btn ghost" data-close>Cancel</button><button type="button" class="btn primary" id="adsave">${x ? 'Save' : 'Create admin'}</button>`,
+      });
+      const f = $('#adf', m.el);
+      if (!x && !mi.configured) {
+        const rnd = new Uint8Array(9); crypto.getRandomValues(rnd);
+        $('#apw', m.el).value = Array.from(rnd, (b) => 'abcdefghjkmnpqrstuvwxyz23456789'[b % 31]).join('');
+      }
+      const save = async () => {
+        const err = $('#aderr', m.el); err.hidden = true;
+        const body = { name: f.name.value.trim(), email: f.email.value.trim() };
+        const pw = $('#apw', m.el);
+        if (pw && pw.value) body.password = pw.value;
+        if (!x) body.send_invite = $('#inv', m.el) ? $('#inv', m.el).checked : false;
+        const btn = $('#adsave', m.el);
+        TN.setBusy(btn, true, 'Saving');
+        try {
+          const r = await api(x ? `/api/admin/admins/${x.id}` : '/api/admin/admins', { method: x ? 'PUT' : 'POST', body });
+          if (x) toast('Admin saved'); else createdToast('Admin', r, body.email);
+          m.close(); admins = await loadAdmins();
+          if (me && user) { user.name = body.name; user.email = body.email; }
+        } catch (ex) { err.textContent = ex.message; err.hidden = false; TN.setBusy(btn, false); }
+      };
+      f.addEventListener('submit', (e) => { e.preventDefault(); save(); });
+      $('#adsave', m.el).onclick = save;
+      if ($('#adlink', m.el)) $('#adlink', m.el).onclick = (ev) => sendLink(x.id, ev.currentTarget);
+    };
+    $('#addAdmin').onclick = () => adminForm(null);
+    $('#adminList').addEventListener('click', async (e) => {
+      const ed = e.target.closest('[data-ed]');
+      if (ed) { adminForm(admins.find((x) => x.id === Number(ed.dataset.ed))); return; }
+      const rm = e.target.closest('[data-rm]');
+      if (!rm) return;
+      const x = admins.find((y) => y.id === Number(rm.dataset.rm));
+      if (!(await TN.confirmBox(`Remove ${x.name} (${x.email})? They will no longer be able to sign in to the admin panel.`, { okText: 'Remove admin', danger: true }))) return;
+      try { await api(`/api/admin/admins/${x.id}`, { method: 'DELETE' }); toast('Admin removed'); admins = await loadAdmins(); }
+      catch (ex) { toast(ex.message, 'error'); }
+    });
+    $('#palGrid').addEventListener('change', (e) => { if (e.target.name === 'palette') TN.applyPalette(e.target.value); });
+    const teamExample = () => {
+      const f = $('#sf');
+      const p1 = Math.max(0, Number(f.team_parent_pct.value) || 0);
+      const p2 = Math.max(0, Number(f.team_grand_pct.value) || 0);
+      const c = 1000;
+      const r = (pct) => money(Math.round((c * pct) / 100));
+      $('#teamEx').innerHTML = p1 + p2 > 90 ? '<span style="color:var(--bad)">The two shares together can be at most 90%.</span>'
+        : `Example, a sale with ${money(c)} commission:<br>&bull; Sub-agent sells: seller ${r(100 - p1)}, their leader ${r(p1)}.<br>&bull; Level-3 agent sells: seller ${r(100 - p1 - p2)}, their leader ${r(p1)}, top leader ${r(p2)}.`;
+    };
+    $('#sf').addEventListener('input', teamExample);
+    teamExample();
+    $('#sf').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const f = e.target;
+      const body = Object.fromEntries(['store_name', 'currency', 'tagline', 'whatsapp', 'hotline', 'bank_details',
+        'team_parent_pct', 'team_grand_pct', 'team_limit_l1', 'team_limit_l2'].map((k) => [k, f[k].value]));
+      body.palette = f.palette.value;
+      try { await api('/api/admin/settings', { method: 'PUT', body }); toast('Settings saved'); TN.setCurrency(body.currency); TN.applyPalette(body.palette); savedPalette = body.palette; settings = { ...settings, ...body }; }
+      catch (ex) { toast(ex.message, 'error'); }
+    });
+    $('#pw').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const f = e.target;
+      try { await api('/api/account/password', { method: 'PUT', body: { current: f.current.value, password: f.password.value } }); toast('Password updated'); f.reset(); }
+      catch (ex) { toast(ex.message, 'error'); }
+    });
+  }
+})();

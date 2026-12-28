@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Shop | %STORE%</title>
+  <link rel="icon" href="/img/gloma-favicon.png" type="image/png">
+  <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700;800&family=Montserrat:wght@500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/css/style.css">
+  <script>try{var t=JSON.parse(localStorage.getItem('theme'));document.documentElement.setAttribute('data-theme',t||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'))}catch(e){}try{var pl=JSON.parse(localStorage.getItem('palette'));if(pl)document.documentElement.setAttribute('data-palette',pl)}catch(e){}</script>
+</head>
+<body class="store-page has-search">
+<main>
+  <section class="qs-top"><div class="wrap">
+    <h1>Shop</h1>
+    <label class="qs-find"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><span class="sr-only">Search products</span><input id="q" type="search" placeholder="Type a name, like Canva" autocomplete="off"></label>
+    <div class="qs-popular" id="popular"></div>
+  </div></section>
+  <div class="wrap">
+    <div class="qs-tabs" id="tabs" role="group" aria-label="Categories"></div>
+    <div class="qs-head">
+      <div><h2 id="title">All products</h2><p id="resultCount" aria-live="polite">&nbsp;</p></div>
+      <div><label class="sr-only" for="sort">Sort by</label>
+        <select class="select" id="sort">
+          <option value="">Recommended</option>
+          <option value="price_asc">Price: low to high</option>
+          <option value="price_desc">Price: high to low</option>
+          <option value="newest">Newest</option>
+          <option value="discount">Biggest discount</option>
+        </select></div>
+    </div>
+    <div class="product-grid" id="grid"></div>
+  </div>
+</main>
+
+<script src="/js/common.js"></script>
+<script src="/js/browse.js"></script>
+<script>
+TN.mountStore('shop').then(() => TN.browse({ useUrl: true }));
+</script>
+</body>
+</html>

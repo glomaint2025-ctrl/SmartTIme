@@ -1,0 +1,706 @@
+/* Agent dashboard: earnings, products (price + commission), orders, payouts, profile. */
+(async function () {
+  'use strict';
+  const { icon, esc, $, $$, money, api, toast } = TN;
+  const auth = await TN.requireRole('agent');
+  if (!auth) return;
+  const { settings } = auth;
+  let user = auth.user;
+
+  if (user.status !== 'active') {
+    document.body.innerHTML = `<div class="wrap" style="max-width:560px;padding-top:12vh"><div class="success" style="text-align:left">
+      <div class="tick" style="margin:0 0 18px;background:var(--warn-soft);color:var(--warn)">${icon('clock')}</div>
+      <h1 style="font-size:2rem">Your account is waiting for approval</h1>
+      <p class="muted">Hi ${esc(user.name)}, thanks for registering. Our team will review your account soon. Once approved, you'll see your prices, commission and personal link here.</p>
+      <div class="row wrap-row"><button class="btn primary" onclick="location.reload()">${icon('refresh', 'sm')}Check again</button>
+      <button class="btn ghost" id="lo">Sign out</button></div></div></div>`;
+    $('#lo').onclick = async () => { await api('/api/auth/logout', { method: 'POST', body: {} }); location.href = '/login'; };
+    return;
+  }
+
+  const refLink = (pid) => `${location.origin}${pid ? `/product?id=${pid}&` : '/?'}ref=${encodeURIComponent(user.agent_code)}`;
+  const waLink = (text) => `https://wa.me/?text=${encodeURIComponent(text)}`;
+  const rateLabel = (p) => (p.commission_type === 'percent' ? `${+Number(p.commission_value).toFixed(2)}% of price` : 'Fixed per sale');
+  const commissionState = (s) => (s === 'delivered' ? '<span class="badge ok">Earned</span>' : s === 'cancelled' ? '<span class="badge bad">None</span>' : '<span class="badge warn">Pending</span>');
+  const canHaveTeam = (user.level || 1) < 3;
+  const LEVEL_NAME = { 1: 'Main agent', 2: 'Sub-agent', 3: 'Sub-sub-agent' };
+  // Who an order came from, for team sales.
+  const fromLabel = (o) => (o.role === 'seller' ? '' : `<span class="badge brand">${icon('users', 'sm')}${esc(o.seller_name || 'Team')}</span>`);
+  // Who got what from one order's commission: the seller, their leader, the top leader ("You" for this agent).
+  const SPLIT_ROLE = { seller: 'sold it', parent: 'leader', grandparent: 'top leader' };
+  const splitLine = (o) => (o.split && o.split.length > 1 ? `<div class="split-line" title="How this order's commission was shared">
+      ${o.split.map((s) => `<span class="${s.me ? 'me' : ''}">${s.me ? 'You' : esc(s.name.split(' ')[0])} <i>${SPLIT_ROLE[s.role] || s.role}</i> <b>${money(s.amount)}</b></span>`).join('')}</div>` : '');
+
+  const nav = [
+    { key: 'overview', label: 'Overview', icon: 'home', title: `Hi, ${user.name.split(' ')[0]}` },
+    { key: 'products', label: 'Products & commission', short: 'Products', icon: 'tag' },
+    { key: 'orders', label: 'My orders', short: 'Orders', icon: 'receipt' },
+    { key: 'messages', label: 'Messages', icon: 'chat' },
+  ];
+  if (canHaveTeam) nav.push({ key: 'team', label: 'My team', short: 'Team', icon: 'users' });
+  nav.push({ key: 'payouts', label: 'Payouts', icon: 'wallet' }, { key: 'profile', label: 'Profile', icon: 'user' });
+
+  const shell = TN.shell({
+    user, settings, roleLabel: `${LEVEL_NAME[user.level || 1]} · ${user.agent_code}`, subtitle: 'Agent dashboard',
+    promo: canHaveTeam
+      ? `<div class="pi">${icon('users')}</div><b>Your team</b><p>Earn a share of every sale your sub-agents make.</p><a href="#team" class="btn sm brand block">My team</a>`
+      : `<div class="pi">${icon('link')}</div><b>Share and earn</b><p>Send product links with videos to your customers.</p><a href="#products" class="btn sm brand block">Products</a>`,
+    nav,
+    onRoute: (key, view) => ({ overview, products, orders, messages, team, payouts, profile }[key](view)),
+  });
+
+  // ------------------------------------------------------------ overview
+  async function overview(view) {
+    shell.actions(`<a href="/shop" class="btn sm brand desktop-only">${icon('bag', 'sm')}Place an order</a>`);
+    const [d, contactList] = await Promise.all([api('/api/agent/dashboard'), api('/api/messages/contacts').catch(() => [])]);
+    const s = d.stats;
+    const ups = contactList.filter((c) => ['store', 'leader', 'main'].includes(c.role));
+    const series = TN.lastNDays(14, d.series, (r) => ({ a: r.c || 0 }));
+    const maxTop = Math.max(1, ...d.top.map((t) => t.sales));
+    const performanceChart = (rows) => {
+      const data = rows.length ? rows : [{ label: 'Today', short: 'Today', a: 0 }];
+      const values = data.map((r) => Math.max(0, Number(r.a) || 0));
+      const max = Math.max(1, ...values);
+      const magnitude = 10 ** Math.floor(Math.log10(max));
+      const ceiling = [1, 2, 2.5, 5, 10].find((n) => n * magnitude >= max) * magnitude;
+      const W = 640, H = 250, L = 50, R = 12, T = 18, B = 34;
+      const x = (i) => L + (i * (W - L - R)) / Math.max(1, values.length - 1);
+      const y = (v) => H - B - (v / ceiling) * (H - T - B);
+      const points = values.map((v, i) => [x(i), y(v)]);
+      let line = `M${points[0][0].toFixed(1)},${points[0][1].toFixed(1)}`;
+      for (let i = 0; i < points.length - 1; i++) {
+        const p0 = points[i - 1] || points[i], p1 = points[i], p2 = points[i + 1], p3 = points[i + 2] || p2;
+        const c1 = [p1[0] + (p2[0] - p0[0]) / 6, p1[1] + (p2[1] - p0[1]) / 6];
+        const c2 = [p2[0] - (p3[0] - p1[0]) / 6, p2[1] - (p3[1] - p1[1]) / 6];
+        line += ` C${c1[0].toFixed(1)},${c1[1].toFixed(1)} ${c2[0].toFixed(1)},${c2[1].toFixed(1)} ${p2[0].toFixed(1)},${p2[1].toFixed(1)}`;
+      }
+      const short = (n) => (n >= 1e6 ? `${+(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${+(n / 1e3).toFixed(1)}k` : String(Math.round(n)));
+      const grid = Array.from({ length: 5 }, (_, i) => {
+        const value = ceiling * (1 - i / 4);
+        const yy = T + (H - T - B) * (i / 4);
+        return `<line class="grid" x1="${L}" x2="${W - R}" y1="${yy}" y2="${yy}"/><text x="${L - 8}" y="${yy + 4}" text-anchor="end">${short(value)}</text>`;
+      }).join('');
+      const labelIndexes = [...new Set([0, Math.floor((data.length - 1) / 2), data.length - 1])];
+      const labels = labelIndexes.map((i) => `<text x="${x(i)}" y="${H - 8}" text-anchor="middle">${esc(data[i].short || data[i].label)}</text>`).join('');
+      const id = 'agent-performance-fill';
+      return `<svg class="agent-performance-chart" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="Commission performance over the last 14 days">
+        <defs><linearGradient id="${id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="var(--brand)" stop-opacity=".3"/><stop offset="1" stop-color="var(--brand)" stop-opacity="0"/></linearGradient></defs>
+        ${grid}${labels}<path d="${line} L${points[points.length - 1][0]},${H - B} L${points[0][0]},${H - B} Z" fill="url(#${id})"/>
+        <path d="${line}" fill="none" stroke="var(--brand)" stroke-width="3" stroke-linecap="round" vector-effect="non-scaling-stroke"/>
+        ${points.map(([px, py], i) => `<circle cx="${px}" cy="${py}" r="4" fill="var(--surface)" stroke="var(--brand)" stroke-width="2.5"><title>${esc(data[i].label)}: ${esc(money(values[i]))}</title></circle>`).join('')}</svg>`;
+    };
+
+    const recentOrdersHtml = d.recent.length ? `<div class="list-rows">${d.recent.slice(0, 4).map((o) => `<div>
+      <div style="flex:1;min-width:0"><b>${esc(o.customer_name)}</b> ${fromLabel(o)}<div class="small muted">${esc(o.order_no)} &middot; ${TN.timeAgo(o.created_at)}${o.role !== 'seller' ? ` &middot; ${o.role === 'parent' ? 'you are their leader' : 'you are their top leader'}` : ''}</div></div>
+      <div style="text-align:right"><div class="comm"><b>+${money(o.my_share)}</b></div>${TN.statusPill(o.status)}</div></div>`).join('')}</div>`
+      : `<div class="empty" style="padding:24px">${icon('receipt', 'lg')}<b style="margin-top:10px">No orders yet</b>Share your link below to get your first sale.</div>`;
+
+    view.innerHTML = `
+      <header class="agent-overview-head">
+        <div><h2>Agent Dashboard</h2><p>Track your sales and earnings</p></div>
+        <div class="agent-balance"><small>Available balance</small><b>${money(s.balance)}</b></div>
+      </header>
+      <div class="stats agent-metrics">
+        ${TN.statCard({ label: 'Total sales', value: money(s.delivered_sales), sub: `${s.delivered_orders} delivered order${s.delivered_orders === 1 ? '' : 's'}`, ic: 'bag', tone: 'info' })}
+        ${TN.statCard({ label: 'Your commission', value: money(s.earned), sub: `${s.delivered_orders} delivered`, ic: 'wallet', tone: 'ok' })}
+        ${canHaveTeam
+          ? TN.statCard({ label: 'Team sales', value: money(d.team_sales), sub: `${d.team_size} sub-agent${d.team_size === 1 ? '' : 's'} &middot; <a href="#team">View team</a>`, ic: 'users', tone: 'accent' })
+          : TN.statCard({ label: 'Sales delivered', value: money(s.delivered_sales), sub: 'Value of your delivered orders', ic: 'chart', tone: 'brand' })}
+        ${canHaveTeam
+          ? TN.statCard({ label: 'Sub agents', value: String(d.team_size), sub: `${d.team_size} of ${d.team_limit} team spots`, ic: 'users', tone: 'warn' })
+          : TN.statCard({ label: 'Pending commission', value: money(s.pending), sub: `${s.pending_orders} order${s.pending_orders === 1 ? '' : 's'} in progress`, ic: 'clock', tone: 'warn' })}
+      </div>
+      <div class="agent-overview-grid">
+        <section class="card agent-performance"><div class="card-title"><h3>Your performance</h3><div class="legend"><span><i style="background:var(--brand)"></i>Commission</span></div></div>
+          ${performanceChart(series)}</section>
+        <section class="card agent-recent"><div class="card-title"><h3>Recent orders</h3><a href="#orders" class="link-arrow small">View all ${icon('arrowRight', 'sm')}</a></div>
+          ${recentOrdersHtml}</section>
+      </div>
+      <div class="agent-secondary-grid">
+        <div class="stack" style="min-width:0">
+          ${ups.length ? `<div class="card"><div class="card-title"><h3>${ups.length > 1 ? 'Your leaders' : 'Need help?'}</h3><a href="#messages" class="link-arrow small">Messages ${icon('arrowRight', 'sm')}</a></div>
+            <div class="list-rows">${ups.map((c) => `<div>${c.kind === 'store' ? `<span class="avatar msg-av store">${icon('store', 'sm')}</span>` : `<span class="avatar msg-av lv-${c.level}">${esc(TN.initials(c.name))}</span>`}
+              <div style="flex:1;min-width:0"><b>${esc(c.name)}</b><div class="small muted">${c.role === 'store' ? 'The store (admin)' : c.role === 'leader' ? 'Your leader' : 'Your main agent'}${c.district ? ` &middot; ${esc(c.district)}` : ''}</div></div>
+              ${c.phone ? `<a class="btn icon-btn sm ghost" href="tel:${esc(c.phone)}" aria-label="Call ${esc(c.name)}" title="Call">${icon('phoneCall', 'sm')}</a>` : ''}
+              <button type="button" class="btn sm ${c.unread ? 'brand' : 'ghost'}" data-chat="${esc(c.key)}">${icon('chat', 'sm')}Message${c.unread ? ` (${c.unread})` : ''}</button></div>`).join('')}</div></div>` : ''}
+          ${d.to_leaders && d.to_leaders.length ? `<div class="card"><div class="card-title"><h3>From your sales to your leaders</h3><a href="#orders" class="link-arrow small">Each order ${icon('arrowRight', 'sm')}</a></div>
+            <p class="small muted" style="margin:0 0 10px">Part of the commission on every sale you make goes to the agents above you. It comes out of the commission, not the customer's price.</p>
+            <div class="list-rows">${d.to_leaders.map((l) => `<div><span class="avatar" style="width:34px;height:34px;font-size:12px">${esc(TN.initials(l.name))}</span>
+              <div style="flex:1;min-width:0"><b>${esc(l.name)}</b><div class="small muted">${l.role === 'parent' ? 'Your leader' : 'Your top leader'} &middot; from ${l.n} of your order${l.n === 1 ? '' : 's'}</div></div>
+              <div style="text-align:right"><b class="tnum">${money(l.earned)}</b><div class="small muted">${l.pending ? `+ ${money(l.pending)} pending` : 'earned'}</div></div></div>`).join('')}</div>
+            <div class="small" style="margin-top:10px">You kept <b>${money(s.earned - s.team_earned)}</b> from your delivered sales.</div></div>` : ''}
+          <div class="card ref-card">
+            <h3 style="margin:0">Your personal link</h3>
+            <p class="muted small" style="margin:0">Anyone who orders through this link is credited to you automatically for ${30} days.</p>
+            <div class="ref-box"><code>${esc(refLink())}</code><button class="btn sm primary" data-copy="${esc(refLink())}">${icon('copy', 'sm')}Copy</button></div>
+            <div class="row wrap-row">
+              <a class="btn sm ghost" target="_blank" rel="noopener" href="${esc(waLink(`Software, websites and digital tools at ${settings.store_name}: ${refLink()}`))}">${icon('whatsapp', 'sm')}Share on WhatsApp</a>
+              <a class="btn sm ghost" href="/shop">${icon('bag', 'sm')}Order for a customer</a>
+            </div>
+          </div>
+        </div>
+        <div class="stack" style="min-width:0">
+          <div class="card"><h3>Your best sellers</h3>
+            ${d.top.length ? `<div class="list-rows">${d.top.map((t, i) => `<div><span class="rank">${i + 1}</span>
+              <div style="flex:1;min-width:0"><div style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(t.name)} <span class="muted small">&times;${t.qty}</span></div>
+              <div class="progress" style="margin-top:6px"><i style="width:${Math.round(t.sales / maxTop * 100)}%"></i></div></div>
+              <b class="tnum small">${money(t.sales)}</b></div>`).join('')}</div>` : '<p class="muted small">Your best-selling items will show here.</p>'}
+          </div>
+          <div class="card"><h3>How you earn</h3>
+            <div class="list-rows small">
+              <div>${icon('tag', 'sm')}<span>Each product shows your commission in <a href="#products" style="color:var(--brand);font-weight:600">Products</a>.</span></div>
+              ${canHaveTeam ? `<div>${icon('users', 'sm')}<span>You also earn a share when people in <a href="#team" style="color:var(--brand);font-weight:600">your team</a> sell.</span></div>` : ''}
+              <div>${icon('clock', 'sm')}<span>New orders are <b>pending</b> until delivered.</span></div>
+              <div>${icon('check', 'sm')}<span>Delivered orders move to your <b>balance</b>.</span></div>
+              <div>${icon('wallet', 'sm')}<span>We pay your balance to the bank account in your profile.</span></div>
+            </div>
+          </div>
+        </div>
+      </div>`;
+    bindCopy(view);
+    view.querySelectorAll("[data-chat]").forEach((b) => { b.onclick = () => goChat(b.dataset.chat); });
+  }
+
+  function bindCopy(root) {
+    $$('[data-copy]', root).forEach((b) => { b.onclick = () => TN.copyText(b.dataset.copy); });
+  }
+
+  // ------------------------------------------------------------ products
+  async function products(view) {
+    const list = await api('/api/agent/products');
+    const cats = [...new Set(list.map((p) => p.category_name).filter(Boolean))];
+    const state = { q: '', cat: '', sort: 'comm' };
+    view.innerHTML = `
+      <div class="notice" style="margin-bottom:16px">${icon('info')}<div>Each row is one plan: the price your customer pays and the commission you earn. Commission is added to your balance when the order is delivered. Share the product link: it has the preview video and photos.</div></div>
+      <div class="toolbar">
+        <div class="input-group">${icon('search', 'sm')}<input class="input" id="q" type="search" placeholder="Search products" aria-label="Search"></div>
+        <select class="select" id="type" aria-label="Type"><option value="">All types</option><option value="software">Software</option><option value="website">Websites</option><option value="digital">Downloads</option></select>
+        <select class="select" id="cat" aria-label="Category"><option value="">All categories</option>${cats.map((c) => `<option>${esc(c)}</option>`).join('')}</select>
+        <select class="select" id="sort" aria-label="Sort"><option value="comm">Highest commission</option><option value="rate">Highest % rate</option><option value="price">Lowest price</option><option value="name">Name</option></select>
+      </div>
+      <div id="list"></div>`;
+    const render = () => {
+      const q = state.q.toLowerCase();
+      const rows = list.filter((p) => (!state.cat || p.category_name === state.cat) && (!state.type || p.type === state.type)
+        && (!q || `${p.name} ${p.plan_name} ${p.brand}`.toLowerCase().includes(q)));
+      rows.sort((a, b) => state.sort === 'comm' ? b.my_share - a.my_share
+        : state.sort === 'rate' ? b.my_share / b.price - a.my_share / a.price
+          : state.sort === 'price' ? a.price - b.price : a.name.localeCompare(b.name));
+      if (!rows.length) { $('#list').innerHTML = `<div class="empty card">${icon('search', 'lg')}<b>No products match</b></div>`; return; }
+      const actions = (p) => `<div class="row" style="gap:6px;justify-content:flex-end">
+        <button class="btn icon-btn sm ghost" data-copy="${esc(refLink(p.product_id))}" title="Copy product link" aria-label="Copy link">${icon('link', 'sm')}</button>
+        <a class="btn icon-btn sm ghost" target="_blank" rel="noopener" title="Share on WhatsApp" aria-label="Share on WhatsApp" href="${esc(waLink(`${p.name} (${p.plan_name}) - ${money(p.price)}${p.video ? '\nWatch the video and order here:' : ''}\n${refLink(p.product_id)}`))}">${icon('whatsapp', 'sm')}</a>
+        <a class="btn sm primary" href="/product?id=${p.product_id}">Sell</a></div>`;
+      const stock = (p) => (p.available === null ? '<span class="badge">Made to order</span>' : p.available <= 0 ? '<span class="badge bad">Sold out</span>'
+        : p.available <= 3 ? `<span class="badge warn">${p.available} left</span>` : `<span class="badge ok">In stock</span>`);
+      const name = (p) => `<b>${esc(p.name)} <span class="muted" style="font-weight:600">&middot; ${esc(p.plan_name)}</span></b>`;
+      $('#list').innerHTML = `<div class="table-wrap d-only"><table class="t"><thead><tr>
+          <th>Product &middot; plan</th><th>Available</th><th class="num">Customer pays</th><th class="num">You earn</th><th class="num">Share / sell</th></tr></thead><tbody>
+        ${rows.map((p) => `<tr><td><div class="prod-cell">${TN.media(p)}<div>${name(p)}<small>${esc(TN.TYPE_LABEL[p.type])} &middot; ${esc(p.brand)}${p.video ? ` &middot; ${icon('play', 'sm')} video` : ''}</small>
+            ${p.custom ? '<span class="badge brand" style="margin-left:0;margin-top:4px">Special rate for you</span>' : ''}</div></div></td>
+          <td>${stock(p)}</td>
+          <td class="num"><b>${money(p.price)}</b>${p.compare_price ? `<div class="price-old">${money(p.compare_price)}</div>` : ''}</td>
+          <td class="num"><span class="comm"><b>${money(p.my_share)}</b><small>${p.upline_share ? `of ${money(p.commission)} &middot; ${money(p.upline_share)} to your team leaders` : rateLabel(p)}</small></span></td>
+          <td class="num">${actions(p)}</td></tr>`).join('')}</tbody></table></div>
+        <div class="m-list m-only">${rows.map((p) => `<div class="m-item" style="flex-wrap:wrap">${TN.media(p)}
+          <div class="grow">${name(p)}<small style="display:block">${stock(p)}</small>
+            <div class="row" style="margin-top:6px;gap:16px"><div><small class="muted">Price</small><div class="tnum" style="font-weight:700">${money(p.price)}</div></div>
+            <div><small class="muted">You earn</small><div class="tnum" style="font-weight:800;color:var(--ok)">${money(p.my_share)}</div></div></div></div>
+          <div style="width:100%">${actions(p)}</div></div>`).join('')}</div>`;
+      bindCopy($('#list'));
+    };
+    $('#q').addEventListener('input', TN.debounce((e) => { state.q = e.target.value; render(); }, 150));
+    $('#cat').addEventListener('change', (e) => { state.cat = e.target.value; render(); });
+    $('#type').addEventListener('change', (e) => { state.type = e.target.value; render(); });
+    $('#sort').addEventListener('change', (e) => { state.sort = e.target.value; render(); });
+    render();
+  }
+
+  // ------------------------------------------------------------ orders
+  async function orders(view) {
+    shell.actions(`<a href="/shop" class="btn sm brand">${icon('plus', 'sm')}<span class="desktop-only">New order</span></a>`);
+    const list = await api('/api/agent/orders');
+    let filter = '';
+    const counts = list.reduce((m, o) => { m[o.status] = (m[o.status] || 0) + 1; return m; }, {});
+    view.innerHTML = `<div class="chips" id="chips" style="margin-bottom:16px"></div><div id="list"></div>`;
+    const render = () => {
+      $('#chips').innerHTML = [['', 'All', list.length], ...['awaiting_payment', 'in_progress', 'delivered', 'cancelled'].map((s) => [s, TN.STATUS_LABEL[s], (counts[s] || 0) + (s === 'in_progress' ? counts.paid || 0 : 0)])]
+        .map(([k, l, n]) => `<button class="chip ${filter === k ? 'active' : ''}" data-f="${k}">${l} <span class="count">${n}</span></button>`).join('');
+      const rows = list.filter((o) => !filter || o.status === filter || (filter === 'in_progress' && o.status === 'paid'));
+      if (!rows.length) {
+        $('#list').innerHTML = `<div class="empty card"><div class="ei">${icon('receipt', 'lg')}</div><b>No orders here yet</b>Orders from your link, your code, or placed by you will show here.</div>`;
+        return;
+      }
+      $('#list').innerHTML = `<div class="table-wrap d-only"><table class="t"><thead><tr><th>Order</th><th>Customer</th><th>Items</th><th class="num">Order value</th><th>Commission shared</th><th class="num">Your share</th><th>Status</th></tr></thead><tbody>
+        ${rows.map((o) => `<tr><td><b style="white-space:nowrap">${esc(o.order_no)}</b><div class="small muted">${TN.fmtDate(o.created_at)}</div></td>
+          <td>${esc(o.customer_name)}<div class="small muted">${o.role === 'seller' ? esc(o.phone) : `Sold by ${esc(o.seller_name || 'your team')}`}</div></td>
+          <td class="small">${o.items.map((i) => `${esc(i.product_name)} <span class="muted">${esc(i.plan_name)}${i.qty > 1 ? ` &times;${i.qty}` : ''}</span>`).join('<br>')}</td>
+          <td class="num">${money(o.subtotal)}<div class="small muted">commission ${money(o.total_commission)}</div></td>
+          <td>${splitLine(o) || '<span class="small muted">All yours</span>'}</td>
+          <td class="num"><span class="comm"><b style="${o.status === 'cancelled' ? 'color:var(--ink-3);text-decoration:line-through' : ''}">${money(o.my_share)}</b>${commissionState(o.status)}</span></td>
+          <td><div class="stack" style="gap:4px">${TN.statusPill(o.status)}${fromLabel(o)}</div></td></tr>`).join('')}</tbody></table></div>
+        <div class="m-list m-only">${rows.map((o) => `<div class="m-item"><div class="grow"><b>${esc(o.customer_name)}</b>
+          <small>${esc(o.order_no)} &middot; ${TN.fmtDate(o.created_at)}</small><div class="row wrap-row" style="margin-top:6px;gap:6px">${TN.statusPill(o.status)}${fromLabel(o)}</div>${splitLine(o)}</div>
+          <div class="end"><div class="small muted">${money(o.subtotal)}</div><div class="tnum" style="font-weight:800;color:${o.status === 'cancelled' ? 'var(--ink-3)' : 'var(--ok)'}">+${money(o.my_share)}</div></div></div>`).join('')}</div>`;
+    };
+    $('#chips').addEventListener('click', (e) => { const c = e.target.closest('[data-f]'); if (c) { filter = c.dataset.f; render(); } });
+    render();
+  }
+
+  // ------------------------------------------------------------ team
+  // The person's district under their name (set by the admin).
+  const distTag = (m, cls = '') => `<span class="dist-tag ${cls}">${icon('pin', 'sm')}${m.district ? esc(m.district) : '<i>No district</i>'}</span>`;
+  async function team(view) {
+    const t = await api('/api/agent/team');
+    const pct = Math.round((t.used / Math.max(1, t.limit)) * 100);
+    const direct = t.members.filter((m) => m.depth === 1);
+    const deeper = t.members.filter((m) => m.depth === 2);
+    const earnedFromTeam = t.members.reduce((s, m) => s + m.my_earned, 0);
+    const pendingFromTeam = t.members.reduce((s, m) => s + m.my_pending, 0);
+    const exampleBase = 1000;
+    // Team view: a Map (left to right: you -> sub-agents -> their people) or a List, with a Find box, a district
+    // filter and full screen. Clicking someone shows their details (and WhatsApp) under the view.
+    const kidsOf = (id) => (id === 'me' ? direct : deeper.filter((d) => d.parent_id === id));
+    const byId = new Map(t.members.map((m) => [m.id, m]));
+    const me = { name: user.name, level: t.level, district: user.district || '', agent_code: user.agent_code, status: 'active' };
+    const teamSales = t.members.reduce((s, m) => s + m.sales, 0);
+    const MANY = { 2: 'sub-agents', 3: 'sub-sub-agents' };
+    let tview = TN.store.get('myTeamView3') === 'list' ? 'list' : 'map';
+    let sel = null;
+    let dsel = '';
+    let q = '';
+    let full = false;
+    let holder = null;
+    const teamDists = new Map();
+    for (const x of t.members) if (x.district) teamDists.set(x.district, (teamDists.get(x.district) || 0) + 1);
+    const tipOf = (x) => `${x.name} · ${LEVEL_NAME[x.level]}${x.district ? ` · ${x.district}` : ''}${x.sales ? ` · sales ${money(x.sales)}` : ' · no sales yet'}${x.my_earned ? ` · you got ${money(x.my_earned)}` : ''}`;
+    const cls = (x) => `lv-${x.level}${x.sales ? ' sold' : ''}${x.status !== 'active' ? ' off' : ''}`;
+    const findText = (x) => `${x.name} ${x.agent_code} ${x.phone || ''} ${x.city || ''} ${x.district || ''}`.toLowerCase();
+    const stLabel = (s) => (s === 'pending' ? 'Waiting approval' : TN.STATUS_LABEL[s] || s);
+    const waiting = t.members.filter((m) => m.status === 'pending' && m.depth === 1);
+
+    // Team map, left to right like a wireframe: you -> your sub-agents (one row each) -> their people on the same row.
+    const youCard = () => `<div class="wf-card root lv-${t.level}" data-root>
+        <span class="avatar lv-${t.level}">${esc(TN.initials(user.name))}</span>
+        <span class="wf-id"><b>${esc(user.name)} <span class="wf-you">You</span></b>${distTag(me)}
+          <small>Team sales ${money(teamSales)}</small><small class="ok">You earned ${money(earnedFromTeam)}</small></span></div>`;
+    const subCard = (x) => {
+      const n = kidsOf(x.id).length;
+      return `<button type="button" class="wf-card ${cls(x)}" data-tt="${x.id}" aria-pressed="false" title="${esc(tipOf(x))}">
+        <span class="avatar lv-${x.level}">${esc(TN.initials(x.name))}</span>
+        <span class="wf-id"><b>${esc(x.name)}</b>${distTag(x)}
+          <small>${x.sales ? `Sales ${money(x.sales)}` : 'No sales yet'}</small>${x.my_earned ? `<small class="ok">You got ${money(x.my_earned)}</small>` : ''}</span>
+        ${n ? `<span class="wf-n" title="${n} in ${esc(x.name.split(' ')[0])}'s team">${n}</span>` : ''}
+        ${x.status !== 'active' ? `<span class="wf-st">${esc(stLabel(x.status))}</span>` : ''}</button>`;
+    };
+    const kidPill = (x) => `<button type="button" class="wf-kid ${cls(x)}" data-tt="${x.id}" aria-pressed="false" title="${esc(tipOf(x))}">
+        <span class="avatar">${esc(TN.initials(x.name))}</span>
+        <span class="wf-kid-id"><b>${esc(x.name)}</b><small>${x.status === 'pending' ? 'Waiting approval' : `${icon('pin', 'sm')}${x.district ? esc(x.district) : 'No district'}${x.sales ? ` &middot; ${money(x.sales)}` : ''}`}</small></span></button>`;
+    const mapView = () => `<div class="wf-scroll"><div class="wf${direct.length === 1 ? ' one' : ''}">
+        <div class="wf-root">${youCard()}</div>
+        <div class="wf-branches">${direct.map((c) => {
+          const gk = kidsOf(c.id);
+          return `<div class="wf-row">${subCard(c)}${gk.length ? `<div class="wf-kids">${gk.map(kidPill).join('')}</div>` : ''}</div>`;
+        }).join('')}</div></div></div>`;
+
+    const listView = () => `<div class="table-wrap"><table class="t tt-table"><thead><tr><th>Agent</th><th class="num">Orders</th><th class="num">Their sales</th>
+        <th class="num">You earned</th><th class="num">Pending for you</th><th class="num">Their team</th></tr></thead><tbody>
+      ${t.members.map((x) => `<tr class="tt-row d${x.depth} lv-${x.level}" data-tt="${x.id}" tabindex="0">
+        <td><div class="tt-who">${x.depth > 1 ? '<span class="tt-branch" aria-hidden="true"></span>' : ''}<span class="avatar">${esc(TN.initials(x.name))}</span>
+          <span style="min-width:0"><b>${esc(x.name)}</b>${distTag(x)}<small class="muted">${LEVEL_NAME[x.level]} &middot; ${esc(x.agent_code)}${x.status !== 'active' ? ` ${TN.statusPill(x.status)}` : ''}</small></span></div></td>
+        <td class="num">${x.orders}</td><td class="num">${money(x.sales)}</td>
+        <td class="num" style="color:var(--ok);font-weight:700">${money(x.my_earned)}</td><td class="num">${money(x.my_pending)}</td>
+        <td class="num">${x.team_limit ? `${x.team_size}/${x.team_limit}` : '<span class="muted">&mdash;</span>'}</td></tr>`).join('')}</tbody>
+      <tfoot><tr><td><b>Whole team (${t.members.length})</b></td><td class="num"><b>${t.members.reduce((s, x) => s + x.orders, 0)}</b></td><td class="num"><b>${money(teamSales)}</b></td>
+        <td class="num"><b>${money(earnedFromTeam)}</b></td><td class="num"><b>${money(pendingFromTeam)}</b></td><td></td></tr></tfoot></table></div>`;
+
+    const detail = () => {
+      const cur = sel && byId.get(sel);
+      if (!cur) return `<div class="tt-hint">${icon('user')}<span>Click anyone in your team to see their details here.</span></div>`;
+      const st = (label, value, tone) => `<div class="tx-stat"><small>${label}</small><b class="tnum" ${tone ? `style="color:var(--${tone})"` : ''}>${value}</b></div>`;
+      const sub = kidsOf(cur.id);
+      // A request still waiting for the store: no stats yet, and the agent who asked can cancel it.
+      if (cur.status === 'pending') {
+        return `<div class="tx-focus">
+          <div class="tx-id"><span class="avatar xl lv-${cur.level}">${esc(TN.initials(cur.name))}</span>
+            <div style="min-width:0;flex:1"><div class="row wrap-row" style="gap:8px"><h3 style="margin:0">${esc(cur.name)}</h3><span class="st st-pending">Waiting approval</span></div>
+              ${distTag(cur, 'lg')}<div class="small muted" style="margin-top:4px">${esc(cur.email || '')}${cur.phone ? ` &middot; ${esc(cur.phone)}` : ''} &middot; asked ${TN.fmtDate(cur.created_at)}</div></div>
+            <button type="button" class="btn icon-btn sm ghost" data-tt-close aria-label="Close details">${icon('x', 'sm')}</button></div>
+          <div class="notice">${icon('clock')}<div>The store will check this request. When it's approved, ${esc(cur.name.split(' ')[0])} gets an email to set a password and sign in${cur.depth === 1 ? ', and you get an email too' : ''}.</div></div>
+          ${cur.parent_id === user.id ? `<div><button type="button" class="btn sm ghost" data-cancel-req="${cur.id}">${icon('x', 'sm')}Cancel this request</button></div>` : ''}</div>`;
+      }
+      return `<div class="tx-focus">
+          <div class="tx-id"><span class="avatar xl lv-${cur.level}">${esc(TN.initials(cur.name))}</span>
+            <div style="min-width:0;flex:1"><div class="row wrap-row" style="gap:8px"><h3 style="margin:0">${esc(cur.name)}</h3><span class="code-pill" style="font-size:12px;padding:3px 9px">${esc(cur.agent_code)}</span>${TN.statusPill(cur.status)}</div>
+              ${distTag(cur, 'lg')}
+              <div class="small muted" style="margin-top:4px"><b class="lv-text-${cur.level}">${LEVEL_NAME[cur.level]}</b> &middot; ${cur.depth === 1 ? 'Your sub-agent' : `Under <button type="button" class="linkish" data-tt="${cur.parent_id}">${esc(cur.parent_name || '')}</button>`}${cur.phone ? ` &middot; <a href="tel:${esc(cur.phone)}">${esc(cur.phone)}</a>` : ''}${cur.city ? ` &middot; ${esc(cur.city)}` : ''} &middot; joined ${TN.fmtDate(cur.created_at)}</div></div>
+            <button type="button" class="btn icon-btn sm ghost" data-tt-close aria-label="Close details">${icon('x', 'sm')}</button></div>
+          <div class="tx-stats">${st('Orders', cur.orders)}${st('Their sales', money(cur.sales))}${st('You earned', money(cur.my_earned), 'ok')}${st('Pending for you', money(cur.my_pending))}
+            ${st('Their team', cur.team_limit ? `${cur.team_size}/${cur.team_limit}` : '&mdash;')}${st('Your share', `${cur.depth === 1 ? t.parent_pct : t.grand_pct}%`)}</div>
+          ${sub.length ? `<div class="row wrap-row" style="gap:6px"><span class="small muted">${esc(cur.name.split(' ')[0])}'s team:</span>${sub.map((x) => `<button type="button" class="chip" data-tt="${x.id}" style="height:28px;font-size:12.5px"><i class="lv-dot lv-${x.level}"></i>${esc(x.name)}${x.district ? ` <span class="count">${esc(x.district)}</span>` : ''}</button>`).join('')}</div>` : ''}
+          <div class="row wrap-row" style="gap:8px"><button type="button" class="btn sm primary" data-chat="${cur.id}">${icon('chat', 'sm')}Message</button>
+            ${cur.phone ? `<a class="btn sm brand" href="https://wa.me/${esc(String(cur.phone).replace(/\D/g, '').replace(/^0/, '94'))}" target="_blank" rel="noopener">${icon('whatsapp', 'sm')}WhatsApp</a>` : ''}</div></div>`;
+    };
+
+    // Full screen: the team view is lifted onto the whole page, and put back on exit (Esc too).
+    const escFull = (e) => { if (e.key === 'Escape') { e.stopImmediatePropagation(); e.preventDefault(); setFull(false); } };
+    const setFull = (on) => {
+      if (on === full) return;
+      full = on;
+      const box = $('#teamX');
+      if (on) {
+        holder = document.createComment('team view');
+        box.parentNode.insertBefore(holder, box);
+        const wrap = document.createElement('div');
+        wrap.className = 'tt-fullwrap';
+        wrap.setAttribute('role', 'dialog');
+        wrap.setAttribute('aria-label', 'Your team');
+        document.body.appendChild(wrap);
+        wrap.appendChild(box);
+        box.classList.add('tt-full');
+        window.addEventListener('keydown', escFull, true);
+      } else {
+        const wrap = box.parentNode;
+        if (holder.parentNode) holder.parentNode.insertBefore(box, holder);
+        holder.remove();
+        wrap.remove();
+        if (!box.isConnected) { window.removeEventListener('keydown', escFull, true); return; }
+        box.classList.remove('tt-full');
+        window.removeEventListener('keydown', escFull, true);
+      }
+      renderTeam(box);
+      if (!on) box.scrollIntoView({ block: 'nearest' });
+    };
+    // Highlight the chosen person; with Find or a district picked, matches get a ring and everyone else fades.
+    const matches = (x) => (!dsel || x.district === dsel) && (!q || findText(x).includes(q));
+    const mark = (box) => {
+      const filtering = !!(dsel || q);
+      $$('.tt-view [data-tt]', box).forEach((el) => {
+        const on = Number(el.dataset.tt) === sel;
+        el.classList.toggle('sel', on);
+        if (el.tagName === 'BUTTON') el.setAttribute('aria-pressed', String(on));
+        const x = byId.get(Number(el.dataset.tt));
+        const hit = filtering && !!x && matches(x);
+        el.classList.toggle('dist-off', filtering && !!x && !hit);
+        el.classList.toggle('dist-on', hit);
+      });
+      const v = $('.tt-view', box);
+      if (v) v.classList.toggle('dist-filtered', filtering);
+      const out = $('[data-found]', box);
+      if (out) {
+        const n = t.members.filter(matches).length;
+        out.textContent = filtering ? (n ? `${n} found` : 'Nobody found') : '';
+        out.classList.toggle('none', filtering && !n);
+      }
+    };
+    // Bring the first match into view (sideways in the map, and on the page).
+    const showFirst = (box) => {
+      const hit = $('.tt-view .dist-on', box);
+      if (!hit) return;
+      const sc = hit.closest('.wf-scroll');
+      if (sc) {
+        const hr = hit.getBoundingClientRect();
+        sc.scrollTo({ left: Math.max(0, sc.scrollLeft + hr.left - sc.getBoundingClientRect().left - 40), behavior: 'smooth' });
+      }
+      hit.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    };
+    const renderTeam = (box) => {
+      if (!t.members.length) {
+        box.innerHTML = `<div class="ov-empty" style="min-height:90px">${icon('users')}<span>${t.limit ? 'No sub-agents yet. Use "Add team member" above to register someone.' : 'Sub-sub-agents cannot have a team.'}</span></div>`;
+        return;
+      }
+      const sellers = t.members.filter((x) => x.sales > 0).length;
+      box.innerHTML = `<div class="tt-bar">
+          ${full ? '<h3 class="tt-fulltitle">Your team</h3>' : ''}
+          <div class="tt-legend">
+            <span class="tt-count lv-${t.level}"><i></i>You &middot; ${LEVEL_NAME[t.level]}</span>
+            ${direct.length ? `<span class="tt-count lv-${t.level + 1}"><i></i><b>${direct.length}</b> ${MANY[t.level + 1]}</span>` : ''}
+            ${deeper.length ? `<span class="tt-count lv-${t.level + 2}"><i></i><b>${deeper.length}</b> ${MANY[t.level + 2]}</span>` : ''}
+            <span class="tt-count sold"><i></i><b>${sellers}</b> of ${t.members.length} have sales</span>
+          </div>
+          <div class="tt-switch" role="group" aria-label="Team view">
+            <button type="button" data-view="map" aria-pressed="${tview === 'map'}">${icon('users', 'sm')}Map</button>
+            <button type="button" data-view="list" aria-pressed="${tview === 'list'}">${icon('receipt', 'sm')}List</button></div>
+          <div class="wf-find"><div class="input-group">${icon('search', 'sm')}<input class="input" type="search" data-find value="${esc(q)}" placeholder="Find: name, code or phone" aria-label="Find someone in your team"></div>
+            <span class="wf-found" data-found aria-live="polite"></span></div>
+          ${teamDists.size ? `<label class="dist-filter sm">${icon('pin', 'sm')}<span class="sr-only">District</span><select data-dist aria-label="Show one district">
+            <option value="">All districts</option>${TN.DISTRICTS.filter((d) => teamDists.has(d)).map((d) => `<option value="${esc(d)}" ${dsel === d ? 'selected' : ''}>${esc(d)} (${teamDists.get(d)})</option>`).join('')}</select></label>` : ''}
+          <button type="button" class="tt-fullbtn" data-full aria-pressed="${full}">${icon(full ? 'shrink' : 'expand', 'sm')}<span>${full ? 'Exit full screen' : 'Full screen'}</span></button></div>
+        <div class="tt-view">${tview === 'map' ? mapView() : listView()}${full ? '' : `<div class="wf-fab"><button type="button" data-full>${icon('expand', 'sm')}Full screen</button></div>`}</div>
+        <div class="tt-dbox">${detail()}</div>`;
+      mark(box);
+    };
+
+    view.innerHTML = `
+      <div class="stats">
+        ${TN.statCard({ label: 'Team size', value: `${t.used} / ${t.limit}`, sub: `<div class="progress" style="margin-top:4px"><i style="width:${pct}%"></i></div>`, ic: 'users', hl: true })}
+        ${TN.statCard({ label: 'Earned from team', value: money(earnedFromTeam), sub: 'From delivered team orders', ic: 'chart' })}
+        ${TN.statCard({ label: 'Pending from team', value: money(pendingFromTeam), sub: 'Becomes earned when delivered', ic: 'clock' })}
+        ${TN.statCard({ label: 'Your level', value: LEVEL_NAME[t.level], sub: t.upline ? `Your leader: ${esc(t.upline.name)}` : 'You lead your own team', ic: 'target' })}
+      </div>
+      <div class="dash-grid">
+        <div class="card"><h3>How team commission works</h3>
+          <div class="list-rows small">
+            <div>${icon('users', 'sm')}<span>When <b>your sub-agent</b> sells, you get <b>${t.parent_pct}%</b> of their commission.</span></div>
+            ${t.level === 1 && t.grand_pct ? `<div>${icon('users', 'sm')}<span>When <b>their sub-agents</b> sell, you get <b>${t.grand_pct}%</b> of that commission.</span></div>` : ''}
+            <div>${icon('info', 'sm')}<span>Example: a sale with ${money(exampleBase)} commission by your sub-agent gives you ${money(Math.round(exampleBase * t.parent_pct / 100))}. It comes out of the same commission, so the customer pays the same price.</span></div>
+            <div>${icon('target', 'sm')}<span>Your team can have up to <b>${t.limit}</b> sub-agents.${t.level === 1 ? ' Each of them can have their own sub-agents too.' : ' Your sub-agents cannot have a team.'}</span></div>
+          </div></div>
+        <div class="card"><h3>New team members</h3>
+          ${t.limit ? `<p class="muted small" style="margin:0 0 12px">Know someone who wants to sell? Register them here. The store checks and approves each one; then they get an email to set their password and sign in.</p>
+            ${t.used >= t.limit ? `<div class="notice warn" style="margin-bottom:12px">${icon('info')}<div>Your team is full (${t.used} of ${t.limit}).</div></div>`
+              : `<button type="button" class="btn brand" id="addMember">${icon('plus', 'sm')}Add team member</button>`}
+            ${waiting.length ? `<div class="req-mine"><b class="small">Waiting for the store (${waiting.length})</b>${waiting.map((w) => `<button type="button" class="chip" data-tt="${w.id}" style="height:30px;font-size:12.5px">${icon('clock', 'sm')}${esc(w.name)}</button>`).join('')}</div>` : ''}`
+            : '<p class="muted small" style="margin:0">Sub-sub-agents cannot have a team of their own.</p>'}
+        </div>
+      </div>
+      <div class="card" style="margin-top:14px"><div class="card-title"><h3>Team</h3><span class="small muted">${direct.length} direct${deeper.length ? ` &middot; ${deeper.length} under them` : ''}</span></div>
+        <div id="teamX"></div></div>`;
+    bindCopy(view);
+    const box = $('#teamX');
+    // Register a new team member: the store approves it before the account works.
+    const addMember = () => {
+      const m = TN.modal({
+        title: 'Add team member',
+        body: `<form class="form-grid" id="amf">
+          <div class="notice" style="padding:10px 12px">${icon('info', 'sm')}<div class="small">The store checks every new member. Once approved, they get an email to set their password, and you get an email too.</div></div>
+          <label class="field"><span>Full name</span><input class="input" name="name" required maxlength="80"></label>
+          <div class="grid-2"><label class="field"><span>Mobile number</span><input class="input" name="phone" type="tel" required maxlength="20" placeholder="07X XXX XXXX"></label>
+            <label class="field"><span>Email <span class="hint">(they sign in with it)</span></span><input class="input" name="email" type="email" required maxlength="120"></label></div>
+          <div class="grid-2"><label class="field"><span>District</span><select class="select" name="district" required><option value="">Choose district</option>${TN.DISTRICTS.map((d) => `<option>${esc(d)}</option>`).join('')}</select></label>
+            <label class="field"><span>City / town <span class="hint">(optional)</span></span><input class="input" name="city" maxlength="60"></label></div>
+          <label class="field"><span>Note to the store <span class="hint">(optional)</span></span><input class="input" name="note" maxlength="300" placeholder="e.g. my cousin, sells in Kandy town"></label>
+          <div class="form-error" id="amerr" hidden></div><button hidden></button></form>`,
+        foot: '<button type="button" class="btn ghost" data-close>Cancel</button><button type="button" class="btn primary" id="amok">Send for approval</button>',
+      });
+      const f = $('#amf', m.el);
+      const send = async () => {
+        const err = $('#amerr', m.el); err.hidden = true;
+        const body = Object.fromEntries(['name', 'phone', 'email', 'district', 'city', 'note'].map((k) => [k, f[k].value.trim()]));
+        if (body.name.length < 2) { err.textContent = 'Please type their full name'; err.hidden = false; return; }
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(body.email)) { err.textContent = 'Please type a valid email'; err.hidden = false; return; }
+        if (!body.district) { err.textContent = 'Please choose their district'; err.hidden = false; return; }
+        const btn = $('#amok', m.el); TN.setBusy(btn, true, 'Sending');
+        try {
+          await api('/api/agent/team', { method: 'POST', body });
+          toast(`Sent. ${body.name} is waiting for the store's approval.`);
+          m.close(); team(view);
+        } catch (ex) { err.textContent = ex.message; err.hidden = false; TN.setBusy(btn, false); }
+      };
+      f.addEventListener('submit', (e) => { e.preventDefault(); send(); });
+      $('#amok', m.el).onclick = send;
+    };
+    if ($('#addMember')) $('#addMember').onclick = addMember;
+    // The "waiting" chips above the team view open that person below.
+    $$('.req-mine [data-tt]', view).forEach((b) => { b.onclick = () => { select(Number(b.dataset.tt)); }; });
+    // Take back a request that is still waiting.
+    box.addEventListener('click', async (e) => {
+      const c = e.target.closest('[data-cancel-req]');
+      if (!c) return;
+      const x = byId.get(Number(c.dataset.cancelReq));
+      if (!(await TN.confirmBox(`Cancel the request for ${x.name}? You can register them again later.`, { okText: 'Cancel request', danger: true }))) return;
+      try { await api(`/api/agent/team/${x.id}`, { method: 'DELETE' }); toast('Request cancelled'); team(view); }
+      catch (ex) { toast(ex.message, 'error'); }
+    });
+    const select = (id) => {
+      sel = id;
+      mark(box);
+      const d = $('.tt-dbox', box);
+      d.innerHTML = detail();
+      if (id) d.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    };
+    box.addEventListener('click', (e) => {
+      const chat = e.target.closest('[data-chat]');
+      if (chat) { if (full) setFull(false); goChat(chat.dataset.chat); return; }
+      if (e.target.closest('[data-full]')) { setFull(!full); return; }
+      const v = e.target.closest('[data-view]');
+      if (v) { tview = v.dataset.view; TN.store.set('myTeamView3', tview); renderTeam(box); return; }
+      if (e.target.closest('[data-tt-close]')) { select(null); return; }
+      const tt = e.target.closest('[data-tt]');
+      if (tt) select(Number(tt.dataset.tt));
+    });
+    box.addEventListener('change', (e) => {
+      if (!e.target.matches('[data-dist]')) return;
+      dsel = e.target.value;
+      mark(box);
+      showFirst(box);
+    });
+    const onFind = TN.debounce(() => { mark(box); if (q) showFirst(box); }, 150);
+    box.addEventListener('input', (e) => { if (e.target.matches('[data-find]')) { q = e.target.value.trim().toLowerCase(); onFind(); } });
+    box.addEventListener('keydown', (e) => {
+      // Enter in Find opens the first match's details.
+      if (e.target.matches('[data-find]') && e.key === 'Enter') {
+        e.preventDefault();
+        const first = t.members.find(matches);
+        if (q && first) select(first.id);
+        return;
+      }
+      const r = e.target.closest('tr[data-tt]');
+      if (r && e.target === r && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); r.click(); }
+    });
+    // Leaving the Team page while in full screen: put the view back so nothing stays on top.
+    window.addEventListener('hashchange', () => { if (full) setFull(false); }, { once: true });
+    renderTeam(box);
+  }
+
+  // ------------------------------------------------------------ messages
+  // Chat with the store, your leader, your main agent, and your own team. The store (admin) can read every chat.
+  const ROLE_LABEL = { store: 'The store (admin)', leader: 'Your leader', main: 'Your main agent', sub: 'Your sub-agent', subsub: 'In your team' };
+  let openChatWith = null; // set by "Message" buttons elsewhere, opened when the Messages page loads
+  let chatDraft = ''; // text to put in the message box (e.g. "Please change my phone number to ...")
+  const goChat = (key, draft = '') => { openChatWith = String(key); chatDraft = draft; if (location.hash === '#messages') shell.refresh(); else location.hash = 'messages'; };
+  // "Ask the store" buttons anywhere: open the store chat with the request already typed.
+  document.addEventListener('click', (e) => { const b = e.target.closest('[data-chat-ask]'); if (b) { e.preventDefault(); goChat('store', b.dataset.chatAsk || ''); } });
+  const updateMsgBadge = async () => { try { const r = await api('/api/messages/unread'); shell.setBadge('messages', r.unread); } catch { /* ignore */ } };
+  updateMsgBadge();
+  setInterval(() => { if (document.visibilityState === 'visible' && location.hash !== '#messages') updateMsgBadge(); }, 60000);
+
+  async function messages(view) {
+    let contacts = await api('/api/messages/contacts');
+    let cur = openChatWith && contacts.some((c) => c.key === openChatWith) ? openChatWith : null;
+    openChatWith = null;
+    let q = '';
+    let lastId = 0;
+    view.innerHTML = `<div class="msg-wrap" id="mw">
+      <aside class="msg-side"><div class="input-group" style="margin-bottom:10px">${icon('search', 'sm')}<input class="input" id="mq" type="search" placeholder="Find a person" aria-label="Find a person"></div>
+        <div id="mlist"></div></aside>
+      <section class="msg-main" id="mmain"></section></div>`;
+    const avatar = (c) => (c.kind === 'store' ? `<span class="avatar msg-av store">${icon('store', 'sm')}</span>` : `<span class="avatar msg-av lv-${c.level}">${esc(TN.initials(c.name))}</span>`);
+    const roleText = (c) => (c.role === 'subsub' ? `In your team${c.via ? `, under ${esc(c.via.split(' ')[0])}` : ''}` : ROLE_LABEL[c.role] || '');
+    const renderList = () => {
+      const s = q.trim().toLowerCase();
+      const show = contacts.filter((c) => !s || `${c.name} ${c.district}`.toLowerCase().includes(s));
+      const top = show.filter((c) => ['store', 'leader', 'main'].includes(c.role));
+      // Team: people you've talked to first (newest), then everyone else by name.
+      const team = show.filter((c) => !['store', 'leader', 'main'].includes(c.role))
+        .sort((a, b) => (b.last ? b.last.at : '').localeCompare(a.last ? a.last.at : '') || a.name.localeCompare(b.name));
+      const row = (c) => `<button type="button" class="msg-row ${c.key === cur ? 'on' : ''}" data-key="${esc(c.key)}">${avatar(c)}
+          <span class="msg-row-t"><b>${esc(c.name)}</b><small>${c.last ? `${c.last.mine ? 'You: ' : ''}${esc(c.last.body)}` : roleText(c)}</small></span>
+          <span class="msg-row-e">${c.last ? `<small>${TN.timeAgo(c.last.at)}</small>` : ''}${c.unread ? `<span class="badge brand">${c.unread}</span>` : ''}</span></button>`;
+      $('#mlist').innerHTML = `${top.length ? `<div class="msg-group">Store &amp; leaders</div>${top.map(row).join('')}` : ''}
+        ${team.length ? `<div class="msg-group">Your team (${team.length})</div>${team.map(row).join('')}` : ''}
+        ${!show.length ? '<p class="small muted" style="padding:10px">Nobody found.</p>' : ''}`;
+    };
+    const renderEmpty = () => {
+      $('#mmain').innerHTML = `<div class="msg-empty">${icon('chat', 'lg')}<b>Choose who to message</b>
+        <span class="small muted">The store, your leader${user.level === 3 ? ' and your main agent' : user.level === 2 ? ' (your main agent)' : ''}${canHaveTeam ? ', and your own team' : ''}. The store can see all chats.</span></div>`;
+    };
+    const open = async (key, quiet) => {
+      cur = key;
+      $('#mw').classList.add('open');
+      renderList();
+      const c = contacts.find((x) => x.key === key);
+      if (!quiet) $('#mmain').innerHTML = '<div class="skel" style="height:100%;min-height:300px;border-radius:16px"></div>';
+      const t = await api(`/api/messages/with/${encodeURIComponent(key)}`);
+      if (cur !== key) return;
+      const newest = t.messages.length ? t.messages[t.messages.length - 1].id : 0;
+      if (quiet && newest === lastId) return;
+      lastId = newest;
+      const draft = chatDraft || ($('#mtext') ? $('#mtext').value : '');
+      chatDraft = '';
+      const wa = c.phone ? `https://wa.me/${String(c.phone).replace(/\D/g, '').replace(/^0/, '94')}` : '';
+      $('#mmain').innerHTML = `<div class="msg-head"><button type="button" class="btn icon-btn sm ghost msg-back" data-back aria-label="Back to list">${icon('arrowLeft', 'sm')}</button>
+          ${avatar(c)}<div style="flex:1;min-width:0"><b>${esc(c.name)}</b><div class="small muted">${roleText(c)}${c.district ? ` &middot; ${esc(c.district)}` : ''}</div></div>
+          ${wa ? `<a class="btn sm ghost" href="${wa}" target="_blank" rel="noopener" title="WhatsApp">${icon('whatsapp', 'sm')}<span class="desktop-only">WhatsApp</span></a>` : ''}</div>
+        <div class="msg-body" id="mbody">${t.messages.length ? TN.chatHtml(t.messages.map((m) => ({ ...m, admin: c.kind === 'store' && !m.mine })))
+          : `<div class="msg-empty small">${icon('chat')}<span>No messages yet. Say hello to ${esc(c.name.split(' ')[0])}.</span></div>`}</div>
+        <form class="msg-send" id="msend"><textarea class="input" id="mtext" rows="1" maxlength="2000" placeholder="Write a message" aria-label="Message"></textarea>
+          <button class="btn primary icon-btn" id="mgo" aria-label="Send">${icon('send', 'sm')}</button></form>
+        <p class="msg-note">${c.kind === 'store' ? 'Goes to the store admins.' : 'The store admin can also read this chat.'}</p>`;
+      $('#mtext').value = draft;
+      if (draft) $('#mtext').dispatchEvent(new Event('input', { bubbles: true }));
+      const b = $('#mbody'); b.scrollTop = b.scrollHeight;
+      if (!quiet) $('#mtext').focus();
+      // Read now: clear its unread count here and in the menu.
+      if (c.unread) { c.unread = 0; renderList(); updateMsgBadge(); }
+    };
+    const send = async () => {
+      const ta = $('#mtext');
+      const text = ta.value.trim();
+      if (!text || !cur) return;
+      const btn = $('#mgo'); TN.setBusy(btn, true);
+      try {
+        await api(`/api/messages/with/${encodeURIComponent(cur)}`, { method: 'POST', body: { body: text } });
+        ta.value = '';
+        contacts = await api('/api/messages/contacts');
+        await open(cur, true);
+        ta.focus();
+      } catch (ex) { toast(ex.message, 'error'); }
+      TN.setBusy(btn, false);
+    };
+    $('#mlist').addEventListener('click', (e) => { const r = e.target.closest('[data-key]'); if (r) open(r.dataset.key); });
+    $('#mq').addEventListener('input', TN.debounce((e) => { q = e.target.value; renderList(); }, 120));
+    $('#mmain').addEventListener('click', (e) => { if (e.target.closest('[data-back]')) { cur = null; $('#mw').classList.remove('open'); renderList(); renderEmpty(); } });
+    $('#mmain').addEventListener('submit', (e) => { e.preventDefault(); send(); });
+    $('#mmain').addEventListener('keydown', (e) => {
+      if (e.target.id === 'mtext' && e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
+    });
+    $('#mmain').addEventListener('input', (e) => { if (e.target.id === 'mtext') { e.target.style.height = 'auto'; e.target.style.height = `${Math.min(140, e.target.scrollHeight)}px`; } });
+    renderList();
+    if (cur) open(cur); else renderEmpty();
+    // New messages show up by themselves while this page is open.
+    const timer = setInterval(async () => {
+      if (location.hash !== '#messages') { clearInterval(timer); return; }
+      if (document.visibilityState !== 'visible') return;
+      try { contacts = await api('/api/messages/contacts'); if (!$('#mq')) return; renderList(); if (cur) await open(cur, true); updateMsgBadge(); } catch { /* try again later */ }
+    }, 12000);
+  }
+
+  // ------------------------------------------------------------ payouts
+  async function payouts(view) {
+    const [list, d] = await Promise.all([api('/api/agent/payouts'), api('/api/agent/dashboard')]);
+    const s = d.stats;
+    view.innerHTML = `<div class="stats">
+        ${TN.statCard({ label: 'Available balance', value: money(s.balance), sub: 'Ready to be paid', ic: 'wallet', hl: true })}
+        ${TN.statCard({ label: 'Pending', value: money(s.pending), sub: 'Waiting for delivery', ic: 'clock' })}
+        ${TN.statCard({ label: 'Total earned', value: money(s.earned), sub: 'From delivered orders', ic: 'chart' })}
+        ${TN.statCard({ label: 'Paid to you', value: money(s.paid), sub: `${list.length} payment${list.length === 1 ? '' : 's'}`, ic: 'check' })}
+      </div>
+      ${user.bank_details ? '' : `<div class="notice warn" style="margin-top:14px">${icon('alert')}<div><b>The store doesn't have your bank details yet.</b> Send them so they can pay you.
+        <button type="button" class="linkish" data-chat-ask="Please add my bank details for payouts:&#10;Account name: &#10;Bank and branch: &#10;Account number: ">Message the store</button></div></div>`}
+      <div class="card" style="margin-top:14px"><h3>Payment history</h3>
+        ${list.length ? `<div class="list-rows">${list.map((p) => `<div><span class="rank" style="background:var(--ok-soft);color:var(--ok)">${icon('check', 'sm')}</span>
+          <div style="flex:1;min-width:0"><b>${money(p.amount)}</b><div class="small muted">${TN.fmtDate(p.created_at)}${p.method ? ` &middot; ${esc(p.method)}` : ''}${p.note ? ` &middot; ${esc(p.note)}` : ''}</div></div></div>`).join('')}</div>`
+          : '<p class="muted small">No payments yet. Payments made to you will be listed here.</p>'}
+      </div>`;
+  }
+
+  // ------------------------------------------------------------ profile
+  async function profile(view) {
+    const me = await TN.api('/api/auth/me');
+    user = me.user;
+    // Details are kept by the store: shown here, changed only by the admin. "Ask the store" opens a message.
+    const not = '<span class="muted">Not set</span>';
+    const row = (k, v) => `<div><dt>${k}</dt><dd>${v}</dd></div>`;
+    const ask = `Please change my details:\n\n(write what to change, e.g. my new mobile number)`;
+    view.innerHTML = `<div class="dash-grid" style="margin-top:0">
+      <div class="card"><div class="card-title"><h3>Your details</h3><span class="badge">${icon('shield', 'sm')}Kept by the store</span></div>
+        <dl class="ap-dl">
+          ${row('Full name', esc(user.name))}${row('Level', esc(LEVEL_NAME[user.level || 1]))}
+          ${row('Mobile number', esc(user.phone) || not)}${row('Email (sign-in)', esc(user.email))}
+          ${row('District', esc(user.district) || not)}${row('City / town', esc(user.city) || not)}
+        </dl>
+        <div style="margin-top:14px"><dt class="small muted" style="font-weight:600;margin-bottom:4px">Bank details for payouts</dt>
+          ${user.bank_details ? `<div class="notice" style="padding:10px 12px;white-space:pre-line">${icon('bank', 'sm')}<div>${esc(user.bank_details)}</div></div>`
+            : `<div class="notice warn" style="padding:10px 12px">${icon('alert', 'sm')}<div>The store doesn't have your bank details yet, so they can't pay you.</div></div>`}</div>
+        <div class="notice" style="margin-top:14px">${icon('info', 'sm')}<div class="small">Only the store can change these details. Something wrong or changed? Ask the store and they'll update it.</div></div>
+        <div style="margin-top:12px"><button type="button" class="btn primary" data-chat-ask="${esc(ask)}">${icon('chat', 'sm')}Ask the store to change something</button>
+          ${user.bank_details ? '' : `<button type="button" class="btn ghost" data-chat-ask="Please add my bank details for payouts:&#10;Account name: &#10;Bank and branch: &#10;Account number: ">${icon('bank', 'sm')}Send bank details</button>`}</div></div>
+      <div class="stack">
+        <div class="card"><h3>Agent code</h3><span class="code-pill">${esc(user.agent_code)}</span>
+          <p class="muted small" style="margin-top:10px">Member since ${TN.fmtDate(user.created_at)}</p></div>
+        <form class="card" id="pw"><h3>Change password</h3><div style="display:grid;gap:12px">
+          <label class="field"><span>Current password</span><input class="input" type="password" name="current" autocomplete="current-password" required></label>
+          <label class="field"><span>New password</span><input class="input" type="password" name="password" autocomplete="new-password" minlength="8" required></label>
+          <div><button class="btn ghost">Update password</button></div></div></form>
+      </div></div>`;
+    $('#pw').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const f = e.target; const b = f.querySelector('button');
+      TN.setBusy(b, true, 'Updating...');
+      try { await api('/api/account/password', { method: 'PUT', body: { current: f.current.value, password: f.password.value } }); toast('Password updated'); f.reset(); }
+      catch (ex) { toast(ex.message, 'error'); }
+      TN.setBusy(b, false);
+    });
+  }
+})();

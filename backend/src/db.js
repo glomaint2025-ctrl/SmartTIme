@@ -1,0 +1,495 @@
+'use strict';
+// Database: PostgreSQL.
+//  - Online: Supabase (or any Postgres). Put DATABASE_URL=postgresql://... in the project-root .env file.
+//  - On this PC with no DATABASE_URL: a built-in Postgres (PGlite) that keeps its data in data/pg.
+// Queries use "?" placeholders; prepare(sql).get/all/run are async and return promises.
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const { AsyncLocalStorage } = require('node:async_hooks');
+const { Pool, types } = require('pg');
+
+const ROOT = path.join(__dirname, '../..');
+try { process.loadEnvFile(path.join(ROOT, '.env')); } catch { /* no .env file */ }
+// Lines still holding the example text from .env.example count as empty.
+for (const k of ['DATABASE_URL', 'POSTGRES_URL', 'SUPABASE_URL', 'SUPABASE_SERVICE_KEY']) {
+  if (/YOUR-PROJECT-REF|YOUR-PASSWORD|your-secret-or-service-role-key/i.test(process.env[k] || '')) delete process.env[k];
+}
+
+// COUNT() and SUM() come back as bigint; the shop's numbers are small, so read them as plain numbers.
+types.setTypeParser(20, (v) => (v === null ? null : Number(v)));
+types.setTypeParser(1700, (v) => (v === null ? null : Number(v)));
+
+// Dates are stored as text "YYYY-MM-DD HH:MM:SS" in the shop's own time zone (Sri Lanka by default).
+const TZ = /^[A-Za-z_]+(\/[A-Za-z_+-]+)*$/.test(process.env.SHOP_TIMEZONE || '') ? process.env.SHOP_TIMEZONE : 'Asia/Colombo';
+const LOCAL = `(now() AT TIME ZONE '${TZ}')`;
+const sqlTime = {
+  NOW: `to_char(${LOCAL}, 'YYYY-MM-DD HH24:MI:SS')`,
+  TODAY: `to_char(${LOCAL}, 'YYYY-MM-DD')`,
+  MONTH: `to_char(${LOCAL}, 'YYYY-MM')`,
+  daysAgo: (n) => `to_char(${LOCAL} - interval '${Math.trunc(Number(n)) || 0} days', 'YYYY-MM-DD')`,
+  monthsAgo: (n) => `to_char(date_trunc('month', ${LOCAL}) - interval '${Math.trunc(Number(n)) || 0} months', 'YYYY-MM')`,
+};
+
+const DATA_DIR = process.env.SHOP_DATA_DIR || path.join(ROOT, 'data');
+let pool = null;
+let local = null; // { pg, server } when running the built-in database
+const als = new AsyncLocalStorage();
+
+// "?" placeholders -> $1, $2, ... (the shop's SQL never uses a literal "?").
+const toPg = (sql) => { let i = 0; return sql.replace(/\?/g, () => `$${++i}`); };
+// Tables with an id column: INSERTs return it as lastInsertRowid.
+const ID_TABLES = new Set(['users', 'categories', 'products', 'plans', 'license_keys', 'orders', 'order_items', 'payouts', 'order_commissions', 'conversations', 'messages']);
+
+const isTransientPoolErr = (e) => !!e && (
+  e.code === '53300' || e.code === 'ECONNRESET' || e.code === 'ETIMEDOUT'
+  || /EMAXCONNSESSION|max clients reached|too many clients/i.test(String(e.message || ''))
+);
+
+async function query(text, params = []) {
+  if (!pool) throw new Error('Database is not started yet');
+  const inTx = als.getStore();
+  const clean = params.map((p) => (p === undefined ? null : p));
+  if (inTx) return inTx.query(text, clean);
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await pool.query(text, clean);
+    } catch (e) {
+      if (attempt < 3 && isTransientPoolErr(e)) {
+        await new Promise((r) => setTimeout(r, 250 * (attempt + 1) + Math.floor(Math.random() * 150)));
+        continue;
+      }
+      throw e;
+    }
+  }
+}
+
+const db = {
+  prepare(sql) {
+    const text = toPg(sql);
+    const m = /^\s*INSERT\s+INTO\s+(\w+)/i.exec(sql);
+    const runText = m && ID_TABLES.has(m[1].toLowerCase()) && !/\bRETURNING\b/i.test(sql) ? `${text} RETURNING id` : text;
+    return {
+      get: async (...p) => (await query(text, p)).rows[0],
+      all: async (...p) => (await query(text, p)).rows,
+      run: async (...p) => {
+        const r = await query(runText, p);
+        return { changes: r.rowCount, lastInsertRowid: r.rows && r.rows[0] ? r.rows[0].id : undefined };
+      },
+    };
+  },
+  exec: (sql) => query(sql),
+};
+
+// Run fn inside a transaction (one writer at a time, like before). Queries inside use the same connection.
+async function tx(fn) {
+  if (als.getStore()) return fn();
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query('SELECT pg_advisory_xact_lock(73021)');
+    const out = await als.run(client, fn);
+    await client.query('COMMIT');
+    return out;
+  } catch (e) {
+    try { await client.query('ROLLBACK'); } catch { /* connection lost */ }
+    throw e;
+  } finally {
+    client.release();
+  }
+}
+
+// ---------- schema ----------
+const T = sqlTime.NOW;
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS users (
+  id SERIAL PRIMARY KEY,
+  role TEXT NOT NULL CHECK (role IN ('admin','agent')),
+  name TEXT NOT NULL,
+  email TEXT NOT NULL,
+  phone TEXT NOT NULL DEFAULT '',
+  city TEXT NOT NULL DEFAULT '',
+  password_hash TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','active','suspended')),
+  agent_code TEXT UNIQUE,
+  commission_rate DOUBLE PRECISION,
+  bank_details TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT (${T}),
+  -- Agent teams: parent_id = the agent who brought them in; level 1 = main agent, 2 = sub-agent, 3 = sub-sub-agent.
+  parent_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  level INTEGER NOT NULL DEFAULT 1
+);
+CREATE UNIQUE INDEX IF NOT EXISTS users_email_lower ON users (lower(email));
+-- District (one of Sri Lanka's 25, see backend/src/districts.js); '' = not set.
+ALTER TABLE users ADD COLUMN IF NOT EXISTS district TEXT NOT NULL DEFAULT '';
+-- A team member an agent asked for: their note to the admin (shown with the request until it is approved).
+ALTER TABLE users ADD COLUMN IF NOT EXISTS request_note TEXT NOT NULL DEFAULT '';
+ALTER TABLE users ADD COLUMN IF NOT EXISTS must_change_password INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX IF NOT EXISTS idx_users_district ON users(district);
+CREATE INDEX IF NOT EXISTS idx_users_parent ON users(parent_id);
+CREATE TABLE IF NOT EXISTS sessions (
+  token TEXT PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  expires_at BIGINT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS categories (
+  id SERIAL PRIMARY KEY,
+  name TEXT NOT NULL,
+  slug TEXT NOT NULL UNIQUE,
+  icon TEXT NOT NULL DEFAULT 'box',
+  sort INTEGER NOT NULL DEFAULT 0
+);
+-- type: software (licenses / subscriptions), website (built for the customer), digital (files, templates)
+-- delivery_mode: auto = a key from the key list is given when payment is confirmed; manual = admin delivers
+CREATE TABLE IF NOT EXISTS products (
+  id SERIAL PRIMARY KEY,
+  name TEXT NOT NULL,
+  brand TEXT NOT NULL DEFAULT '',
+  type TEXT NOT NULL DEFAULT 'software' CHECK (type IN ('software','website','digital')),
+  category_id INTEGER REFERENCES categories(id) ON DELETE SET NULL,
+  tagline TEXT NOT NULL DEFAULT '',
+  description TEXT NOT NULL DEFAULT '',
+  features TEXT NOT NULL DEFAULT '[]',
+  specs TEXT NOT NULL DEFAULT '[]',
+  images TEXT NOT NULL DEFAULT '[]',
+  video TEXT NOT NULL DEFAULT '',
+  delivery_mode TEXT NOT NULL DEFAULT 'auto' CHECK (delivery_mode IN ('auto','manual')),
+  delivery_time TEXT NOT NULL DEFAULT '',
+  requirements_prompt TEXT NOT NULL DEFAULT '',
+  featured INTEGER NOT NULL DEFAULT 0,
+  active INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL DEFAULT (${T}),
+  updated_at TEXT NOT NULL DEFAULT (${T})
+);
+CREATE INDEX IF NOT EXISTS idx_products_cat ON products(category_id);
+CREATE TABLE IF NOT EXISTS plans (
+  id SERIAL PRIMARY KEY,
+  product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  price INTEGER NOT NULL,
+  compare_price INTEGER,
+  cost_price INTEGER NOT NULL DEFAULT 0,
+  commission_type TEXT NOT NULL DEFAULT 'percent' CHECK (commission_type IN ('percent','fixed')),
+  commission_value DOUBLE PRECISION NOT NULL DEFAULT 0,
+  sort INTEGER NOT NULL DEFAULT 0,
+  active INTEGER NOT NULL DEFAULT 1
+);
+CREATE INDEX IF NOT EXISTS idx_plans_product ON plans(product_id);
+CREATE TABLE IF NOT EXISTS agent_overrides (
+  agent_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  plan_id INTEGER NOT NULL REFERENCES plans(id) ON DELETE CASCADE,
+  price INTEGER,
+  commission_type TEXT CHECK (commission_type IN ('percent','fixed')),
+  commission_value DOUBLE PRECISION,
+  PRIMARY KEY (agent_id, plan_id)
+);
+-- status: awaiting_payment -> paid -> in_progress -> delivered, or cancelled
+CREATE TABLE IF NOT EXISTS orders (
+  id SERIAL PRIMARY KEY,
+  order_no TEXT NOT NULL UNIQUE,
+  token TEXT NOT NULL,
+  agent_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  customer_name TEXT NOT NULL,
+  phone TEXT NOT NULL,
+  email TEXT NOT NULL DEFAULT '',
+  notes TEXT NOT NULL DEFAULT '',
+  payment_method TEXT NOT NULL DEFAULT 'bank',
+  slip TEXT NOT NULL DEFAULT '',
+  slip_at TEXT,
+  status TEXT NOT NULL DEFAULT 'awaiting_payment',
+  subtotal INTEGER NOT NULL,
+  total INTEGER NOT NULL,
+  total_cost INTEGER NOT NULL DEFAULT 0,
+  total_commission INTEGER NOT NULL DEFAULT 0,
+  delivery_note TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT (${T}),
+  updated_at TEXT NOT NULL DEFAULT (${T}),
+  paid_at TEXT,
+  delivered_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_orders_agent ON orders(agent_id);
+CREATE INDEX IF NOT EXISTS idx_orders_created ON orders(created_at);
+CREATE TABLE IF NOT EXISTS order_items (
+  id SERIAL PRIMARY KEY,
+  order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+  product_id INTEGER REFERENCES products(id) ON DELETE SET NULL,
+  plan_id INTEGER REFERENCES plans(id) ON DELETE SET NULL,
+  product_name TEXT NOT NULL,
+  plan_name TEXT NOT NULL DEFAULT '',
+  image TEXT NOT NULL DEFAULT '',
+  icon TEXT NOT NULL DEFAULT 'box',
+  type TEXT NOT NULL DEFAULT 'software',
+  delivery_mode TEXT NOT NULL DEFAULT 'auto',
+  qty INTEGER NOT NULL,
+  unit_price INTEGER NOT NULL,
+  unit_cost INTEGER NOT NULL DEFAULT 0,
+  unit_commission INTEGER NOT NULL DEFAULT 0,
+  requirements TEXT NOT NULL DEFAULT '',
+  delivered TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_items_order ON order_items(order_id);
+CREATE TABLE IF NOT EXISTS license_keys (
+  id SERIAL PRIMARY KEY,
+  product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+  plan_id INTEGER REFERENCES plans(id) ON DELETE CASCADE,
+  content TEXT NOT NULL,
+  order_item_id INTEGER REFERENCES order_items(id) ON DELETE SET NULL,
+  created_at TEXT NOT NULL DEFAULT (${T}),
+  assigned_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_keys_free ON license_keys(product_id, plan_id, order_item_id);
+CREATE TABLE IF NOT EXISTS payouts (
+  id SERIAL PRIMARY KEY,
+  agent_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  amount INTEGER NOT NULL,
+  method TEXT NOT NULL DEFAULT '',
+  note TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT (${T})
+);
+CREATE TABLE IF NOT EXISTS settings (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+-- How an order's agent commission is shared: the seller, their parent agent and their grandparent agent.
+CREATE TABLE IF NOT EXISTS order_commissions (
+  id SERIAL PRIMARY KEY,
+  order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+  agent_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  role TEXT NOT NULL CHECK (role IN ('seller','parent','grandparent')),
+  amount INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_oc_agent ON order_commissions(agent_id);
+CREATE INDEX IF NOT EXISTS idx_oc_order ON order_commissions(order_id);
+-- Uploaded files, on hosts with no lasting disk (see backend/src/storage.js). Stored uncompressed so pieces can be read quickly.
+-- One-time links sent by email: set your password (new account) or reset it. Only a hash of the token is kept.
+CREATE TABLE IF NOT EXISTS password_tokens (
+  token_hash TEXT PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  purpose TEXT NOT NULL,
+  expires_at BIGINT NOT NULL,
+  used_at BIGINT,
+  created_at TEXT NOT NULL DEFAULT (${T})
+);
+CREATE INDEX IF NOT EXISTS idx_pwtokens_user ON password_tokens(user_id);
+-- Messages. A conversation is an agent with the store (kind 'store', b_id empty; any admin answers), or two agents in
+-- the same team (kind 'team', a_id < b_id). Admins can read every conversation.
+CREATE TABLE IF NOT EXISTS conversations (
+  id SERIAL PRIMARY KEY,
+  kind TEXT NOT NULL,
+  a_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  b_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+  last_at TEXT NOT NULL DEFAULT (${T}),
+  created_at TEXT NOT NULL DEFAULT (${T})
+);
+CREATE UNIQUE INDEX IF NOT EXISTS conversations_pair ON conversations (kind, a_id, COALESCE(b_id, 0));
+CREATE TABLE IF NOT EXISTS messages (
+  id SERIAL PRIMARY KEY,
+  conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+  sender_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  body TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (${T})
+);
+CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages(conversation_id, id);
+-- The newest message each person has seen in a conversation (for unread counts).
+CREATE TABLE IF NOT EXISTS message_reads (
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+  last_read INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (user_id, conversation_id)
+);
+CREATE TABLE IF NOT EXISTS files (
+  name TEXT PRIMARY KEY,
+  content_type TEXT NOT NULL,
+  data BYTEA NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (${T})
+);
+ALTER TABLE files ALTER COLUMN data SET STORAGE EXTERNAL;
+`;
+const TABLES = ['users', 'sessions', 'categories', 'products', 'plans', 'agent_overrides', 'orders', 'order_items', 'license_keys', 'payouts', 'settings', 'order_commissions', 'files', 'password_tokens', 'conversations', 'messages', 'message_reads'];
+
+// ---------- start / stop ----------
+function poolFor(url) {
+  let host = '';
+  try {
+    const u = new URL(url);
+    host = u.hostname;
+    // "sslmode=..." in the link would override the SSL setting below; drop it.
+    for (const k of ['sslmode', 'sslrootcert', 'sslcert', 'sslkey', 'channel_binding']) u.searchParams.delete(k);
+    url = u.toString();
+  } catch { /* not a URL: let pg report it */ }
+  const isLocal = ['localhost', '127.0.0.1', '::1'].includes(host);
+  // Supabase Session Pooler allows ~15 total clients; keep per-instance pool tiny (1 on Vercel) and release idle clients fast.
+  const defaultMax = process.env.VERCEL ? 1 : 2;
+  const defaultIdle = process.env.VERCEL ? 5000 : 15000;
+  return new Pool({ connectionString: url, ssl: isLocal || process.env.PGSSL === 'off' ? false : { rejectUnauthorized: false },
+    max: Number(process.env.PG_POOL_MAX) || defaultMax, connectionTimeoutMillis: 15000, idleTimeoutMillis: defaultIdle, allowExitOnIdle: true });
+}
+
+async function startLocal() {
+  const { PGlite } = require('@electric-sql/pglite');
+  const { PGLiteSocketServer } = require('@electric-sql/pglite-socket');
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  // Only one program may open the built-in database at a time; two at once can damage it.
+  const lock = path.join(DATA_DIR, 'pg.lock');
+  try {
+    const other = Number(fs.readFileSync(lock, 'utf8'));
+    if (other && other !== process.pid) {
+      let alive = true;
+      try { process.kill(other, 0); } catch { alive = false; }
+      if (alive) throw new Error(`the built-in database is already open in another running copy of the shop (process ${other}). Stop that one first`);
+    }
+  } catch (e) { if (e.code !== 'ENOENT') throw e; }
+  fs.writeFileSync(lock, String(process.pid));
+  const unlock = () => { try { if (fs.readFileSync(lock, 'utf8') === String(process.pid)) fs.rmSync(lock); } catch { /* already gone */ } };
+  process.once('exit', unlock);
+  // Ctrl+C / stop: close the database properly first, so it is not left half-written.
+  for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
+    process.once(sig, async () => {
+      try { await close(); } catch { /* closing anyway */ }
+      unlock();
+      process.exit(0);
+    });
+  }
+  const pg = new PGlite(path.join(DATA_DIR, 'pg'));
+  await pg.waitReady;
+  const port = Number(process.env.LOCAL_PG_PORT) || await freePort();
+  const server = new PGLiteSocketServer({ db: pg, host: '127.0.0.1', port });
+  await server.start();
+  local = { pg, server };
+  // One connection: PGlite runs one query at a time anyway.
+  return new Pool({ host: '127.0.0.1', port, user: 'postgres', database: 'postgres', ssl: false, max: 1 });
+}
+// Ask the system for a free local port (Windows reserves some ranges, so guessing can fail).
+function freePort() {
+  return new Promise((resolve, reject) => {
+    const s = require('node:net').createServer();
+    s.once('error', reject);
+    s.listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => resolve(port)); });
+  });
+}
+
+// Vercel's Neon database sets DATABASE_URL (and POSTGRES_URL); either works.
+if (!process.env.DATABASE_URL && process.env.POSTGRES_URL) process.env.DATABASE_URL = process.env.POSTGRES_URL;
+
+let started = null;
+function init() {
+  if (!started) started = (async () => {
+    // A host like Vercel has no lasting disk, so the built-in database would lose everything.
+    if (process.env.VERCEL && !process.env.DATABASE_URL) throw new Error('No DATABASE_URL: add a Postgres database to this Vercel project');
+    pool = process.env.DATABASE_URL ? poolFor(process.env.DATABASE_URL) : await startLocal();
+    let ready = false;
+    if (process.env.VERCEL) {
+      try {
+        await query('SELECT 1 FROM settings LIMIT 1');
+        ready = true;
+      } catch (e) {
+        // Only fall through to schema creation if the table does not exist yet (42P01); rethrow connection/auth errors.
+        if (e.code !== '42P01') throw e;
+      }
+    }
+    if (!ready) {
+      await query(SCHEMA);
+      // Supabase also serves tables through its public API. With Row Level Security on and no policies, that API
+      // cannot read or change them; the shop itself connects as the table owner, which is not limited.
+      for (const t of TABLES) await query(`ALTER TABLE ${t} ENABLE ROW LEVEL SECURITY`);
+      await defaultSettings();
+      await fillDistricts();
+      await seed();
+    }
+    return { where: process.env.DATABASE_URL ? 'online database (DATABASE_URL)' : `built-in database (${path.join(DATA_DIR, 'pg')})` };
+  })();
+  // A failed start (e.g. database asleep) is retried on the next request instead of being remembered.
+  started.catch(() => { started = null; });
+  return started;
+}
+
+async function close() {
+  if (pool) await pool.end().catch(() => {});
+  if (local) { await local.server.stop().catch(() => {}); await local.pg.close().catch(() => {}); }
+  pool = null; local = null; started = null;
+}
+
+// ---------- passwords ----------
+function hashPassword(pw) {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const hash = crypto.scryptSync(pw, salt, 64).toString('hex');
+  return `${salt}:${hash}`;
+}
+function verifyPassword(pw, stored) {
+  const [salt, hash] = String(stored).split(':');
+  if (!salt || !hash) return false;
+  const test = crypto.scryptSync(pw, salt, 64);
+  const real = Buffer.from(hash, 'hex');
+  return real.length === test.length && crypto.timingSafeEqual(real, test);
+}
+function randomPassword() {
+  return crypto.randomBytes(9).toString('base64url');
+}
+async function newAgentCode() {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  for (;;) {
+    let code = '';
+    for (const b of crypto.randomBytes(6)) code += chars[b % chars.length];
+    if (!(await db.prepare('SELECT 1 FROM users WHERE agent_code = ?').get(code))) return code;
+  }
+}
+
+// ---------- settings ----------
+const DEFAULT_SETTINGS = {
+  store_name: 'SmartTime',
+  tagline: 'Software, websites and digital tools. Delivered fast.',
+  currency: 'Rs.',
+  whatsapp: '',
+  hotline: '',
+  bank_details: '',
+  // Agent teams: share of a seller's commission that goes up the team, and how many sub-agents each level may add.
+  team_parent_pct: '20',
+  team_grand_pct: '10',
+  team_limit_l1: '10',
+  team_limit_l2: '5',
+  // Colour theme for the whole site: forest (the default, Gloma navy and gold), indigo, ocean, sunset, berry or royal.
+  palette: 'forest',
+};
+
+// Agents saved before districts existed: fill the district in from their city when it is clear (e.g. Negombo -> Gampaha).
+async function fillDistricts() {
+  const { districtFromCity } = require('./districts');
+  const rows = await db.prepare("SELECT id, city FROM users WHERE role = 'agent' AND district = '' AND city != ''").all();
+  for (const r of rows) {
+    const d = districtFromCity(r.city);
+    if (d) await db.prepare('UPDATE users SET district = ? WHERE id = ?').run(d, r.id);
+  }
+}
+
+// Add any missing setting with its default value (existing ones are kept).
+async function defaultSettings() {
+  const ins = db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO NOTHING');
+  for (const [k, v] of Object.entries(DEFAULT_SETTINGS)) await ins.run(k, v);
+  // Settings from older versions that no longer exist (demo sign-in, public sign-up).
+  await db.prepare("DELETE FROM settings WHERE key IN ('demo_mode', 'agent_auto_approve')").run();
+}
+
+async function getSettings() {
+  const out = {};
+  for (const r of await db.prepare('SELECT key, value FROM settings').all()) out[r.key] = r.value;
+  // The shop was called TechNest / Gloma Nest before. A database that still has an old name shows SmartTime.
+  if (out.store_name === 'TechNest' || out.store_name === 'Gloma Nest') out.store_name = 'SmartTime';
+  return out;
+}
+
+// ---------- first-run seed: just an admin with a random password (no sample products; add your own in Admin) ----------
+async function seed() {
+  // backend/seed-demo.js and the data copy script load their own data instead. On Vercel the login file could not be saved,
+  // so an empty online database is filled from this PC (npm run copy-data / npm run seed).
+  if (process.env.SKIP_SEED || process.env.VERCEL) return;
+  if (await db.prepare("SELECT 1 FROM users WHERE role = 'admin'").get()) return;
+  const adminPw = randomPassword();
+  await db.prepare(`INSERT INTO users (role, name, email, password_hash, status) VALUES ('admin', 'Store Admin', 'admin@technest.lk', ?, 'active')`)
+    .run(hashPassword(adminPw));
+  const file = path.join(ROOT, 'ADMIN_LOGIN.txt');
+  fs.writeFileSync(file, ['SmartTime - first-run admin login (change the password after you sign in)', '',
+    'Email:    admin@technest.lk', `Password: ${adminPw}`, '', 'Delete this file once you have saved the password somewhere safe.', ''].join('\n'));
+  console.log(`\n  First run: the admin login was written to ${file}\n`);
+}
+
+module.exports = { db, tx, init, close, query, sqlTime, TABLES, hashPassword, verifyPassword, newAgentCode, getSettings, defaultSettings, ROOT, DATA_DIR };

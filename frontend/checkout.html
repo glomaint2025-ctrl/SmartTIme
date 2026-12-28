@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Checkout | %STORE%</title>
+  <link rel="icon" href="/img/gloma-favicon.png" type="image/png">
+  <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700;800&family=Montserrat:wght@500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/css/style.css">
+  <script>try{var t=JSON.parse(localStorage.getItem('theme'));document.documentElement.setAttribute('data-theme',t||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'))}catch(e){}try{var pl=JSON.parse(localStorage.getItem('palette'));if(pl)document.documentElement.setAttribute('data-palette',pl)}catch(e){}</script>
+</head>
+<body class="store-page">
+<main class="wrap" id="page">
+  <div class="page-title"><div class="crumbs"><a href="/">Home</a><span>/</span><a href="/shop">Shop</a><span>/</span><span>Checkout</span></div><h1>Checkout</h1>
+    <p class="muted">No account needed. Your keys and links come to your order page and email.</p></div>
+  <div id="checkoutRoot" class="enter"></div>
+</main>
+
+<script src="/js/common.js"></script>
+<script>
+(async () => {
+  const { esc, icon, $, $$, money } = TN;
+  const { settings, user } = await TN.mountStore('');
+  await TN.loadProducts();
+  setTimeout(() => $('#checkoutRoot').classList.remove('enter'), 1500);
+  const isAgent = user && user.role === 'agent' && user.status === 'active';
+  const saved = isAgent ? {} : TN.store.get('customer', {});
+  const ref = TN.getRef();
+  let slipData = '';
+
+  function emptyView() {
+    $('#checkoutRoot').innerHTML = `<div class="empty card"><div class="ei">${icon('bag', 'lg')}</div><b>Your cart is empty</b>Add something to check out.<br><br><a href="/shop" class="btn primary">Browse products</a></div>`;
+  }
+  if (!TN.cartLines().length) return emptyView();
+
+  const field = (name, label, attrs = '', hint = '') => `<label class="field"><span>${label}${hint ? ` <span class="hint">${hint}</span>` : ''}</span>
+    <input class="input" name="${name}" ${attrs} value="${esc(saved[name] || '')}"></label>`;
+
+  // One "tell us about your project" box per product that asks for it (websites).
+  const askLines = TN.cartLines().filter((l) => l.p.requirements_prompt);
+  const askHtml = askLines.length ? `<section class="step-card">
+      <h3><span class="step-num">2</span>About your project</h3>
+      ${askLines.map((l) => `<label class="field" style="margin-bottom:14px"><span>${esc(l.p.name)} &middot; ${esc(l.plan.name)}</span>
+        <span class="hint">${esc(l.p.requirements_prompt)}</span>
+        <textarea class="textarea" data-req="${l.plan.id}" maxlength="3000" required style="min-height:110px"></textarea></label>`).join('')}
+    </section>` : '';
+  const n = askLines.length ? 1 : 0;
+
+  $('#checkoutRoot').innerHTML = `<form class="checkout" id="form" novalidate>
+    <div>
+      ${isAgent ? `<div class="notice" style="margin-bottom:14px">${icon('bolt')}<div><b>Ordering for a customer?</b><br>Enter your customer's details. This order and its commission are credited to you (${esc(user.agent_code)}).</div></div>` : ''}
+      <section class="step-card">
+        <h3><span class="step-num">1</span>Your details</h3>
+        <div class="grid-2">
+          ${field('name', 'Full name', 'autocomplete="name" required minlength="2" maxlength="80"')}
+          ${field('phone', 'WhatsApp number', 'type="tel" inputmode="tel" autocomplete="tel" required placeholder="07X XXX XXXX"')}
+        </div>
+        <div style="margin-top:14px">${field('email', 'Email', 'type="email" autocomplete="email" required maxlength="120"', '(we send your order here)')}</div>
+        <label class="field" style="margin-top:14px"><span>Notes <span class="hint">(optional)</span></span>
+          <textarea class="textarea" name="notes" maxlength="500" placeholder="Anything we should know?" style="min-height:64px"></textarea></label>
+      </section>
+      ${askHtml}
+      <section class="step-card">
+        <h3><span class="step-num">${2 + n}</span>Pay by bank transfer</h3>
+        <p class="muted small" style="margin-top:-6px">Transfer the total to this account, then upload the slip or a screenshot. You can also upload it later from your order page.</p>
+        ${settings.bank_details ? `<div class="bank-box" style="margin-bottom:8px">${esc(settings.bank_details)}</div>
+          <button type="button" class="btn sm ghost" id="copyBank">${icon('copy', 'sm')}Copy bank details</button>`
+          : `<div class="notice warn">${icon('info')}<div>Bank details will be shown on your order page and sent on WhatsApp.</div></div>`}
+        <label class="slip-drop" id="slipDrop" style="margin-top:14px">
+          <input type="file" accept="image/*" id="slipFile" hidden>
+          <span id="slipInner">${icon('upload')}<b>Upload payment slip</b><span class="small muted">Photo or screenshot. Optional now.</span></span>
+        </label>
+      </section>
+      ${isAgent ? '' : `<section class="step-card">
+        <h3><span class="step-num">${3 + n}</span>Agent code <span class="hint muted" style="font-size:13px;font-weight:500">(optional)</span></h3>
+        <p class="muted small" style="margin-top:-8px">Bought through one of our agents? Enter their code so they get credit.</p>
+        <div class="row"><input class="input" name="ref" id="refInput" maxlength="12" style="text-transform:uppercase;max-width:220px" placeholder="e.g. AB12CD" value="${esc(ref ? ref.code : '')}">
+          <span id="refStatus" class="small">${ref ? `<span class="badge ok">${icon('check', 'sm')}${esc(ref.name)}</span>` : ''}</span></div>
+      </section>`}
+    </div>
+
+    <aside>
+      <div class="step-card">
+        <h3 style="margin-bottom:14px">Order summary</h3>
+        <div class="mini-items" id="miniItems"></div>
+        <div class="stack" id="sums" style="margin-top:14px"></div>
+        <div id="formError" class="form-error" style="margin-top:14px" hidden></div>
+        ${isAgent ? '' : `<label class="check" style="margin-top:14px"><input type="checkbox" id="remember" ${saved.name ? 'checked' : ''}> Remember my details on this device</label>`}
+        <button class="btn brand lg block" type="submit" id="placeBtn" style="margin-top:16px">Place order</button>
+        <div class="row small muted" style="justify-content:center;margin-top:12px;text-align:center">${icon('shield', 'sm')}We deliver once your payment is confirmed</div>
+      </div>
+    </aside>
+  </form>`;
+
+  function renderSummary() {
+    const lines = TN.cartLines();
+    if (!lines.length) return emptyView();
+    const t = TN.cartTotals(lines);
+    $('#miniItems').innerHTML = lines.map(({ p, plan, qty }) => `<div class="mini-item"><div style="position:relative">${TN.media(p)}<span class="qb">${qty}</span></div>
+      <span class="name">${esc(p.name)}<br><span class="small muted" style="font-weight:500">${esc(plan.name)}</span></span><b class="tnum small">${money(plan.price * qty)}</b></div>`).join('');
+    $('#sums').innerHTML = `<div class="sum-row total" style="border:0;padding:0"><span>Total to pay</span><span class="tnum">${money(t.total)}</span></div>`;
+    $('#placeBtn').textContent = `Place order · ${money(t.total)}`;
+  }
+  renderSummary();
+  document.addEventListener('cart:change', renderSummary);
+
+  const cb = $('#copyBank');
+  if (cb) cb.onclick = () => TN.copyText(settings.bank_details);
+
+  // Slip: pick, shrink, preview.
+  const slipFile = $('#slipFile');
+  async function takeSlip(file) {
+    if (!file) return;
+    try {
+      slipData = await TN.resizeImage(file);
+      $('#slipInner').innerHTML = `<img class="slip-thumb" src="${slipData}" alt="Payment slip"><span class="small"><b>Slip added.</b> Tap to change.</span>`;
+    } catch (e) { TN.toast(e.message, 'error'); }
+  }
+  slipFile.addEventListener('change', () => takeSlip(slipFile.files[0]));
+  const drop = $('#slipDrop');
+  drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('drag'); });
+  drop.addEventListener('dragleave', () => drop.classList.remove('drag'));
+  drop.addEventListener('drop', (e) => { e.preventDefault(); drop.classList.remove('drag'); takeSlip(e.dataTransfer.files[0]); });
+
+  const form = $('#form');
+  form.addEventListener('input', (e) => { if (e.target.classList) e.target.classList.remove('invalid'); });
+  const refInput = $('#refInput');
+  if (refInput) {
+    refInput.addEventListener('change', async () => {
+      const code = refInput.value.trim().toUpperCase();
+      refInput.value = code;
+      const st = $('#refStatus');
+      if (!code) { st.innerHTML = ''; TN.clearRef(); await TN.loadProducts(true); renderSummary(); return; }
+      try {
+        const a = await TN.api(`/api/ref/${encodeURIComponent(code)}`);
+        st.innerHTML = `<span class="badge ok">${icon('check', 'sm')}${esc(a.name)}</span>`;
+        TN.store.set('ref', { code: a.code, name: a.name, at: Date.now() });
+        await TN.loadProducts(true); renderSummary();
+      } catch { st.innerHTML = '<span class="badge bad">Code not found</span>'; }
+    });
+  }
+
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const err = $('#formError');
+    err.hidden = true;
+    $$('.input, .textarea', form).forEach((i) => i.classList.remove('invalid'));
+    const fd = new FormData(form);
+    const c = Object.fromEntries(['name', 'phone', 'email', 'notes'].map((k) => [k, String(fd.get(k) || '').trim()]));
+    const problems = [];
+    const mark = (el, msg) => { if (el) el.classList.add('invalid'); problems.push(msg); };
+    if (c.name.length < 2) mark(form.name, 'Enter your full name');
+    if (c.phone.replace(/\D/g, '').length < 9) mark(form.phone, 'Enter a valid WhatsApp number');
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(c.email)) mark(form.email, 'Enter a valid email');
+    const reqs = {};
+    $$('[data-req]', form).forEach((t) => { reqs[t.dataset.req] = t.value.trim(); if (t.value.trim().length < 5) mark(t, 'Tell us about your project'); });
+    if (problems.length) {
+      err.textContent = [...new Set(problems)].join(' · ');
+      err.hidden = false;
+      const first = form.querySelector('.invalid'); if (first) first.focus();
+      return;
+    }
+    const remember = $('#remember');
+    if (remember) { if (remember.checked) TN.store.set('customer', { name: c.name, phone: c.phone, email: c.email }); else TN.store.del('customer'); }
+
+    const btn = $('#placeBtn');
+    TN.setBusy(btn, true, 'Placing order...');
+    try {
+      const items = TN.Cart.items().map((i) => ({ ...i, requirements: reqs[i.plan_id] || '' }));
+      const res = await TN.api('/api/orders', { method: 'POST', body: { customer: c, items, slip: slipData || undefined, ref: refInput ? refInput.value.trim() : '' } });
+      TN.rememberOrder(res.order_no, res.token, res.total);
+      TN.Cart.clear();
+      location.href = `/order?no=${encodeURIComponent(res.order_no)}&t=${encodeURIComponent(res.token)}&new=1`;
+    } catch (ex) {
+      err.textContent = ex.message; err.hidden = false;
+      TN.setBusy(btn, false);
+      await TN.loadProducts(true); renderSummary();
+    }
+  });
+})();
+</script>
+</body>
+</html>

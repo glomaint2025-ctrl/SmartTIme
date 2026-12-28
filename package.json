@@ -1,0 +1,23 @@
+{
+  "name": "technest-shop",
+  "version": "2.0.0",
+  "private": true,
+  "description": "Digital products store with agent teams, commissions, agent dashboard and admin panel. PostgreSQL (Supabase online, built-in PGlite locally).",
+  "main": "backend/server.js",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "start": "node backend/server.js",
+    "dev": "node --watch backend/server.js",
+    "seed": "node backend/seed-demo.js",
+    "copy-data": "node --no-warnings=ExperimentalWarning backend/copy-to-postgres.js",
+    "reset": "node -e \"require('fs').rmSync('data/pg',{recursive:true,force:true});console.log('Built-in database deleted. Run npm start to create a fresh one.')\""
+  },
+  "dependencies": {
+    "@electric-sql/pglite": "^0.5.16",
+    "@electric-sql/pglite-socket": "^0.2.19",
+    "nodemailer": "^7.0.13",
+    "pg": "^8.23.1"
+  }
+}

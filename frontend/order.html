@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="robots" content="noindex">
+  <title>Your order | %STORE%</title>
+  <link rel="icon" href="/img/gloma-favicon.png" type="image/png">
+  <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700;800&family=Montserrat:wght@500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/css/style.css">
+  <script>try{var t=JSON.parse(localStorage.getItem('theme'));document.documentElement.setAttribute('data-theme',t||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'))}catch(e){}try{var pl=JSON.parse(localStorage.getItem('palette'));if(pl)document.documentElement.setAttribute('data-palette',pl)}catch(e){}</script>
+</head>
+<body class="store-page">
+<main class="wrap" style="max-width:820px">
+  <div id="root" class="enter" style="padding-top:22px"><div class="skel" style="height:160px;border-radius:24px"></div></div>
+</main>
+
+<script src="/js/common.js"></script>
+<script>
+(async () => {
+  const { esc, icon, $, money } = TN;
+  const { settings } = await TN.mountStore('track');
+  const qs = new URLSearchParams(location.search);
+  const no = qs.get('no') || '';
+  const t = qs.get('t') || '';
+  const isNew = qs.get('new') === '1';
+  let o;
+  let timer;
+
+  // Turn plain text into safe HTML with clickable https links.
+  const linkify = (s) => esc(s).replace(/https?:\/\/[^\s<]+/g, (u) => `<a href="${u}" target="_blank" rel="noopener noreferrer" style="color:var(--brand);text-decoration:underline;word-break:break-all">${u}</a>`);
+
+  async function load() {
+    try {
+      o = await TN.api(`/api/orders/view?no=${encodeURIComponent(no)}&t=${encodeURIComponent(t)}`);
+      TN.rememberOrder(o.order_no, t, o.total);
+      render();
+      setTimeout(() => $('#root').classList.remove('enter'), 1800);
+      clearTimeout(timer);
+      if (['awaiting_payment', 'paid', 'in_progress'].includes(o.status)) timer = setTimeout(load, 30000);
+    } catch (e) {
+      $('#root').innerHTML = `<div class="empty card"><div class="ei">${icon('search', 'lg')}</div><b>Order not found</b>${esc(e.message)}<br><br><a href="/track" class="btn primary">Find my order</a></div>`;
+    }
+  }
+
+  function steps() {
+    const hasManual = o.items.some((i) => i.delivery_mode === 'manual');
+    const list = [['placed', 'Order placed', 'receipt'], ['paid', 'Payment confirmed', 'bank']];
+    if (hasManual) list.push(['work', 'We are working on it', 'code']);
+    list.push(['done', 'Delivered', 'check']);
+    const reached = o.status === 'delivered' ? list.length : o.status === 'in_progress' || o.status === 'paid' ? (hasManual ? 3 : 2) : 1;
+    return `<div class="timeline">${list.map((s, i) => `<div class="tl-step ${i < reached - 1 || o.status === 'delivered' ? 'done' : i === reached - 1 ? 'current' : ''}">
+      <div class="dotc">${icon(s[2], 'sm')}</div><div><b>${s[1]}</b><small>${i === 0 ? TN.fmtDate(o.created_at, true) : i === 1 && o.paid_at ? TN.fmtDate(o.paid_at, true) : s[0] === 'done' && o.delivered_at ? TN.fmtDate(o.delivered_at, true) : ''}</small></div></div>`).join('')}</div>`;
+  }
+
+  function itemHtml(i) {
+    let body;
+    if (i.delivered) {
+      body = `<div class="key-box"><pre>${linkify(i.delivered)}</pre><button class="btn icon-btn sm ghost" data-copy="${esc(i.delivered)}" aria-label="Copy">${icon('copy', 'sm')}</button></div>`;
+    } else if (o.status === 'cancelled') {
+      body = '';
+    } else if (o.status === 'delivered') {
+      body = `<div class="key-box locked" style="color:var(--ok)">${icon('check', 'sm')}<span class="small">Delivered. See the message from us above.</span></div>`;
+    } else if (i.delivery_mode === 'auto') {
+      body = `<div class="key-box locked">${icon('key', 'sm')}<span class="small">Your ${i.type === 'digital' ? 'download link' : 'key'} shows here as soon as your payment is confirmed.</span></div>`;
+    } else {
+      body = `<div class="key-box locked">${icon('clock', 'sm')}<span class="small">${o.status === 'awaiting_payment' ? 'We start as soon as your payment is confirmed.' : 'We are working on this. We will contact you on WhatsApp.'}</span></div>`;
+    }
+    return `<div class="line-item" style="flex-wrap:wrap">${TN.media(i)}
+      <div class="info"><b class="name">${esc(i.product_name)}</b><span class="small muted">${esc(i.plan_name)}${i.qty > 1 ? ` &times; ${i.qty}` : ''}</span>
+        <b class="tnum small">${money(i.unit_price * i.qty)}</b></div>
+      <div style="width:100%">${body}${i.requirements ? `<details style="margin-top:8px"><summary class="small muted" style="cursor:pointer">Your project details</summary><p class="small" style="white-space:pre-line;margin:6px 0 0">${esc(i.requirements)}</p></details>` : ''}</div></div>`;
+  }
+
+  function payCard() {
+    if (o.status !== 'awaiting_payment') return '';
+    return `<div class="card" style="margin-top:14px"><div class="card-title"><h3>Pay ${money(o.total)}</h3>${o.slip ? '<span class="badge info">Slip received</span>' : '<span class="badge warn">Waiting for payment</span>'}</div>
+      ${settings.bank_details ? `<p class="small muted" style="margin-top:-6px">Transfer the total to this account:</p><div class="bank-box">${esc(settings.bank_details)}</div>
+        <div class="row wrap-row" style="margin:8px 0 14px"><button class="btn sm ghost" data-copy="${esc(settings.bank_details)}">${icon('copy', 'sm')}Copy bank details</button><button class="btn sm ghost" data-copy="${esc(String(o.total))}">${icon('copy', 'sm')}Copy amount</button></div>`
+        : `<div class="notice warn" style="margin-bottom:14px">${icon('info')}<div>We will send you the bank details on WhatsApp.</div></div>`}
+      ${o.slip ? `<div class="notice ok" style="margin-bottom:12px">${icon('check')}<div><b>Thanks! We got your slip.</b> We are checking it now. This page updates by itself.</div></div>` : ''}
+      <label class="slip-drop" id="slipDrop"><input type="file" accept="image/*" id="slipFile" hidden>
+        <span id="slipInner">${icon('upload')}<b>${o.slip ? 'Upload a different slip' : 'Upload payment slip'}</b><span class="small muted">Photo or screenshot of the transfer</span></span></label></div>`;
+  }
+
+  function render() {
+    const wa = settings.whatsapp ? `https://wa.me/${esc(settings.whatsapp)}?text=${encodeURIComponent(`Hi, about my order ${o.order_no}`)}` : '';
+    $('#root').innerHTML = `
+      ${isNew ? `<div class="notice ok" style="margin-bottom:14px">${icon('check')}<div><b>Order placed. Thank you, ${esc(o.customer_name.split(' ')[0])}!</b><br>Keep this page: your ${o.items.some((i) => i.delivery_mode === 'auto') ? 'keys and links' : 'updates'} will show here. We also saved it on this device under <a href="/track" style="text-decoration:underline">My orders</a>.</div></div>` : ''}
+      <div class="card">
+        <div class="card-title"><div><div class="muted small">Order</div><h2 style="margin:0">${esc(o.order_no)}</h2></div>${TN.statusPill(o.status)}</div>
+        ${o.status === 'cancelled' ? `<div class="notice warn">${icon('alert')}<div><b>This order was cancelled.</b> If you already paid, please contact us.</div></div>` : steps()}
+        <div class="row wrap-row" style="margin-top:14px">
+          <button class="btn sm ghost" data-copy="${esc(location.href.replace('&new=1', ''))}">${icon('link', 'sm')}Copy order link</button>
+          ${wa ? `<a class="btn sm ghost" href="${wa}" target="_blank" rel="noopener">${icon('whatsapp', 'sm')}Help on WhatsApp</a>` : ''}
+        </div>
+      </div>
+      ${payCard()}
+      ${o.delivery_note ? `<div class="card" style="margin-top:14px"><h3>${icon('sparkle', 'sm')} Message from us</h3><p style="white-space:pre-line;margin:0">${linkify(o.delivery_note)}</p></div>` : ''}
+      <div class="card" style="margin-top:14px"><h3>Items</h3>${o.items.map(itemHtml).join('')}
+        <div class="sum-row total"><span>Total</span><span class="tnum">${money(o.total)}</span></div></div>`;
+
+    document.querySelectorAll('[data-copy]').forEach((b) => { b.onclick = () => TN.copyText(b.dataset.copy); });
+    const f = $('#slipFile');
+    if (f) {
+      const drop = $('#slipDrop');
+      const send = async (file) => {
+        if (!file) return;
+        try {
+          $('#slipInner').innerHTML = '<span class="spin" style="width:22px;height:22px;border:2px solid var(--brand);border-right-color:transparent;border-radius:50%;animation:spin .7s linear infinite"></span><b>Uploading...</b>';
+          const data = await TN.resizeImage(file);
+          await TN.api('/api/orders/slip', { method: 'POST', body: { no: o.order_no, t, data } });
+          TN.toast('Slip uploaded. We will confirm soon.');
+          load();
+        } catch (e) { TN.toast(e.message, 'error'); render(); }
+      };
+      f.addEventListener('change', () => send(f.files[0]));
+      drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('drag'); });
+      drop.addEventListener('dragleave', () => drop.classList.remove('drag'));
+      drop.addEventListener('drop', (e) => { e.preventDefault(); drop.classList.remove('drag'); send(e.dataTransfer.files[0]); });
+    }
+  }
+  load();
+})();
+</script>
+</body>
+</html>

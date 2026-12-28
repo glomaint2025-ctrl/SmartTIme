@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Become an agent</title>
+  <link rel="icon" href="/img/gloma-favicon.png" type="image/png">
+  <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700;800&family=Montserrat:wght@500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/css/style.css">
+  <script>try{var t=JSON.parse(localStorage.getItem('theme'));document.documentElement.setAttribute('data-theme',t||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'))}catch(e){}try{var pl=JSON.parse(localStorage.getItem('palette'));if(pl)document.documentElement.setAttribute('data-palette',pl)}catch(e){}</script>
+</head>
+<body class="auth-page">
+<div class="auth-wrap">
+  <aside class="auth-side">
+    <a href="/" class="logo auth-brand-logo" aria-label="SmartTime home"><span class="gn"><i class="gn-mark"></i><span class="gn-word">SMART<small>TIME</small></span></span></a>
+    <div class="auth-side-body">
+      <h2>Turn your network into income.</h2>
+      <div class="auth-perks" id="perks"></div>
+    </div>
+    <p class="small" style="opacity:.6">No stock to buy.</p>
+  </aside>
+  <div class="auth-main">
+    <div class="top">
+      <a href="/" class="logo auth-brand-logo" aria-label="SmartTime home"><span class="gn"><i class="gn-mark"></i><span class="gn-word">SMART<small>TIME</small></span></span></a>
+      <button class="btn icon-btn ghost" style="border:0" data-theme-icon data-toggle-theme aria-label="Toggle dark mode"></button>
+    </div>
+    <div class="auth-form auth-card">
+      <span class="badge lime">Agent program</span>
+      <h1 style="margin-top:12px">Become an agent</h1>
+      <p class="muted">Apply to join our agent program. Your account will be reviewed by the store before you can sign in.</p>
+      <form id="registerForm" novalidate>
+        <label class="field"><span>Full name</span><input class="input" name="name" autocomplete="name" maxlength="80" required></label>
+        <label class="field"><span>Email</span><input class="input" name="email" type="email" autocomplete="email" maxlength="120" required></label>
+        <label class="field"><span>Mobile number</span><input class="input" name="phone" type="tel" autocomplete="tel" maxlength="20" required placeholder="07X XXX XXXX"></label>
+        <div class="grid-2">
+          <label class="field"><span>District</span><select class="select" name="district" required><option value="">Choose district</option></select></label>
+          <label class="field"><span>City / town</span><input class="input" name="city" autocomplete="address-level2" maxlength="60"></label>
+        </div>
+        <label class="field"><span>Password <span class="hint">(8+ characters)</span></span><input class="input" name="password" type="password" autocomplete="new-password" minlength="8" maxlength="128" required></label>
+        <label class="field"><span>Confirm password</span><input class="input" name="confirmPassword" type="password" autocomplete="new-password" minlength="8" maxlength="128" required></label>
+        <div id="err" class="form-error" hidden></div>
+        <button class="btn primary lg block" id="submitBtn">Submit application</button>
+      </form>
+      <div id="success" class="notice" role="status" hidden>
+        <div>Your application is waiting for approval. You can sign in with your email and password after the store approves it.</div>
+      </div>
+      <p class="muted" style="margin-top:22px;text-align:center">Already an agent? <a href="/login" style="color:var(--brand);font-weight:700">Sign in</a></p>
+      <p style="text-align:center"><a href="/" class="small muted">&larr; Back to store</a></p>
+    </div>
+  </div>
+</div>
+<script src="/js/common.js"></script>
+<script>
+(async () => {
+  const { icon, $, esc } = TN;
+  TN.applyTheme(document.documentElement.getAttribute('data-theme'));
+  $('#perks').innerHTML = [['percent', 'Commission on every delivered order'], ['link', 'Your personal link and agent code'], ['chart', 'Live dashboard with prices and earnings']]
+    .map(([i, t]) => `<div>${icon(i)}${t}</div>`).join('');
+  $('select[name="district"]').innerHTML += TN.DISTRICTS.map((d) => `<option value="${esc(d)}">${esc(d)}</option>`).join('');
+  const s = await TN.loadSettings();
+  document.title = `Become an agent | ${s.store_name}`;
+  $('#registerForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const form = e.currentTarget;
+    const err = $('#err');
+    err.hidden = true;
+    if (!form.reportValidity()) return;
+    const data = Object.fromEntries(new FormData(form));
+    if (data.password !== data.confirmPassword) {
+      err.textContent = 'Passwords do not match';
+      err.hidden = false;
+      return;
+    }
+    const btn = $('#submitBtn');
+    TN.setBusy(btn, true, 'Submitting...');
+    try {
+      await TN.api('/api/auth/register', { method: 'POST', body: data });
+      form.reset();
+      form.hidden = true;
+      $('#success').hidden = false;
+    } catch (ex) {
+      err.textContent = ex.message;
+      err.hidden = false;
+      TN.setBusy(btn, false);
+    }
+  });
+})();
+</script>
+</body>
+</html>

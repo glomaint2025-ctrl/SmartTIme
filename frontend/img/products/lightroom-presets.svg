@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 500" width="800" height="500">
+  <linearGradient id="b" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#1f7391"/><stop offset="1" stop-color="#124a60"/></linearGradient>
+  <rect width="800" height="500" fill="url(#b)"/>
+  <circle cx="400" cy="250" r="330" fill="#fff" opacity=".05"/>
+  <circle cx="400" cy="250" r="205" fill="#fff" opacity=".07"/>
+  <rect x="306" y="166" width="188" height="188" rx="46" fill="#000" opacity=".16"/>
+  <rect x="306" y="156" width="188" height="188" rx="46" fill="#fff"/>
+  <text x="400" y="280" text-anchor="middle" font-family="Montserrat, Avenir Next, Segoe UI, system-ui, sans-serif" font-size="84" font-weight="700" letter-spacing="-2" fill="#1f7391">Lr</text>
+</svg>

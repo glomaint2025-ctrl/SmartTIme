@@ -1,1 +1,96 @@
-# SmartTIme
+# Gloma Nest – digital products store with agents & commissions
+
+Sell **software subscriptions** (Photoshop, CapCut, Canva...), **websites** you build for customers, and **downloads**
+(templates, presets). Agents share products and earn commission.
+
+| Who | Pages | What they can do |
+| --- | --- | --- |
+| Customers | `/`, `/shop`, `/product`, `/checkout`, `/order`, `/track` | Watch the preview video and photos, pick a plan, pay by bank transfer, upload the slip, get keys / links / website details on their private order page |
+| Agents | `/register`, `/login`, `/agent` | Apply to become an agent; after admin approval, see every plan's price and commission, share product links, and follow sales and earnings. |
+| Admin | `/admin` | Add products with photos, preview video, plans and details; keep a list of keys / links; check slips and confirm payments; deliver websites; manage agents, custom pricing, payouts and profit |
+
+Needs Node.js 22.13 or newer. Data is kept in **PostgreSQL**:
+- **Online:** Supabase. Put `DATABASE_URL` (and the Supabase Storage keys) in a `.env` file. See **[SUPABASE_SETUP.md](SUPABASE_SETUP.md)**
+  for the full steps, including putting the site online on Render.
+- **On this PC with no `.env`:** a built-in Postgres (PGlite) stored in `data/pg`. Nothing else to install.
+
+## Run it
+
+```bash
+npm install
+npm start
+```
+
+Open http://localhost:3000. On the very first run (empty database), only an admin account is created and its password
+is written to `ADMIN_LOGIN.txt`. The shop starts empty: add categories, products and agents in the admin panel.
+For testing only, `npm run seed` wipes the database and loads a sample team and products (logins in `LOGINS.txt`).
+
+### Accounts
+
+Anyone can apply to become a main agent at `/register`. Applications remain pending until the admin approves them in **Admin → Agents**; applicants can sign in with their chosen password after approval. The admin creates team-member accounts and assigns their team leader. Everyone signs in at `/login`.
+
+Start over with an empty database:
+
+```bash
+npm run reset
+```
+
+## How a sale works
+
+1. **Admin adds a product** (Admin → Products → Add product): type (Software / Website / Download), photos, a preview video
+   (YouTube link, or an MP4 up to 50 MB), what you get, details, and one or more **plans** (e.g. 1 Month / 1 Year).
+   Each plan has its own price, your cost and the agent commission.
+2. **Delivery type**
+   - *Automatic from key list*: paste keys, account details or download links (one per line) under **Keys**.
+     When you confirm a payment, the customer gets the next free line. A plan with no keys left shows "Sold out".
+   - *I deliver it* (websites): the customer answers your questions at checkout. After payment you write the website
+     link / logins in the order and mark it delivered.
+3. **Customer orders**: name, WhatsApp number, email. They pay by bank transfer and upload the slip (at checkout or
+   later on their order page). They get a private order link, also saved under **My orders** on their device.
+4. **Admin checks the slip** (Admin → Orders → "Slip to check") and clicks **Payment received**.
+   Keys are delivered at once; website orders move to **To deliver**. The order screen has a WhatsApp button
+   that sends the customer their order link.
+5. **Agent commission** is *pending* until the order is **delivered**, then it is *earned*.
+   **Agent balance = earned − payouts.** Record payouts in Admin → Payouts.
+
+### Agent teams (sub-agents)
+
+- A **main agent** (level 1) can have up to **10 sub-agents**, and each **sub-agent** (level 2) up to **5** of their own.
+  Sub-sub-agents (level 3) cannot have a team. The admin builds the teams by picking the team leader in **Add agent**.
+- A sale's commission is **split**: the seller's team leader gets **20%** of it and the top leader **10%**; the seller keeps
+  the rest. The customer price and your cost don't change. Change the % and the 10 / 5 limits in **Admin → Settings → Agent teams**.
+- The split is saved with each order, so changing the settings later does not change past orders.
+  A suspended leader gets no share; it stays with the seller.
+
+Commission rules for an agent, strongest first: a custom rule for that plan (Admin → Agents → Manage, which can also set a
+special price) → the agent's "commission on all items" → the plan's default.
+**Profit = price − your cost − agent commission.**
+
+## Files
+
+```
+frontend/              Website (HTML, CSS, JS)
+  js/common.js          Shared: cart, icons, API, header/footer, video player
+  js/shell.js           Dashboard layout used by agent + admin
+  js/agent.js           Agent dashboard
+  js/admin.js           Admin panel
+backend/
+  server.js             HTTP server + all API routes
+  src/db.js             Postgres connection (Supabase or built-in), schema, first-run admin
+  src/storage.js        Uploaded files: Supabase Storage, or the local uploads/ folder
+  src/catalog.js        The 12 sample products
+  seed-demo.js          Wipe and load the demo team + products (npm run seed)
+  copy-to-postgres.js   One-time copy of the old SQLite data into Postgres (npm run copy-data)
+data/pg/                Built-in database (when there is no DATABASE_URL)
+uploads/                Photos, videos and payment slips (when Supabase Storage is not set up)
+```
+
+## Before going live
+
+- **Change the admin password** (Admin → Settings), or add an admin with your real email and remove the default one.
+- Add your bank details, WhatsApp number and hotline in Admin → Settings.
+- If you ever loaded the sample data (`npm run seed`), don't use it on the live site: its keys start with `DEMO-`.
+- Only sell genuine licenses and subscriptions you are allowed to resell. Shared or cracked accounts break the software
+  makers' terms, get banned, and lead to complaints.
+- Host it on HTTPS (Render does this for you; see SUPABASE_SETUP.md). Supabase keeps daily backups on paid plans;
+  on the free plan, download a backup now and then (Supabase → Database → Backups).

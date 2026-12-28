@@ -1,0 +1,2118 @@
+'use strict';
+const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const { db, tx, init, sqlTime, hashPassword, verifyPassword, newAgentCode, getSettings, ROOT } = require('./src/db');
+const { saveFile, fileInfo, fileChunk, UPLOAD_DIR, storageWhere } = require('./src/storage');
+const { cleanDistrict, districtFromCity } = require('./src/districts');
+const mail = require('./src/mail');
+
+const PORT = Number(process.env.PORT) || 3000;
+const PUBLIC_DIR = path.join(ROOT, 'frontend');
+// Shop-time SQL snippets (Postgres): NOW = 'YYYY-MM-DD HH:MM:SS', TODAY = 'YYYY-MM-DD', MONTH = 'YYYY-MM'.
+const { NOW, TODAY, MONTH, daysAgo, monthsAgo } = sqlTime;
+
+const SESSION_DAYS = 14;
+const OPEN_STATUSES = ['awaiting_payment', 'paid', 'in_progress'];
+const PALETTES = ['forest', 'indigo', 'ocean', 'sunset', 'berry', 'royal'];
+const TYPES = ['software', 'website', 'digital'];
+
+// ---------------------------------------------------------------- helpers
+class HttpError extends Error {
+  constructor(status, message) { super(message); this.status = status; }
+}
+const bad = (msg) => new HttpError(400, msg);
+
+function str(v, { min = 0, max = 500, name = 'Field' } = {}) {
+  const s = (v == null ? '' : String(v)).trim();
+  if (s.length < min) throw bad(min <= 1 ? `${name} is required` : `${name} must be at least ${min} characters`);
+  if (s.length > max) throw bad(`${name} is too long`);
+  return s;
+}
+function int(v, { min = 0, max = 1e9, name = 'Value', allowNull = false } = {}) {
+  if (allowNull && (v === null || v === undefined || v === '')) return null;
+  const n = Number(v);
+  if (!Number.isFinite(n) || Math.round(n) !== n) throw bad(`${name} must be a whole number`);
+  if (n < min || n > max) throw bad(`${name} must be between ${min} and ${max}`);
+  return n;
+}
+function num(v, { min = 0, max = 1e9, name = 'Value', allowNull = false } = {}) {
+  if (allowNull && (v === null || v === undefined || v === '')) return null;
+  const n = Number(v);
+  if (!Number.isFinite(n) || n < min || n > max) throw bad(`${name} must be between ${min} and ${max}`);
+  return n;
+}
+// "YYYY-MM-DD HH:MM:SS" in the shop's time zone (Sri Lanka by default), the same format the database's NOW writes.
+// A host's clock is usually UTC, so the zone is set explicitly.
+const LOCAL_FMT = new Intl.DateTimeFormat('sv-SE', { timeZone: process.env.SHOP_TIMEZONE || 'Asia/Colombo',
+  year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
+function localNow() { return LOCAL_FMT.format(new Date()).replace('T', ' '); }
+const isEmail = (s) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s);
+const normPhone = (s) => String(s || '').replace(/\D/g, '').slice(-9);
+const pj = (s, def) => { try { const v = JSON.parse(s); return v == null ? def : v; } catch { return def; } };
+
+function parseCookies(req) {
+  const out = {};
+  for (const part of (req.headers.cookie || '').split(';')) {
+    const i = part.indexOf('=');
+    if (i > 0) out[part.slice(0, i).trim()] = decodeURIComponent(part.slice(i + 1).trim());
+  }
+  return out;
+}
+
+function readBody(req, limit) {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks = [];
+    req.on('data', (c) => {
+      size += c.length;
+      if (size > limit) { reject(new HttpError(413, 'File or request is too large')); req.destroy(); return; }
+      chunks.push(c);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks)));
+    req.on('error', reject);
+  });
+}
+
+function sendJson(res, status, data, headers = {}) {
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...headers });
+  res.end(JSON.stringify(data));
+}
+
+// Save a data-URL image (PNG/JPG/WebP) and return its URL (local /uploads or Supabase Storage).
+async function saveImage(dataUrl, maxBytes = 5 * 1024 * 1024) {
+  const m = /^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/=]+)$/.exec(String(dataUrl || ''));
+  if (!m) throw bad('Please upload a PNG, JPG or WebP image');
+  const buf = Buffer.from(m[2], 'base64');
+  if (buf.length > maxBytes) throw bad('Image is too large (max 5 MB)');
+  const ok = (m[1] === 'png' && buf[0] === 0x89 && buf[1] === 0x50)
+    || (m[1] === 'jpeg' && buf[0] === 0xff && buf[1] === 0xd8)
+    || (m[1] === 'webp' && buf.toString('ascii', 8, 12) === 'WEBP');
+  if (!ok) throw bad('That file does not look like a valid image');
+  const ext = m[1] === 'jpeg' ? 'jpg' : m[1];
+  return saveFile(`${crypto.randomBytes(10).toString('hex')}.${ext}`, buf, `image/${m[1]}`);
+}
+
+// ---------------------------------------------------------------- router
+const routes = [];
+function route(method, pattern, opts, handler) {
+  if (typeof opts === 'function') { handler = opts; opts = {}; }
+  const keys = [];
+  const re = new RegExp('^' + pattern.replace(/:(\w+)/g, (_, k) => { keys.push(k); return '([^/]+)'; }) + '/?$');
+  routes.push({ method, re, keys, handler, role: opts.role, raw: !!opts.raw, bodyLimit: opts.bodyLimit || 64 * 1024 });
+}
+
+// ---------------------------------------------------------------- auth
+async function getUser(req) {
+  const token = parseCookies(req).sid;
+  if (!token) return null;
+  return await db.prepare(`SELECT u.* FROM sessions s JOIN users u ON u.id = s.user_id
+                     WHERE s.token = ? AND s.expires_at > ?`).get(token, Date.now()) || null;
+}
+function publicUser(u) {
+  if (!u) return null;
+  return {
+    id: u.id, role: u.role, name: u.name, email: u.email, phone: u.phone, city: u.city,
+    status: u.status, agent_code: u.agent_code, bank_details: u.bank_details, created_at: u.created_at,
+    parent_id: u.parent_id || null, level: u.level || 1, district: u.district || '',
+    must_change_password: !!u.must_change_password,
+  };
+}
+// Behind a host's proxy (Render, Railway...) the visitor's IP and https arrive in X-Forwarded-* headers.
+const BEHIND_PROXY = !!(process.env.TRUST_PROXY || process.env.RENDER || process.env.VERCEL);
+// The proxy adds the real visitor IP as the last entry; earlier entries can be faked by the visitor.
+function clientIp(req) {
+  const fwd = BEHIND_PROXY ? String(req.headers['x-forwarded-for'] || '').split(',').map((s) => s.trim()).filter(Boolean) : [];
+  return fwd.length ? fwd[fwd.length - 1] : (req.socket.remoteAddress || '');
+}
+// Secure cookies are only sent over https (the hosted site); plain http on this PC keeps working.
+const COOKIE_SECURE = BEHIND_PROXY || process.env.COOKIE_SECURE === '1';
+function sessionCookie(token, maxAgeSec) {
+  return `sid=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAgeSec}${COOKIE_SECURE ? '; Secure' : ''}`;
+}
+async function startSession(u) {
+  const token = crypto.randomBytes(32).toString('hex');
+  await db.prepare('DELETE FROM sessions WHERE expires_at < ?').run(Date.now());
+  await db.prepare('INSERT INTO sessions (token, user_id, expires_at) VALUES (?,?,?)')
+    .run(token, u.id, Date.now() + SESSION_DAYS * 86400000);
+  return { $headers: { 'Set-Cookie': sessionCookie(token, SESSION_DAYS * 86400) }, user: publicUser(u) };
+}
+
+// Simple in-memory login throttle: 10 failed tries per 15 min per IP.
+const loginFails = new Map();
+function checkThrottle(ip) {
+  const rec = loginFails.get(ip);
+  if (rec && rec.count >= 10 && Date.now() - rec.first < 15 * 60 * 1000) {
+    throw new HttpError(429, 'Too many attempts. Please wait 15 minutes and try again.');
+  }
+}
+function noteFail(ip) {
+  const rec = loginFails.get(ip);
+  if (!rec || Date.now() - rec.first > 15 * 60 * 1000) loginFails.set(ip, { count: 1, first: Date.now() });
+  else rec.count++;
+}
+const registrationAttempts = new Map();
+function checkRegistrationThrottle(ip) {
+  const now = Date.now();
+  const rec = registrationAttempts.get(ip);
+  if (!rec || now - rec.first >= 15 * 60 * 1000) registrationAttempts.set(ip, { count: 1, first: now });
+  else if (rec.count >= 5) throw new HttpError(429, 'Too many sign-up attempts. Please wait 15 minutes and try again.');
+  else rec.count++;
+}
+
+// ---------------------------------------------------------------- products, plans, pricing
+// Commission for an agent, strongest first: plan override > agent-wide rate > plan default.
+async function getAgentByCode(code) {
+  if (!code) return null;
+  return await db.prepare("SELECT * FROM users WHERE role='agent' AND status='active' AND agent_code = ?")
+    .get(String(code).trim().toUpperCase()) || null;
+}
+async function overridesFor(agentId) {
+  const map = new Map();
+  if (!agentId) return map;
+  for (const o of await db.prepare('SELECT * FROM agent_overrides WHERE agent_id = ?').all(agentId)) map.set(o.plan_id, o);
+  return map;
+}
+function priceFor(plan, agent, ov) {
+  let price = plan.price;
+  let compare = plan.compare_price;
+  let ctype = plan.commission_type;
+  let cval = plan.commission_value;
+  if (agent && agent.commission_rate != null) { ctype = 'percent'; cval = agent.commission_rate; }
+  if (ov) {
+    if (ov.price != null) {
+      if (ov.price < price && !(compare > price)) compare = price;
+      price = ov.price;
+    }
+    if (ov.commission_type) { ctype = ov.commission_type; cval = ov.commission_value || 0; }
+  }
+  if (compare != null && compare <= price) compare = null;
+  const commission = agent ? Math.max(0, Math.min(price, Math.round(ctype === 'percent' ? price * cval / 100 : cval))) : 0;
+  return { price, compare_price: compare, commission, commission_type: ctype, commission_value: cval };
+}
+async function pricingAgent(user, ref) {
+  if (user && user.role === 'agent' && user.status === 'active') return user;
+  return getAgentByCode(ref);
+}
+
+// ---------------------------------------------------------------- agent teams
+// Level 1 = main agent, 2 = sub-agent, 3 = sub of a sub. A sale's commission is shared:
+// the parent gets team_parent_pct %, the grandparent team_grand_pct %, the seller keeps the rest.
+async function teamSettings() {
+  const s = (await getSettings());
+  return { p1: Number(s.team_parent_pct) || 0, p2: Number(s.team_grand_pct) || 0, l1: Number(s.team_limit_l1) || 0, l2: Number(s.team_limit_l2) || 0 };
+}
+async function agentRow(id) { return id ? (await db.prepare("SELECT * FROM users WHERE id = ? AND role = 'agent'").get(id)) || null : null; }
+// The seller's leader and top leader (loaded once, then reused for many splits).
+async function uplineFor(seller) {
+  const parent = await agentRow(seller.parent_id);
+  return { parent, grand: parent ? await agentRow(parent.parent_id) : null };
+}
+async function splitCommission(seller, total, ts, up) {
+  ts = ts || await teamSettings();
+  up = up || await uplineFor(seller);
+  const out = [];
+  let rest = total;
+  const { parent, grand } = up;
+  if (parent) {
+    // A suspended upline gets nothing; their share stays with the seller.
+    if (parent.status === 'active' && ts.p1 > 0) {
+      const a = Math.round(total * ts.p1 / 100);
+      if (a > 0) { out.push({ agent_id: parent.id, role: 'parent', amount: a }); rest -= a; }
+    }
+    if (grand && grand.status === 'active' && ts.p2 > 0) {
+      const b = Math.round(total * ts.p2 / 100);
+      if (b > 0) { out.push({ agent_id: grand.id, role: 'grandparent', amount: b }); rest -= b; }
+    }
+  }
+  if (rest > 0) out.unshift({ agent_id: seller.id, role: 'seller', amount: rest });
+  return out;
+}
+// ts = teamSettings() result (pass it in; the limit needs no database call then).
+function teamLimit(agent, ts) { return agent.level === 1 ? ts.l1 : agent.level === 2 ? ts.l2 : 0; }
+async function teamCount(agentId) { return (await db.prepare("SELECT COUNT(*) n FROM users WHERE parent_id = ? AND role = 'agent'").get(agentId)).n; }
+// Returns an error message, or null when this agent may add one more sub-agent.
+async function cannotAddSub(parent) {
+  if (!parent || parent.role !== 'agent') return 'Agent not found';
+  if (parent.status !== 'active') return 'That agent is not active';
+  const limit = teamLimit(parent, await teamSettings());
+  if (limit <= 0) return 'Agents at this level cannot add sub-agents';
+  const n = await teamCount(parent.id);
+  if (n >= limit) return `This team is full (${n} of ${limit} sub-agents)`;
+  return null;
+}
+async function createAgent({ name, email, phone, city, district = '', password, parent, status, commission_rate = null, must_change_password = 0 }) {
+  return tx(async () => {
+    if (await db.prepare('SELECT 1 FROM users WHERE lower(email) = lower(?)').get(email)) throw bad('An account with this email already exists');
+    if (parent) { const why = await cannotAddSub(parent); if (why) throw bad(why); }
+    const info = await db.prepare(`INSERT INTO users (role, name, email, phone, city, district, password_hash, status, agent_code, commission_rate, parent_id, level, must_change_password)
+      VALUES ('agent',?,?,?,?,?,?,?,?,?,?,?,?)`).run(name, email, phone, city, district || districtFromCity(city), hashPassword(password), status, await newAgentCode(), commission_rate,
+      parent ? parent.id : null, parent ? parent.level + 1 : 1, must_change_password ? 1 : 0);
+    return Number(info.lastInsertRowid);
+  });
+}
+
+const PRODUCT_SELECT = `SELECT p.*, c.name AS category_name, c.slug AS category_slug, c.icon AS category_icon
+  FROM products p LEFT JOIN categories c ON c.id = p.category_id`;
+
+async function plansByProduct(activeOnly) {
+  const map = new Map();
+  for (const pl of await db.prepare(`SELECT * FROM plans ${activeOnly ? 'WHERE active = 1' : ''} ORDER BY sort, id`).all()) {
+    if (!map.has(pl.product_id)) map.set(pl.product_id, []);
+    map.get(pl.product_id).push(pl);
+  }
+  return map;
+}
+// Free (unused) key counts: per plan, plus keys that work for any plan of a product.
+async function keyCounts() {
+  const plan = new Map();
+  const anyPlan = new Map();
+  for (const r of await db.prepare('SELECT product_id, plan_id, COUNT(*) n FROM license_keys WHERE order_item_id IS NULL GROUP BY product_id, plan_id').all()) {
+    if (r.plan_id == null) anyPlan.set(r.product_id, r.n); else plan.set(r.plan_id, r.n);
+  }
+  return { plan, anyPlan };
+}
+// null = unlimited (manual delivery), otherwise the number that can be sold right now.
+function availableFor(p, pl, counts) {
+  if (p.delivery_mode !== 'auto') return null;
+  return (counts.plan.get(pl.id) || 0) + (counts.anyPlan.get(p.id) || 0);
+}
+
+function baseProduct(p) {
+  return {
+    id: p.id, name: p.name, brand: p.brand, type: p.type, tagline: p.tagline, description: p.description,
+    features: pj(p.features, []), specs: pj(p.specs, []), images: pj(p.images, []), video: p.video,
+    delivery_mode: p.delivery_mode, delivery_time: p.delivery_time, requirements_prompt: p.requirements_prompt,
+    category_id: p.category_id, category_name: p.category_name, category_slug: p.category_slug, category_icon: p.category_icon,
+    featured: !!p.featured,
+  };
+}
+function publicProduct(p, plans, agent, ovs, counts) {
+  const out = baseProduct(p);
+  out.plans = (plans || []).map((pl) => {
+    const pr = priceFor(pl, agent, ovs.get(pl.id));
+    return { id: pl.id, name: pl.name, price: pr.price, compare_price: pr.compare_price, available: availableFor(p, pl, counts) };
+  });
+  out.from_price = out.plans.length ? Math.min(...out.plans.map((x) => x.price)) : 0;
+  out.in_stock = out.plans.some((x) => x.available === null || x.available > 0);
+  return out;
+}
+
+// ---------------------------------------------------------------- public API
+route('GET', '/api/settings', async () => {
+  const s = (await getSettings());
+  return {
+    store_name: s.store_name, tagline: s.tagline, currency: s.currency,
+    whatsapp: s.whatsapp, hotline: s.hotline, bank_details: s.bank_details,
+    palette: PALETTES.includes(s.palette) ? s.palette : 'forest',
+  };
+});
+
+route('GET', '/api/categories', async () =>
+  await db.prepare(`SELECT c.*, (SELECT COUNT(*) FROM products p WHERE p.category_id = c.id AND p.active = 1) AS count
+              FROM categories c ORDER BY c.sort, c.name`).all());
+
+route('GET', '/api/products', async ({ query, user }) => {
+  const agent = await pricingAgent(user, query.get('ref'));
+  const ovs = await overridesFor(agent && agent.id);
+  const plans = await plansByProduct(true);
+  const counts = await keyCounts();
+  const list = (await db.prepare(`${PRODUCT_SELECT} WHERE p.active = 1 ORDER BY p.featured DESC, p.id DESC`).all())
+    .filter((p) => (plans.get(p.id) || []).length)
+    .map((p) => publicProduct(p, plans.get(p.id), agent, ovs, counts));
+  return { products: list, agent: agent ? { name: agent.name, code: agent.agent_code } : null };
+});
+
+route('GET', '/api/products/:id', async ({ params, query, user }) => {
+  const p = await db.prepare(`${PRODUCT_SELECT} WHERE p.id = ? AND p.active = 1`).get(Number(params.id));
+  const plans = await plansByProduct(true);
+  if (!p || !(plans.get(p.id) || []).length) throw new HttpError(404, 'Product not found');
+  const agent = await pricingAgent(user, query.get('ref'));
+  const ovs = await overridesFor(agent && agent.id);
+  const counts = await keyCounts();
+  const related = (await db.prepare(`${PRODUCT_SELECT} WHERE p.active = 1 AND p.category_id = ? AND p.id != ? LIMIT 8`).all(p.category_id, p.id))
+    .filter((r) => (plans.get(r.id) || []).length).slice(0, 4);
+  return {
+    product: publicProduct(p, plans.get(p.id), agent, ovs, counts),
+    related: related.map((r) => publicProduct(r, plans.get(r.id), agent, ovs, counts)),
+  };
+});
+
+route('GET', '/api/ref/:code', async ({ params }) => {
+  const a = await getAgentByCode(params.code);
+  if (!a) throw new HttpError(404, 'Agent code not found');
+  return { name: a.name, code: a.agent_code };
+});
+
+async function newOrderNo() {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  for (;;) {
+    let s = 'TN-';
+    for (const b of crypto.randomBytes(6)) s += chars[b % chars.length];
+    if (!await db.prepare('SELECT 1 FROM orders WHERE order_no = ?').get(s)) return s;
+  }
+}
+
+route('POST', '/api/orders', { bodyLimit: 8 * 1024 * 1024 }, async ({ body, user }) => {
+  const c = body.customer || {};
+  const customer = {
+    name: str(c.name, { min: 2, max: 80, name: 'Name' }),
+    phone: str(c.phone, { min: 9, max: 20, name: 'WhatsApp / phone number' }),
+    email: str(c.email, { min: 1, max: 120, name: 'Email' }),
+    notes: str(c.notes, { max: 500, name: 'Notes' }),
+  };
+  if (normPhone(customer.phone).length < 9) throw bad('Please enter a valid phone number');
+  if (!isEmail(customer.email)) throw bad('Please enter a valid email. We send your order there.');
+
+  if (!Array.isArray(body.items) || body.items.length === 0) throw bad('Your cart is empty');
+  if (body.items.length > 30) throw bad('Too many items in one order');
+  const merged = new Map();
+  for (const it of body.items) {
+    const id = int(it.plan_id, { min: 1, name: 'Plan' });
+    const qty = int(it.qty, { min: 1, max: 10, name: 'Quantity' });
+    const prev = merged.get(id);
+    merged.set(id, { qty: (prev ? prev.qty : 0) + qty, requirements: str(it.requirements, { max: 3000, name: 'Project details' }) || (prev && prev.requirements) || '' });
+  }
+
+  let agent = null;
+  if (user && user.role === 'agent' && user.status === 'active') agent = user;
+  else if (body.ref) {
+    agent = await getAgentByCode(body.ref);
+    if (!agent) throw bad('That agent code is not valid. Remove it or check with your agent.');
+  }
+  const ovs = await overridesFor(agent && agent.id);
+  const slip = body.slip ? await saveImage(body.slip) : '';
+  const ts = await teamSettings();
+
+  const placed = await tx(async () => {
+    const counts = await keyCounts();
+    const lines = [];
+    let subtotal = 0, totalCost = 0, totalComm = 0;
+    for (const [planId, { qty, requirements }] of merged) {
+      const pl = await db.prepare('SELECT * FROM plans WHERE id = ? AND active = 1').get(planId);
+      const p = pl && await db.prepare(`${PRODUCT_SELECT} WHERE p.id = ? AND p.active = 1`).get(pl.product_id);
+      if (!pl || !p) throw bad('An item in your cart is no longer available. Please remove it.');
+      const q = p.type === 'website' ? 1 : qty;
+      const avail = availableFor(p, pl, counts);
+      if (avail !== null && avail < q) throw bad(avail > 0 ? `Only ${avail} left of ${p.name} (${pl.name})` : `${p.name} (${pl.name}) is sold out right now`);
+      if (p.requirements_prompt && requirements.length < 5) throw bad(`Please tell us about your project for ${p.name}`);
+      const pr = priceFor(pl, agent, ovs.get(pl.id));
+      lines.push({ p, pl, q, pr, requirements });
+      subtotal += pr.price * q;
+      totalCost += pl.cost_price * q;
+      totalComm += pr.commission * q;
+    }
+    const orderNo = await newOrderNo();
+    const token = crypto.randomBytes(16).toString('hex');
+    const info = await db.prepare(`INSERT INTO orders
+      (order_no, token, agent_id, customer_name, phone, email, notes, payment_method, slip, slip_at, subtotal, total, total_cost, total_commission)
+      VALUES (?,?,?,?,?,?,?,'bank',?,?,?,?,?,?)`).run(
+      orderNo, token, agent ? agent.id : null, customer.name, customer.phone, customer.email, customer.notes,
+      slip, slip ? localNow() : null, subtotal, subtotal, totalCost, totalComm);
+    const orderId = Number(info.lastInsertRowid);
+    const ins = db.prepare(`INSERT INTO order_items (order_id, product_id, plan_id, product_name, plan_name, image, icon, type, delivery_mode,
+      qty, unit_price, unit_cost, unit_commission, requirements) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
+    for (const { p, pl, q, pr, requirements } of lines) {
+      await ins.run(orderId, p.id, pl.id, p.name, pl.name, pj(p.images, [])[0] || '', p.category_icon || 'box', p.type, p.delivery_mode,
+        q, pr.price, pl.cost_price, pr.commission, p.requirements_prompt ? requirements : '');
+    }
+    // Share the commission between the seller and their upline (saved now, so later setting changes don't alter it).
+    if (agent && totalComm > 0) {
+      const insC = db.prepare('INSERT INTO order_commissions (order_id, agent_id, role, amount) VALUES (?,?,?,?)');
+      for (const r of await splitCommission(agent, totalComm, ts)) await insC.run(orderId, r.agent_id, r.role, r.amount);
+    }
+    return { id: orderId, order_no: orderNo, token, total: subtotal };
+  });
+  // After the order is saved: email the customer their order link (a failed email does not affect the order).
+  const em = await orderEmail(placed.id, 'placed');
+  return { order_no: placed.order_no, token: placed.token, total: placed.total, emailed: em.sent };
+});
+
+async function orderForCustomer(o) {
+  const items = await db.prepare(`SELECT id, product_id, product_name, plan_name, image, icon, type, delivery_mode, qty, unit_price, requirements, delivered
+    FROM order_items WHERE order_id = ?`).all(o.id);
+  const show = o.status !== 'cancelled';
+  return {
+    order_no: o.order_no, status: o.status, customer_name: o.customer_name, phone: o.phone, email: o.email,
+    total: o.total, slip: o.slip ? true : false, slip_url: o.slip, created_at: o.created_at, paid_at: o.paid_at, delivered_at: o.delivered_at,
+    delivery_note: show && (o.status === 'delivered' || o.status === 'in_progress') ? o.delivery_note : '',
+    items: items.map((i) => ({ ...i, delivered: show ? i.delivered : '' })),
+  };
+}
+async function findOrderByToken(no, t) {
+  const o = await db.prepare('SELECT * FROM orders WHERE order_no = ?').get(String(no || '').trim().toUpperCase());
+  const tok = String(t || '');
+  if (!o || tok.length !== o.token.length || !crypto.timingSafeEqual(Buffer.from(tok), Buffer.from(o.token))) {
+    throw new HttpError(404, 'Order not found. Please use the link you got after ordering.');
+  }
+  return o;
+}
+
+route('GET', '/api/orders/view', async ({ query }) => orderForCustomer(await findOrderByToken(query.get('no'), query.get('t'))));
+
+route('POST', '/api/orders/slip', { bodyLimit: 8 * 1024 * 1024 }, async ({ body }) => {
+  const o = await findOrderByToken(body.no, body.t);
+  if (o.status !== 'awaiting_payment') throw bad('Payment for this order is already confirmed');
+  const url = await saveImage(body.data);
+  await db.prepare(`UPDATE orders SET slip=?, slip_at=${NOW}, updated_at=${NOW} WHERE id=?`).run(url, o.id);
+  return { ok: true };
+});
+
+// Look up an order with its number + phone, and return the private order link.
+route('GET', '/api/orders/find', async ({ query }) => {
+  const o = await db.prepare('SELECT * FROM orders WHERE order_no = ?').get(String(query.get('no') || '').trim().toUpperCase());
+  const phone = normPhone(query.get('phone'));
+  if (!o || phone.length < 9 || normPhone(o.phone) !== phone) {
+    throw new HttpError(404, 'No order found with that number and phone. Please check both and try again.');
+  }
+  return { order_no: o.order_no, token: o.token };
+});
+
+// ---------------------------------------------------------------- auth API
+route('POST', '/api/auth/login', async ({ body, req }) => {
+  const ip = clientIp(req);
+  checkThrottle(ip);
+  const email = str(body.email, { min: 3, max: 120, name: 'Email' });
+  const u = await db.prepare('SELECT * FROM users WHERE lower(email) = lower(?)').get(email);
+  if (!u || !verifyPassword(String(body.password || ''), u.password_hash)) {
+    noteFail(ip);
+    throw new HttpError(401, 'Email or password is incorrect');
+  }
+  if (u.status === 'suspended') throw new HttpError(403, 'This account is suspended. Please contact the store.');
+  if (u.status === 'pending') throw new HttpError(403, 'This account is waiting for the store to approve it. You will get an email when it is ready.');
+  loginFails.delete(ip);
+  return startSession(u);
+});
+
+const GOOGLE_CLIENT_ID = String(process.env.GOOGLE_CLIENT_ID || '').trim();
+route('GET', '/api/auth/google-config', async () => ({ clientId: GOOGLE_CLIENT_ID }));
+
+route('POST', '/api/auth/google', async ({ body, req }) => {
+  if (!GOOGLE_CLIENT_ID) throw new HttpError(501, 'Google Sign-In is not configured on this server yet.');
+  const ip = clientIp(req);
+  checkThrottle(ip);
+  const accessToken = str(body.access_token || '', { min: 0, max: 2048, name: 'Token' });
+  const idToken = str(body.credential || '', { min: 0, max: 4096, name: 'Credential' });
+  let email = '';
+  let verified = false;
+  try {
+    if (accessToken) {
+      const r = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      });
+      if (r.ok) {
+        const info = await r.json();
+        email = String(info.email || '');
+        verified = info.email_verified === true;
+      }
+    } else if (idToken) {
+      const r = await fetch(`https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(idToken)}`);
+      if (r.ok) {
+        const info = await r.json();
+        if (info.aud === GOOGLE_CLIENT_ID) {
+          email = String(info.email || '');
+          verified = info.email_verified === true || info.email_verified === 'true';
+        }
+      }
+    }
+  } catch { /* network error handled below */ }
+  if (!email || !verified) {
+    noteFail(ip);
+    throw new HttpError(401, 'Could not verify your Google account. Please try again.');
+  }
+  const u = await db.prepare('SELECT * FROM users WHERE lower(email) = lower(?)').get(email);
+  if (!u) {
+    noteFail(ip);
+    throw new HttpError(404, 'No account found for this Google email. Apply as an agent or ask the admin to add you.');
+  }
+  if (u.status === 'suspended') throw new HttpError(403, 'This account is suspended. Please contact the store.');
+  if (u.status === 'pending') throw new HttpError(403, 'This account is waiting for the store to approve it. You will get an email when it is ready.');
+  loginFails.delete(ip);
+  return startSession(u);
+});
+
+route('POST', '/api/auth/register', async ({ body, req }) => {
+  checkRegistrationThrottle(clientIp(req));
+  const name = str(body.name, { min: 2, max: 80, name: 'Name' });
+  const email = cleanEmail(body.email);
+  const phone = str(body.phone, { min: 9, max: 20, name: 'Mobile number' });
+  if (normPhone(phone).length < 9) throw bad('Please enter a valid mobile number');
+  const district = cleanDistrict(body.district);
+  if (!district) throw bad('Please choose your district');
+  const city = str(body.city, { max: 60, name: 'City' });
+  const password = body.password;
+  if (typeof password !== 'string' || password.length < 8) throw bad('Password must be at least 8 characters');
+  if (password.length > 128) throw bad('Password is too long');
+  const id = await createAgent({ name, email, phone, city, district, password, parent: null, status: 'pending' });
+  return { id, status: 'pending' };
+});
+
+route('POST', '/api/auth/logout', async ({ req }) => {
+  const token = parseCookies(req).sid;
+  if (token) await db.prepare('DELETE FROM sessions WHERE token = ?').run(token);
+  return { $headers: { 'Set-Cookie': sessionCookie('', 0) }, ok: true };
+});
+
+route('GET', '/api/auth/me', async ({ user }) => ({ user: publicUser(user) }));
+
+// Accounts are created only by the admin (Admin -> Agents -> Add agent). There is no public sign-up.
+
+route('PUT', '/api/account/password', { role: 'any' }, async ({ body, user }) => {
+  if (!verifyPassword(String(body.current || ''), user.password_hash)) throw bad('Current password is incorrect');
+  const pw = String(body.password || '');
+  if (pw.length < 8) throw bad('New password must be at least 8 characters');
+  await db.prepare('UPDATE users SET password_hash=?, must_change_password=0 WHERE id=?').run(hashPassword(pw), user.id);
+  return { ok: true };
+});
+
+route('POST', '/api/account/change-temp-password', { role: 'any' }, async ({ body, user }) => {
+  const pw = String(body.password || '');
+  if (pw.length < 8) throw bad('New password must be at least 8 characters');
+  if (pw.length > 128) throw bad('Password is too long');
+  await db.prepare('UPDATE users SET password_hash=?, must_change_password=0 WHERE id=?').run(hashPassword(pw), user.id);
+  const fresh = await db.prepare('SELECT * FROM users WHERE id=?').get(user.id);
+  return { ok: true, user: publicUser(fresh) };
+});
+
+// ---------------------------------------------------------------- emails: set-password links
+// A one-time link: "invite" for a new account (48 hours), "reset" for a forgotten password (2 hours).
+const TOKEN_HOURS = { invite: 48, reset: 2 };
+const tokenHash = (t) => crypto.createHash('sha256').update(String(t)).digest('hex');
+async function newPasswordLink(u, purpose) {
+  const token = crypto.randomBytes(32).toString('base64url');
+  // Only the newest link of each kind works.
+  await db.prepare('DELETE FROM password_tokens WHERE user_id = ? AND (purpose = ? OR expires_at < ?)').run(u.id, purpose, Date.now());
+  await db.prepare('INSERT INTO password_tokens (token_hash, user_id, purpose, expires_at) VALUES (?,?,?,?)')
+    .run(tokenHash(token), u.id, purpose, Date.now() + TOKEN_HOURS[purpose] * 3600000);
+  return `${mail.siteUrl()}/reset?t=${token}`;
+}
+async function findToken(t) {
+  const tok = String(t || '');
+  if (tok.length < 20 || tok.length > 100) return null;
+  const row = await db.prepare('SELECT * FROM password_tokens WHERE token_hash = ?').get(tokenHash(tok));
+  if (!row || row.used_at || row.expires_at < Date.now()) return null;
+  const u = await db.prepare('SELECT * FROM users WHERE id = ?').get(row.user_id);
+  return u && u.status === 'active' ? { row, u } : null;
+}
+const storeName = async () => (await getSettings()).store_name || 'Store';
+
+// Welcome email for a new agent, sub-agent, or admin.
+// When tempPassword is provided, sends the sign-in link and temporary password (changed on first login).
+async function sendInvite(u, tempPassword = '') {
+  const store = await storeName();
+  const loginUrl = `${mail.siteUrl()}/login`;
+  const roleLabel = u.role === 'admin' ? 'an admin account' : u.parent_id ? 'a sub-agent account' : 'an agent account';
+  const extra = u.role === 'agent' && u.agent_code ? mail.p(`Your agent code: <b>${mail.esc(u.agent_code)}</b>`) : '';
+  if (tempPassword) {
+    return mail.sendMail({
+      to: u.email, fromName: store, subject: `Your ${store} account is ready`,
+      text: `Hi ${u.name},\n\n${store} created ${roleLabel} for you.\nSign-in email: ${u.email}\nTemporary password: ${tempPassword}\n${u.agent_code && u.role === 'agent' ? `Agent code: ${u.agent_code}\n` : ''}\nSign in here and change your password on first login:\n${loginUrl}`,
+      html: mail.layout(store, `Welcome, ${u.name.split(' ')[0]}!`,
+        mail.p(`${mail.esc(store)} created ${roleLabel} for you.`)
+        + mail.p(`Sign-in email: <b>${mail.esc(u.email)}</b><br>Temporary password: <b style="font-family:monospace;font-size:15px">${mail.esc(tempPassword)}</b>`)
+        + extra
+        + mail.p('Sign in using the button below. You will be asked to change this temporary password on your first login.')
+        + mail.button(loginUrl, 'Sign in to your account')),
+    });
+  }
+  const link = await newPasswordLink(u, 'invite');
+  return mail.sendMail({
+    to: u.email, fromName: store, subject: `Your ${store} account is ready`,
+    text: `Hi ${u.name},\n\n${store} created ${roleLabel} for you.\nSign-in email: ${u.email}\n${u.agent_code && u.role === 'agent' ? `Agent code: ${u.agent_code}\n` : ''}\nChoose your password here (the link works for ${TOKEN_HOURS.invite} hours, once):\n${link}\n\nThen sign in at ${loginUrl}`,
+    html: mail.layout(store, `Welcome, ${u.name.split(' ')[0]}!`,
+      mail.p(`${mail.esc(store)} created ${roleLabel} for you.`) + mail.p(`Sign-in email: <b>${mail.esc(u.email)}</b>`) + extra
+      + mail.p('Click the button to choose your password. The link works once, for ' + TOKEN_HOURS.invite + ' hours.')
+      + mail.button(link, 'Set my password') + mail.p(`Then sign in at <a href="${mail.esc(loginUrl)}">${mail.esc(mail.siteUrl().replace(/^https?:\/\//, ''))}/login</a>.`)),
+  });
+}
+
+// Forgot password: always answers the same way, so nobody can test which emails have accounts.
+const forgotTries = new Map();
+route('POST', '/api/auth/forgot', async ({ body, req }) => {
+  if (!mail.mailStatus().configured) throw new HttpError(503, 'Password reset by email is not set up yet. Please contact the store.');
+  const ip = clientIp(req);
+  const rec = forgotTries.get(ip);
+  if (rec && rec.count >= 5 && Date.now() - rec.first < 15 * 60 * 1000) throw new HttpError(429, 'Too many requests. Please wait 15 minutes and try again.');
+  if (!rec || Date.now() - rec.first > 15 * 60 * 1000) forgotTries.set(ip, { count: 1, first: Date.now() }); else rec.count++;
+  const email = str(body.email, { min: 3, max: 120, name: 'Email' });
+  const u = await db.prepare('SELECT * FROM users WHERE lower(email) = lower(?)').get(email);
+  if (u && u.status === 'active') {
+    const store = await storeName();
+    const link = await newPasswordLink(u, 'reset');
+    await mail.sendMail({
+      to: u.email, fromName: store, subject: `Reset your ${store} password`,
+      text: `Hi ${u.name},\n\nSomeone (hopefully you) asked to reset the password for ${u.email}.\nChoose a new password here (the link works for ${TOKEN_HOURS.reset} hours, once):\n${link}\n\nIf you did not ask for this, ignore this email. Your password stays the same.`,
+      html: mail.layout(store, 'Reset your password', mail.p(`Hi ${mail.esc(u.name.split(' ')[0])}, someone (hopefully you) asked to reset the password for <b>${mail.esc(u.email)}</b>.`)
+        + mail.button(link, 'Choose a new password') + mail.p(`The link works once, for ${TOKEN_HOURS.reset} hours. If you did not ask for this, ignore this email; your password stays the same.`)),
+    });
+  }
+  return { ok: true };
+});
+
+// The set-password page asks who the link is for.
+route('GET', '/api/auth/token', async ({ query }) => {
+  const f = await findToken(query.get('t'));
+  if (!f) throw new HttpError(404, 'This link has expired or was already used. Ask for a new one.');
+  return { name: f.u.name, email: f.u.email, purpose: f.row.purpose };
+});
+
+// Choose the password, then sign in straight away.
+route('POST', '/api/auth/set-password', async ({ body }) => {
+  const f = await findToken(body.t);
+  if (!f) throw new HttpError(404, 'This link has expired or was already used. Ask for a new one.');
+  const pw = String(body.password || '');
+  if (pw.length < 8) throw bad('Password must be at least 8 characters');
+  if (pw.length > 200) throw bad('Password is too long');
+  await tx(async () => {
+    await db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hashPassword(pw), f.u.id);
+    await db.prepare('DELETE FROM password_tokens WHERE user_id = ?').run(f.u.id);
+    await db.prepare('DELETE FROM sessions WHERE user_id = ?').run(f.u.id);
+  });
+  return startSession(f.u);
+});
+
+// ---------------------------------------------------------------- emails: orders
+// Sent to the customer's email when an order is placed, paid, delivered or cancelled. Never blocks the order.
+async function orderEmail(orderId, kind) {
+  try {
+    if (!mail.mailStatus().configured) return { sent: false, error: 'Email sending is not set up' };
+    const o = await db.prepare('SELECT * FROM orders WHERE id = ?').get(orderId);
+    if (!o || !isEmail(o.email || '')) return { sent: false, error: 'No customer email' };
+    const s = await getSettings();
+    const store = s.store_name || 'Store';
+    const cur = s.currency || 'Rs.';
+    const money = (n) => `${cur} ${Number(n || 0).toLocaleString('en-US')}`;
+    const items = await db.prepare('SELECT product_name, plan_name, qty, unit_price FROM order_items WHERE order_id = ?').all(o.id);
+    const link = `${mail.siteUrl()}/order?no=${encodeURIComponent(o.order_no)}&t=${o.token}`;
+    const first = mail.esc(o.customer_name.split(' ')[0]);
+    const list = `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;margin:6px 0 14px;font-size:14px">
+      ${items.map((i) => `<tr><td style="padding:8px 0;border-bottom:1px solid #e5e7eb">${mail.esc(i.product_name)}${i.plan_name ? ` <span style="color:#6b7280">(${mail.esc(i.plan_name)})</span>` : ''}${i.qty > 1 ? ` &times; ${i.qty}` : ''}</td>
+        <td align="right" style="padding:8px 0;border-bottom:1px solid #e5e7eb;white-space:nowrap">${mail.esc(money(i.unit_price * i.qty))}</td></tr>`).join('')}
+      <tr><td style="padding:10px 0;font-weight:bold">Total</td><td align="right" style="padding:10px 0;font-weight:bold">${mail.esc(money(o.total))}</td></tr></table>`;
+    const textItems = items.map((i) => `- ${i.product_name}${i.plan_name ? ` (${i.plan_name})` : ''}${i.qty > 1 ? ` x${i.qty}` : ''}: ${money(i.unit_price * i.qty)}`).join('\n');
+    const T = {
+      placed: {
+        subject: `Order ${o.order_no} received`, title: 'Thank you for your order!',
+        html: mail.p(`Hi ${first}, we got your order <b>${mail.esc(o.order_no)}</b>.`) + list
+          + (o.slip ? mail.p('We received your payment slip and will check it soon.')
+            : mail.p('Please pay by bank transfer and upload the slip on your order page.')
+              + (s.bank_details ? `<div style="background:#f3f4f6;border-radius:10px;padding:12px 14px;margin:0 0 12px;font-size:14px;white-space:pre-line">${mail.esc(s.bank_details)}</div>` : ''))
+          + mail.button(link, 'View my order'),
+        text: `Hi ${o.customer_name},\n\nWe got your order ${o.order_no}.\n${textItems}\nTotal: ${money(o.total)}\n\n${o.slip ? 'We received your payment slip and will check it soon.' : `Please pay by bank transfer and upload the slip on your order page.${s.bank_details ? `\n\n${s.bank_details}` : ''}`}\n\nYour order page: ${link}`,
+      },
+      paid: {
+        subject: `Payment confirmed for ${o.order_no}`, title: 'Payment confirmed',
+        html: mail.p(`Hi ${first}, we confirmed your payment for order <b>${mail.esc(o.order_no)}</b>. We are working on it and will email you when it is delivered.`) + mail.button(link, 'View my order'),
+        text: `Hi ${o.customer_name},\n\nWe confirmed your payment for order ${o.order_no}. We are working on it and will email you when it is delivered.\n\nYour order page: ${link}`,
+      },
+      delivered: {
+        subject: `Your order ${o.order_no} is ready`, title: 'Your order is delivered',
+        html: mail.p(`Hi ${first}, your order <b>${mail.esc(o.order_no)}</b> is ready. Your keys, links and instructions are on your order page.`) + list + mail.button(link, 'Open my order'),
+        text: `Hi ${o.customer_name},\n\nYour order ${o.order_no} is ready. Your keys, links and instructions are on your order page:\n${link}`,
+      },
+      cancelled: {
+        subject: `Order ${o.order_no} cancelled`, title: 'Order cancelled',
+        html: mail.p(`Hi ${first}, your order <b>${mail.esc(o.order_no)}</b> was cancelled. If you think this is a mistake, please contact us${s.whatsapp ? ` on WhatsApp (${mail.esc(s.whatsapp)})` : ''}.`) + mail.button(link, 'View my order'),
+        text: `Hi ${o.customer_name},\n\nYour order ${o.order_no} was cancelled. If you think this is a mistake, please contact us${s.whatsapp ? ` on WhatsApp (${s.whatsapp})` : ''}.\n\n${link}`,
+      },
+    }[kind];
+    if (!T) return { sent: false };
+    return await mail.sendMail({ to: o.email, fromName: store, subject: `${T.subject} | ${store}`, text: T.text, html: mail.layout(store, T.title, T.html) });
+  } catch (e) {
+    console.error('Order email failed:', e.message);
+    return { sent: false, error: 'The email could not be sent' };
+  }
+}
+
+// ---------------------------------------------------------------- agent API
+// Everything an agent earns comes from order_commissions: their own sales plus their share of their team's sales.
+// Stats for many agents in three queries (an online database is slow with one query per agent).
+async function agentStatsMany(ids) {
+  const out = new Map();
+  if (!ids.length) return out;
+  const open = `('awaiting_payment','paid','in_progress')`;
+  const live = "o.status != 'cancelled'";
+  const thisMonth = `substr(o.created_at, 1, 7) = ${MONTH}`;
+  const lastMonth = `substr(o.created_at, 1, 7) = ${monthsAgo(1)}`;
+  const today = `substr(o.created_at, 1, 10) = ${TODAY}`;
+  const sum = (cond) => `COALESCE(SUM(CASE WHEN ${cond} THEN oc.amount END),0)`;
+  const cnt = (cond) => `COUNT(DISTINCT CASE WHEN ${cond} THEN o.id END)`;
+  const shares = await db.prepare(`SELECT oc.agent_id AS id,
+      ${sum("o.status='delivered'")} AS earned, ${cnt("o.status='delivered'")} AS earned_n,
+      ${sum("o.status='delivered' AND oc.role != 'seller'")} AS team_earned,
+      ${sum(`o.status IN ${open}`)} AS pending, ${cnt(`o.status IN ${open}`)} AS pending_n,
+      ${sum(`${live} AND ${thisMonth}`)} AS "month", ${cnt(`${live} AND ${thisMonth}`)} AS month_n,
+      ${sum(`${live} AND ${lastMonth}`)} AS last_month,
+      ${sum(`${live} AND ${today}`)} AS today, ${cnt(`${live} AND ${today}`)} AS today_n
+    FROM order_commissions oc JOIN orders o ON o.id = oc.order_id WHERE oc.agent_id = ANY(?) GROUP BY oc.agent_id`).all(ids);
+  const own = await db.prepare("SELECT agent_id id, COUNT(*) n, COALESCE(SUM(subtotal),0) s FROM orders WHERE status='delivered' AND agent_id = ANY(?) GROUP BY agent_id").all(ids);
+  const paid = await db.prepare('SELECT agent_id id, COALESCE(SUM(amount),0) v FROM payouts WHERE agent_id = ANY(?) GROUP BY agent_id').all(ids);
+  const S = new Map(shares.map((r) => [r.id, r]));
+  const O = new Map(own.map((r) => [r.id, r]));
+  const P = new Map(paid.map((r) => [r.id, r.v]));
+  for (const id of ids) {
+    const s = S.get(id) || {};
+    const o = O.get(id) || {};
+    const earned = s.earned || 0;
+    const pd = P.get(id) || 0;
+    out.set(id, {
+      earned, team_earned: s.team_earned || 0, delivered_orders: o.n || 0, delivered_sales: o.s || 0,
+      pending: s.pending || 0, pending_orders: s.pending_n || 0,
+      paid: pd, balance: earned - pd,
+      month: s.month || 0, month_orders: s.month_n || 0, last_month: s.last_month || 0,
+      today: s.today || 0, today_orders: s.today_n || 0,
+    });
+  }
+  return out;
+}
+async function agentStats(agentId) { return (await agentStatsMany([agentId])).get(agentId); }
+// Number of direct sub-agents for many agents at once.
+async function teamCounts(ids) {
+  if (!ids.length) return new Map();
+  const rows = await db.prepare("SELECT parent_id id, COUNT(*) n FROM users WHERE role = 'agent' AND parent_id = ANY(?) GROUP BY parent_id").all(ids);
+  return new Map(rows.map((r) => [r.id, r.n]));
+}
+
+route('GET', '/api/agent/dashboard', { role: 'agent' }, async ({ user }) => {
+  const series = await db.prepare(`SELECT substr(o.created_at, 1, 10) d, SUM(oc.amount) c, COUNT(DISTINCT o.id) n FROM order_commissions oc
+     JOIN orders o ON o.id = oc.order_id WHERE oc.agent_id = ? AND o.status != 'cancelled' AND substr(o.created_at, 1, 10) >= ${daysAgo(13)}
+     GROUP BY d ORDER BY d`).all(user.id);
+  const teamSales = await db.prepare(`SELECT COALESCE(SUM(subtotal),0) s FROM orders WHERE status='delivered' AND agent_id IN (
+     SELECT id FROM users WHERE parent_id = ? AND role = 'agent'
+     UNION SELECT id FROM users WHERE parent_id IN (SELECT id FROM users WHERE parent_id = ? AND role = 'agent') AND role = 'agent'
+   )`).get(user.id, user.id);
+  const top = await db.prepare(`SELECT oi.product_name AS name, SUM(oi.qty) qty, SUM(oi.qty*oi.unit_price) sales FROM order_items oi
+     JOIN orders o ON o.id = oi.order_id WHERE o.agent_id = ? AND o.status != 'cancelled'
+     GROUP BY oi.product_name ORDER BY sales DESC LIMIT 5`).all(user.id);
+  const recent = await db.prepare(`SELECT o.id, o.order_no, o.customer_name, o.status, o.subtotal, COALESCE(oc.amount, 0) AS my_share,
+      COALESCE(oc.role, 'seller') AS role, s.name AS seller_name, o.created_at
+     FROM orders o LEFT JOIN order_commissions oc ON oc.order_id = o.id AND oc.agent_id = ? LEFT JOIN users s ON s.id = o.agent_id
+     WHERE o.agent_id = ? OR oc.id IS NOT NULL ORDER BY o.id DESC LIMIT 6`).all(user.id, user.id);
+  // From this agent's own sales: how much went to their leader and top leader (earned = delivered, pending = not yet).
+  const to_leaders = await db.prepare(`SELECT oc.role, u.name, COUNT(DISTINCT o.id) n,
+      COALESCE(SUM(CASE WHEN o.status = 'delivered' THEN oc.amount END), 0) AS earned,
+      COALESCE(SUM(CASE WHEN o.status IN ('awaiting_payment','paid','in_progress') THEN oc.amount END), 0) AS pending
+     FROM order_commissions oc JOIN orders o ON o.id = oc.order_id JOIN users u ON u.id = oc.agent_id
+     WHERE o.agent_id = ? AND oc.role != 'seller' GROUP BY oc.role, u.name ORDER BY oc.role DESC`).all(user.id);
+  return { user: publicUser(user), stats: await agentStats(user.id), series, top, recent, to_leaders,
+    team_sales: teamSales.s, team_size: await teamCount(user.id), team_limit: teamLimit(user, await teamSettings()) };
+});
+
+// The agent's team: direct sub-agents and, for main agents, the sub-agents under them.
+route('GET', '/api/agent/team', { role: 'agent' }, async ({ user }) => {
+  const ts = await teamSettings();
+  const kids = db.prepare("SELECT * FROM users WHERE parent_id = ANY(?) AND role = 'agent' ORDER BY id");
+  const direct = await kids.all([user.id]);
+  const deeper = direct.length ? await kids.all(direct.map((a) => a.id)) : [];
+  const all = [...direct, ...deeper];
+  const ids = all.map((a) => a.id);
+  // What this agent got from each member's sales, each member's own sales, and their team sizes.
+  const shares = ids.length ? await db.prepare(`SELECT o.agent_id id, COALESCE(SUM(CASE WHEN o.status='delivered' THEN oc.amount END),0) earned,
+      COALESCE(SUM(CASE WHEN o.status IN ('awaiting_payment','paid','in_progress') THEN oc.amount END),0) pending
+    FROM order_commissions oc JOIN orders o ON o.id = oc.order_id WHERE oc.agent_id = ? AND o.agent_id = ANY(?) GROUP BY o.agent_id`).all(user.id, ids) : [];
+  const sales = ids.length ? await db.prepare("SELECT agent_id id, COUNT(*) n, COALESCE(SUM(subtotal),0) s FROM orders WHERE agent_id = ANY(?) AND status != 'cancelled' GROUP BY agent_id").all(ids) : [];
+  const counts = await teamCounts([user.id, ...ids]);
+  const SH = new Map(shares.map((r) => [r.id, r]));
+  const SA = new Map(sales.map((r) => [r.id, r]));
+  const row = (a, depth) => {
+    const mine = SH.get(a.id) || { earned: 0, pending: 0 };
+    const s = SA.get(a.id) || { n: 0, s: 0 };
+    return { id: a.id, name: a.name, phone: a.phone, city: a.city, district: a.district || '', agent_code: a.agent_code, status: a.status, level: a.level, depth,
+      email: a.status === 'pending' ? a.email : '', // shown only on a request the agent made themselves
+
+      created_at: a.created_at, orders: s.n, sales: s.s, my_earned: mine.earned, my_pending: mine.pending,
+      team_size: counts.get(a.id) || 0, team_limit: teamLimit(a, ts) };
+  };
+  const members = [];
+  for (const a of direct) {
+    members.push(row(a, 1));
+    for (const b of deeper.filter((x) => x.parent_id === a.id)) members.push({ ...row(b, 2), parent_name: a.name, parent_id: a.id });
+  }
+  const parent = await agentRow(user.parent_id);
+  return {
+    level: user.level, limit: teamLimit(user, ts), used: counts.get(user.id) || 0,
+    parent_pct: ts.p1, grand_pct: ts.p2, upline: parent ? { name: parent.name, phone: parent.phone } : null,
+    members,
+  };
+});
+
+route('GET', '/api/agent/products', { role: 'agent' }, async ({ user }) => {
+  const ovs = await overridesFor(user.id);
+  const plans = await plansByProduct(true);
+  const counts = await keyCounts();
+  const ts = await teamSettings();
+  const up = await uplineFor(user);
+  const rows = [];
+  for (const p of await db.prepare(`${PRODUCT_SELECT} WHERE p.active = 1 ORDER BY c.sort, p.name`).all()) {
+    const base = baseProduct(p);
+    for (const pl of plans.get(p.id) || []) {
+      const ov = ovs.get(pl.id);
+      const pr = priceFor(pl, user, ov);
+      const split = await splitCommission(user, pr.commission, ts, up);
+      const mine = (split.find((s) => s.role === 'seller') || { amount: 0 }).amount;
+      rows.push({
+        my_share: mine, upline_share: pr.commission - mine,
+        product_id: p.id, plan_id: pl.id, name: p.name, plan_name: pl.name, brand: p.brand, type: p.type,
+        images: base.images, video: p.video, category_name: p.category_name, category_icon: p.category_icon,
+        available: availableFor(p, pl, counts), price: pr.price, compare_price: pr.compare_price,
+        commission: pr.commission, commission_type: pr.commission_type, commission_value: pr.commission_value,
+        custom: !!ov || user.commission_rate != null,
+      });
+    }
+  }
+  return rows;
+});
+
+route('GET', '/api/agent/orders', { role: 'agent' }, async ({ user }) => {
+  // Own sales and team sales the agent gets a share of. Customer phone numbers only for their own sales.
+  const orders = await db.prepare(`SELECT o.id, o.order_no, o.customer_name, o.phone, o.status, o.subtotal, o.total, o.total_commission, o.created_at,
+      COALESCE(oc.amount, 0) AS my_share, COALESCE(oc.role, 'seller') AS role, s.name AS seller_name
+     FROM orders o LEFT JOIN order_commissions oc ON oc.order_id = o.id AND oc.agent_id = ? LEFT JOIN users s ON s.id = o.agent_id
+     WHERE o.agent_id = ? OR oc.id IS NOT NULL ORDER BY o.id DESC LIMIT 500`).all(user.id, user.id);
+  const by = new Map();
+  // How each order's commission was shared: the seller, their leader and the top leader (names + amounts).
+  const splits = new Map();
+  if (orders.length) {
+    const ids = orders.map((o) => o.id);
+    for (const it of await db.prepare(`SELECT order_id, product_name, plan_name, qty, unit_price FROM order_items WHERE order_id IN (${ids.map(() => '?').join(',')})`).all(...ids)) {
+      if (!by.has(it.order_id)) by.set(it.order_id, []);
+      by.get(it.order_id).push(it);
+    }
+    for (const s of await db.prepare(`SELECT oc.order_id, oc.agent_id, oc.role, oc.amount, u.name FROM order_commissions oc JOIN users u ON u.id = oc.agent_id
+        WHERE oc.order_id = ANY(?) ORDER BY CASE oc.role WHEN 'seller' THEN 0 WHEN 'parent' THEN 1 ELSE 2 END`).all(ids)) {
+      if (!splits.has(s.order_id)) splits.set(s.order_id, []);
+      splits.get(s.order_id).push({ name: s.name, role: s.role, amount: s.amount, me: s.agent_id === user.id });
+    }
+  }
+  return orders.map((o) => ({ ...o, phone: o.role === 'seller' ? o.phone : '', items: by.get(o.id) || [], split: splits.get(o.id) || [] }));
+});
+
+route('GET', '/api/agent/payouts', { role: 'agent' }, async ({ user }) =>
+  await db.prepare('SELECT id, amount, method, note, created_at FROM payouts WHERE agent_id = ? ORDER BY id DESC').all(user.id));
+
+// ---------------------------------------------------------------- agent: register a team member (admin approves)
+// The agent fills in the person's details. The account is saved as "Waiting approval": it can't sign in and gets no
+// email until the admin approves it. On approval the person gets a welcome email with a link to set their password.
+async function emailAdmins(subject, title, html, text) {
+  if (!mail.mailStatus().configured) return;
+  const store = await storeName();
+  for (const a of await db.prepare("SELECT email FROM users WHERE role = 'admin'").all()) {
+    await mail.sendMail({ to: a.email, fromName: store, subject: `${subject} | ${store}`, text, html: mail.layout(store, title, html) });
+  }
+}
+route('POST', '/api/agent/team', { role: 'agent' }, async ({ body, user }) => {
+  const name = str(body.name, { min: 2, max: 80, name: 'Name' });
+  const email = cleanEmail(body.email);
+  const phone = str(body.phone, { min: 9, max: 20, name: 'Mobile number' });
+  if (normPhone(phone).length < 9) throw bad('Please enter a valid mobile number');
+  const city = str(body.city, { max: 60, name: 'City' });
+  const district = cleanDistrict(body.district);
+  if (body.district && !district) throw bad('Please choose a district from the list');
+  if (!district) throw bad('Please choose their district');
+  const note = str(body.note, { max: 300, name: 'Note' });
+  // Same checks as the admin's: level, team limit (waiting requests hold a place), unique email.
+  const id = await createAgent({ name, email, phone, city, district, password: crypto.randomBytes(24).toString('base64url'), parent: user, status: 'pending' });
+  if (note) await db.prepare('UPDATE users SET request_note = ? WHERE id = ?').run(note, id);
+  const link = `${mail.siteUrl()}/admin#agents`;
+  await emailAdmins(`New team member request from ${user.name}`, 'New team member request',
+    mail.p(`<b>${mail.esc(user.name)}</b> (${mail.esc(user.agent_code)}) asked to add a team member:`)
+    + `<table role="presentation" cellpadding="0" cellspacing="0" style="font-size:14px;margin:0 0 12px">${[['Name', name], ['Email', email], ['Mobile', phone], ['District', district], ['City', city], ['Note', note]]
+      .filter(([, v]) => v).map(([k, v]) => `<tr><td style="padding:3px 14px 3px 0;color:#6b7280">${k}</td><td style="padding:3px 0"><b>${mail.esc(v)}</b></td></tr>`).join('')}</table>`
+    + mail.p('Approve or reject it in the admin panel.') + mail.button(link, 'Open requests'),
+    `${user.name} (${user.agent_code}) asked to add a team member:\nName: ${name}\nEmail: ${email}\nMobile: ${phone}\nDistrict: ${district}${city ? `\nCity: ${city}` : ''}${note ? `\nNote: ${note}` : ''}\n\nApprove or reject it here: ${link}`);
+  return { id, status: 'pending' };
+});
+
+// The agent can take back a request the admin has not approved yet.
+route('DELETE', '/api/agent/team/:id', { role: 'agent' }, async ({ params, user }) => {
+  const r = await db.prepare("DELETE FROM users WHERE id = ? AND parent_id = ? AND role = 'agent' AND status = 'pending'").run(Number(params.id), user.id);
+  if (!r.changes) throw bad('Only requests that are still waiting for approval can be cancelled');
+  return { ok: true };
+});
+
+// Agents cannot change their own details (name, phone, email, district, city, bank details): only the store can,
+// in Admin -> Agents -> Edit. Agents ask for a change in Messages. (They can still change their own password.)
+route('PUT', '/api/agent/profile', { role: 'agent' }, async () => {
+  throw new HttpError(403, 'Only the store can change your details. Send them a message to ask for a change.');
+});
+
+// ---------------------------------------------------------------- admin: overview
+// Date range for the dashboard: a SQL condition for this period and for the period before it.
+// Orders whose payment is confirmed: only these count as money in.
+const PAID = "o.status IN ('paid','in_progress','delivered')";
+function rangeSql(range, col = 'o.created_at') {
+  const day = `substr(${col}, 1, 10)`;
+  const mon = `substr(${col}, 1, 7)`;
+  if (range === 'month') {
+    return { label: 'this month', cur: `${mon} = ${MONTH}`, prev: `${mon} = ${monthsAgo(1)}`, days: null };
+  }
+  if (range === 'all') return { label: 'all time', cur: '1=1', prev: null, days: null };
+  const n = [7, 30, 90].includes(Number(range)) ? Number(range) : 30;
+  return { label: `last ${n} days`, days: n,
+    cur: `${day} > ${daysAgo(n)}`,
+    prev: `${day} > ${daysAgo(2 * n)} AND ${day} <= ${daysAgo(n)}` };
+}
+
+route('GET', '/api/admin/overview', { role: 'admin' }, async ({ query }) => {
+  const one = (sql) => db.prepare(sql).get();
+  const all = (sql) => db.prepare(sql).all();
+  const range = String(query.get('range') || '30');
+  const R = rangeSql(range);
+  // Money (revenue, profit, sales charts) counts only orders whose payment is confirmed; the order count includes unpaid ones.
+  const kpiSql = (cond) => (cond ? one(`SELECT COALESCE(SUM(CASE WHEN ${PAID} THEN o.subtotal END),0) rev,
+      COALESCE(SUM(CASE WHEN ${PAID} THEN o.subtotal - o.total_cost - o.total_commission END),0) profit,
+      COUNT(*) n, COALESCE(SUM(CASE WHEN ${PAID} THEN o.total_commission END),0) comm FROM orders o WHERE o.status != 'cancelled' AND ${cond}`) : null);
+  // Daily points for the sparklines (monthly for "all time").
+  const bucket = range === 'all' ? 'substr(o.created_at, 1, 7)' : 'substr(o.created_at, 1, 10)';
+
+  // The queries do not depend on each other, so they run at the same time.
+  const [delivered, open, month, paidRow, slipsRow, deliverRow, pendingRow, activeRow, customerRow, series, topProducts, topAgents, counts, autoPlans,
+    cur, prev, agentsCurRow, agentsPrevRow, spark, sparkAgents, funnel, statusRows, byType, monthly, recent, team,
+    evOrders, evSlips, evDelivered, evAgents, evPayouts] = await Promise.all([
+    one(`SELECT COALESCE(SUM(subtotal),0) rev, COALESCE(SUM(total_cost),0) cost, COALESCE(SUM(total_commission),0) comm, COUNT(*) n
+         FROM orders WHERE status='delivered'`),
+    one(`SELECT COALESCE(SUM(subtotal),0) rev, COALESCE(SUM(total_cost),0) cost, COALESCE(SUM(total_commission),0) comm, COUNT(*) n
+         FROM orders WHERE status IN ('awaiting_payment','paid','in_progress')`),
+    one(`SELECT COALESCE(SUM(subtotal),0) rev, COALESCE(SUM(subtotal - total_cost - total_commission),0) profit, COUNT(*) n
+         FROM orders o WHERE ${PAID} AND substr(o.created_at, 1, 7) = ${MONTH}`),
+    one('SELECT COALESCE(SUM(amount),0) v FROM payouts'),
+    one("SELECT COUNT(*) n FROM orders WHERE status='awaiting_payment' AND slip != ''"),
+    one("SELECT COUNT(*) n FROM orders WHERE status IN ('paid','in_progress')"),
+    one("SELECT COUNT(*) n FROM users WHERE role='agent' AND status='pending'"),
+    one("SELECT COUNT(*) n FROM users WHERE role='agent' AND status='active'"),
+    one("SELECT COUNT(DISTINCT COALESCE(NULLIF(lower(trim(email)), ''), NULLIF(trim(phone), ''))) n FROM orders"),
+    all(`SELECT substr(created_at, 1, 10) d, SUM(subtotal) rev, SUM(subtotal - total_cost - total_commission) profit, COUNT(*) n
+         FROM orders WHERE status != 'cancelled' AND substr(created_at, 1, 10) >= ${daysAgo(13)} GROUP BY d ORDER BY d`),
+    all(`SELECT oi.product_name AS name, SUM(oi.qty) qty, SUM(oi.qty*oi.unit_price) rev,
+         SUM(oi.qty*(oi.unit_price-oi.unit_cost-oi.unit_commission)) profit FROM order_items oi JOIN orders o ON o.id=oi.order_id
+         WHERE o.status != 'cancelled' GROUP BY oi.product_name ORDER BY rev DESC LIMIT 5`),
+    all(`SELECT u.id, u.name, u.agent_code, COUNT(o.id) orders, COALESCE(SUM(o.subtotal),0) sales,
+         COALESCE(SUM(o.total_commission),0) comm FROM users u JOIN orders o ON o.agent_id = u.id AND o.status != 'cancelled'
+         WHERE u.role='agent' GROUP BY u.id ORDER BY sales DESC LIMIT 5`),
+    keyCounts(),
+    all(`SELECT pl.id, pl.name AS plan, p.id AS pid, p.name FROM plans pl JOIN products p ON p.id = pl.product_id
+         WHERE p.active=1 AND pl.active=1 AND p.delivery_mode='auto'`),
+    kpiSql(R.cur),
+    kpiSql(R.prev),
+    one(`SELECT COUNT(*) n FROM users o WHERE role='agent' AND ${R.cur}`),
+    R.prev ? one(`SELECT COUNT(*) n FROM users o WHERE role='agent' AND ${R.prev}`) : null,
+    all(`SELECT ${bucket} d, COALESCE(SUM(CASE WHEN ${PAID} THEN o.subtotal END),0) rev,
+         COALESCE(SUM(CASE WHEN ${PAID} THEN o.subtotal - o.total_cost - o.total_commission END),0) profit, COUNT(*) n
+         FROM orders o WHERE o.status != 'cancelled' AND ${R.cur} GROUP BY d ORDER BY d`),
+    all(`SELECT ${bucket} d, COUNT(*) n FROM users o WHERE role='agent' AND ${R.cur} GROUP BY d ORDER BY d`),
+    // Order pipeline: placed -> slip sent -> paid -> delivered.
+    one(`SELECT COUNT(*) placed, SUM(CASE WHEN o.slip != '' OR o.paid_at IS NOT NULL THEN 1 ELSE 0 END) slip,
+         SUM(CASE WHEN o.paid_at IS NOT NULL THEN 1 ELSE 0 END) paid, SUM(CASE WHEN o.status = 'delivered' THEN 1 ELSE 0 END) delivered,
+         COALESCE(SUM(CASE WHEN o.status != 'cancelled' THEN o.subtotal END),0) AS value FROM orders o WHERE ${R.cur}`),
+    all(`SELECT o.status, COUNT(*) n FROM orders o WHERE ${R.cur} GROUP BY o.status`),
+    all(`SELECT oi.type, SUM(oi.qty * oi.unit_price) sales, SUM(oi.qty) qty FROM order_items oi JOIN orders o ON o.id = oi.order_id
+         WHERE ${PAID} AND ${R.cur} GROUP BY oi.type ORDER BY sales DESC`),
+    all(`SELECT substr(o.created_at, 1, 7) m, SUM(o.subtotal) rev, SUM(o.subtotal - o.total_cost - o.total_commission) profit, COUNT(*) n
+         FROM orders o WHERE ${PAID} AND substr(o.created_at, 1, 7) >= ${monthsAgo(5)} GROUP BY m ORDER BY m`),
+    all(`SELECT o.id, o.order_no, o.customer_name, o.email, o.total, o.status, o.created_at, u.name AS agent_name
+         FROM orders o LEFT JOIN users u ON u.id = o.agent_id ORDER BY o.id DESC LIMIT 6`),
+    all(`SELECT u.id, u.name, u.level, u.agent_code, COUNT(o.id) orders, COALESCE(SUM(o.subtotal),0) sales,
+         COALESCE((SELECT SUM(oc.amount) FROM order_commissions oc JOIN orders o2 ON o2.id = oc.order_id
+                   WHERE oc.agent_id = u.id AND o2.status != 'cancelled' AND ${rangeSql(range, 'o2.created_at').cur}),0) earned
+         FROM users u LEFT JOIN orders o ON o.agent_id = u.id AND o.status != 'cancelled' AND ${R.cur}
+         WHERE u.role = 'agent' AND u.status = 'active' GROUP BY u.id ORDER BY sales DESC, earned DESC, u.id LIMIT 6`),
+    // Activity feed: the latest events of every kind.
+    all('SELECT order_no, customer_name, total, created_at t FROM orders ORDER BY id DESC LIMIT 8'),
+    all('SELECT order_no, customer_name, slip_at t FROM orders WHERE slip_at IS NOT NULL ORDER BY slip_at DESC LIMIT 8'),
+    all('SELECT order_no, customer_name, delivered_at t FROM orders WHERE delivered_at IS NOT NULL ORDER BY delivered_at DESC LIMIT 8'),
+    all("SELECT u.name, p.name AS parent, u.created_at t FROM users u LEFT JOIN users p ON p.id = u.parent_id WHERE u.role='agent' ORDER BY u.id DESC LIMIT 8"),
+    all('SELECT u.name, p.amount, p.created_at t FROM payouts p JOIN users u ON u.id = p.agent_id ORDER BY p.id DESC LIMIT 8'),
+  ]);
+
+  const lowKeys = [];
+  for (const r of autoPlans) {
+    const n = (counts.plan.get(r.id) || 0) + (counts.anyPlan.get(r.pid) || 0);
+    if (n <= 2) lowKeys.push({ product_id: r.pid, name: `${r.name} (${r.plan})`, keys: n });
+  }
+  const byStatus = {};
+  for (const r of statusRows) byStatus[r.status] = r.n;
+  const ev = [
+    ...evOrders.map((r) => ({ kind: 'order', who: r.customer_name, what: `placed order ${r.order_no}`, amount: r.total, t: r.t })),
+    ...evSlips.map((r) => ({ kind: 'slip', who: r.customer_name, what: `uploaded a payment slip for ${r.order_no}`, t: r.t })),
+    ...evDelivered.map((r) => ({ kind: 'delivered', who: r.customer_name, what: `received order ${r.order_no}`, t: r.t })),
+    ...evAgents.map((r) => ({ kind: 'agent', who: r.name, what: r.parent ? `joined ${r.parent}'s team` : 'joined as an agent', t: r.t })),
+    ...evPayouts.map((r) => ({ kind: 'payout', who: r.name, what: 'was paid commission', amount: r.amount, t: r.t })),
+  ].sort((a, b) => String(b.t).localeCompare(String(a.t)));
+  const agentsCur = agentsCurRow.n;
+  const agentsPrev = agentsPrevRow ? agentsPrevRow.n : null;
+  const paid = paidRow.v;
+  const pct = (a, b) => (b == null ? null : b === 0 ? (a > 0 ? 100 : 0) : Math.round(((a - b) / b) * 100));
+  const dash = {
+    range, label: R.label, days: R.days,
+    kpis: {
+      revenue: { value: cur.rev, change: prev && pct(cur.rev, prev.rev) },
+      profit: { value: cur.profit, change: prev && pct(cur.profit, prev.profit) },
+      orders: { value: cur.n, change: prev && pct(cur.n, prev.n) },
+      agents: { value: agentsCur, change: agentsPrev == null ? null : pct(agentsCur, agentsPrev) },
+    },
+    spark, spark_agents: sparkAgents, funnel, by_status: byStatus, by_type: byType, monthly, recent, team,
+    activity: ev.slice(0, 7),
+  };
+
+  return {
+    dash,
+    revenue: delivered.rev, profit: delivered.rev - delivered.cost - delivered.comm, cost: delivered.cost,
+    commission_earned: delivered.comm, commission_paid: paid, commission_owed: delivered.comm - paid,
+    delivered_orders: delivered.n,
+    open_revenue: open.rev, open_profit: open.rev - open.cost - open.comm, open_commission: open.comm, open_orders: open.n,
+    month_revenue: month.rev, month_profit: month.profit, month_orders: month.n,
+    slips_to_check: slipsRow.n, to_deliver: deliverRow.n, pending_agents: pendingRow.n, active_agents: activeRow.n, total_customers: customerRow.n,
+    series, top_products: topProducts, top_agents: topAgents, low_keys: lowKeys.slice(0, 8),
+  };
+});
+
+// ---------------------------------------------------------------- admin: products
+const VIDEO_RE = /^((\/uploads|\/api\/files)\/[\w.-]+\.(mp4|webm)|https:\/\/(www\.|m\.)?(youtube\.com|youtu\.be|vimeo\.com)\/[^\s"'<>]+|https:\/\/[^\s"'<>]+\.(mp4|webm)(\?[^\s"'<>]*)?)$/i;
+// Covers that come with the site, such as /img/products/canva-pro.svg.
+const SITE_IMAGE_RE = /^\/img\/products\/[a-z0-9-]+\.(svg|png|jpe?g|webp)$/i;
+const IMAGE_RE = /^((\/uploads|\/api\/files)\/[\w.-]+|https:\/\/[^\s"'<>]+)$/;
+
+function productInput(b) {
+  const type = TYPES.includes(b.type) ? b.type : 'software';
+  const out = {
+    name: str(b.name, { min: 2, max: 140, name: 'Name' }),
+    brand: str(b.brand, { max: 60, name: 'Brand' }),
+    type,
+    category_id: b.category_id ? int(b.category_id, { min: 1, name: 'Category' }) : null,
+    tagline: str(b.tagline, { max: 160, name: 'Short line' }),
+    description: str(b.description, { max: 5000, name: 'Description' }),
+    video: str(b.video, { max: 400, name: 'Video' }),
+    delivery_mode: b.delivery_mode === 'manual' ? 'manual' : 'auto',
+    delivery_time: str(b.delivery_time, { max: 80, name: 'Delivery time' }),
+    requirements_prompt: str(b.requirements_prompt, { max: 600, name: 'Questions for the customer' }),
+    featured: b.featured ? 1 : 0,
+    active: b.active === false || b.active === 0 ? 0 : 1,
+  };
+  if (out.video && !VIDEO_RE.test(out.video)) throw bad('Video must be an uploaded MP4/WebM, a YouTube or Vimeo link, or an https link to an .mp4 file');
+  const images = (Array.isArray(b.images) ? b.images : []).map((u) => String(u || '').trim()).filter(Boolean).slice(0, 10);
+  for (const u of images) if (!(IMAGE_RE.test(u) || SITE_IMAGE_RE.test(u)) || u.length > 400) throw bad('Each photo must be uploaded or an https:// link');
+  out.images = JSON.stringify(images);
+  out.features = JSON.stringify((Array.isArray(b.features) ? b.features : []).slice(0, 20)
+    .map((f) => str(f, { max: 160, name: 'Feature' })).filter(Boolean));
+  out.specs = JSON.stringify((Array.isArray(b.specs) ? b.specs : []).slice(0, 20).map((s) => ({
+    k: str(s && s.k, { max: 40, name: 'Detail name' }), v: str(s && s.v, { max: 160, name: 'Detail value' }),
+  })).filter((s) => s.k && s.v));
+  const plans = Array.isArray(b.plans) ? b.plans : [];
+  if (!plans.length) throw bad('Add at least one plan with a price');
+  if (plans.length > 12) throw bad('Too many plans (max 12)');
+  out.plans = plans.map((pl, i) => {
+    const price = int(pl.price, { min: 1, name: `Price of plan ${i + 1}` });
+    const ctype = pl.commission_type === 'fixed' ? 'fixed' : 'percent';
+    const compare = int(pl.compare_price, { min: 0, name: `Old price of plan ${i + 1}`, allowNull: true });
+    return {
+      id: pl.id ? int(pl.id, { min: 1, name: 'Plan' }) : null,
+      name: str(pl.name, { min: 1, max: 60, name: `Name of plan ${i + 1}` }),
+      price, compare_price: compare || null,
+      cost_price: int(pl.cost_price || 0, { min: 0, name: `Cost of plan ${i + 1}` }),
+      commission_type: ctype,
+      commission_value: ctype === 'percent' ? num(pl.commission_value || 0, { min: 0, max: 100, name: `Commission % of plan ${i + 1}` })
+        : int(pl.commission_value || 0, { min: 0, max: price, name: `Commission of plan ${i + 1}` }),
+      active: pl.active === false ? 0 : 1,
+      sort: i,
+    };
+  });
+  return out;
+}
+
+async function savePlans(productId, plans) {
+  const existing = new Set((await db.prepare('SELECT id FROM plans WHERE product_id = ?').all(productId)).map((r) => r.id));
+  const keep = new Set();
+  const upd = db.prepare(`UPDATE plans SET name=?, price=?, compare_price=?, cost_price=?, commission_type=?, commission_value=?, sort=?, active=?
+    WHERE id=? AND product_id=?`);
+  const ins = db.prepare(`INSERT INTO plans (product_id, name, price, compare_price, cost_price, commission_type, commission_value, sort, active)
+    VALUES (?,?,?,?,?,?,?,?,?)`);
+  for (const pl of plans) {
+    const vals = [pl.name, pl.price, pl.compare_price, pl.cost_price, pl.commission_type, pl.commission_value, pl.sort, pl.active];
+    if (pl.id && existing.has(pl.id)) { await upd.run(...vals, pl.id, productId); keep.add(pl.id); }
+    else await ins.run(productId, ...vals);
+  }
+  for (const id of existing) if (!keep.has(id)) await db.prepare('DELETE FROM plans WHERE id = ?').run(id);
+}
+
+route('GET', '/api/admin/products', { role: 'admin' }, async () => {
+  const plans = await plansByProduct(false);
+  const counts = await keyCounts();
+  const used = new Map((await db.prepare('SELECT product_id, COUNT(*) n FROM license_keys WHERE order_item_id IS NOT NULL GROUP BY product_id').all()).map((r) => [r.product_id, r.n]));
+  const sold = new Map((await db.prepare("SELECT oi.product_id, SUM(oi.qty) n FROM order_items oi JOIN orders o ON o.id=oi.order_id WHERE o.status!='cancelled' GROUP BY oi.product_id").all()).map((r) => [r.product_id, r.n]));
+  return (await db.prepare(`${PRODUCT_SELECT} ORDER BY p.id DESC`).all()).map((p) => {
+    const pls = (plans.get(p.id) || []).map((pl) => {
+      const pr = priceFor(pl, { commission_rate: null }, null);
+      return { ...pl, active: !!pl.active, commission: pr.commission, profit: pl.price - pl.cost_price - pr.commission, available: availableFor(p, pl, counts) };
+    });
+    return { ...baseProduct(p), active: !!p.active, plans: pls, keys_used: used.get(p.id) || 0, sold: sold.get(p.id) || 0 };
+  });
+});
+
+route('POST', '/api/admin/products/demo', { role: 'admin' }, async () => {
+  const { PRODUCTS, addProducts } = require('./src/catalog');
+  const added = await tx(() => addProducts(db, PRODUCTS));
+  return { added, count: added.length };
+});
+
+route('POST', '/api/admin/products', { role: 'admin' }, async ({ body }) => {
+  const d = productInput(body);
+  return tx(async () => {
+    const info = await db.prepare(`INSERT INTO products (name, brand, type, category_id, tagline, description, features, specs, images, video,
+      delivery_mode, delivery_time, requirements_prompt, featured, active) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+      .run(d.name, d.brand, d.type, d.category_id, d.tagline, d.description, d.features, d.specs, d.images, d.video,
+        d.delivery_mode, d.delivery_time, d.requirements_prompt, d.featured, d.active);
+    const id = Number(info.lastInsertRowid);
+    await savePlans(id, d.plans);
+    return { id };
+  });
+});
+
+route('PUT', '/api/admin/products/:id', { role: 'admin' }, async ({ body, params }) => {
+  const d = productInput(body);
+  const id = Number(params.id);
+  return tx(async () => {
+    const r = await db.prepare(`UPDATE products SET name=?, brand=?, type=?, category_id=?, tagline=?, description=?, features=?, specs=?, images=?,
+      video=?, delivery_mode=?, delivery_time=?, requirements_prompt=?, featured=?, active=?, updated_at=${NOW} WHERE id=?`)
+      .run(d.name, d.brand, d.type, d.category_id, d.tagline, d.description, d.features, d.specs, d.images, d.video,
+        d.delivery_mode, d.delivery_time, d.requirements_prompt, d.featured, d.active, id);
+    if (!r.changes) throw new HttpError(404, 'Product not found');
+    await savePlans(id, d.plans);
+    return { ok: true };
+  });
+});
+
+route('DELETE', '/api/admin/products/:id', { role: 'admin' }, async ({ params }) => {
+  const id = Number(params.id);
+  if (await db.prepare('SELECT 1 FROM order_items WHERE product_id = ? LIMIT 1').get(id)) {
+    await db.prepare('UPDATE products SET active = 0 WHERE id = ?').run(id);
+    return { ok: true, hidden: true };
+  }
+  await db.prepare('DELETE FROM products WHERE id = ?').run(id);
+  return { ok: true };
+});
+
+// --- license keys / download links for auto delivery
+route('GET', '/api/admin/products/:id/keys', { role: 'admin' }, async ({ params }) => {
+  const pid = Number(params.id);
+  const p = await db.prepare('SELECT id, name, delivery_mode FROM products WHERE id=?').get(pid);
+  if (!p) throw new HttpError(404, 'Product not found');
+  const plans = await db.prepare('SELECT id, name FROM plans WHERE product_id=? ORDER BY sort, id').all(pid);
+  const keys = await db.prepare(`SELECT k.id, k.plan_id, k.content, k.created_at, k.assigned_at, o.order_no
+    FROM license_keys k LEFT JOIN order_items oi ON oi.id = k.order_item_id LEFT JOIN orders o ON o.id = oi.order_id
+    WHERE k.product_id = ? ORDER BY (k.order_item_id IS NOT NULL), k.id DESC LIMIT 1000`).all(pid);
+  const stats = plans.map((pl) => ({
+    ...pl,
+    free: keys.filter((k) => k.plan_id === pl.id && !k.assigned_at).length,
+    used: keys.filter((k) => k.plan_id === pl.id && k.assigned_at).length,
+  }));
+  return { product: p, plans: stats, any_plan_free: keys.filter((k) => k.plan_id == null && !k.assigned_at).length, keys };
+});
+
+route('POST', '/api/admin/products/:id/keys', { role: 'admin', bodyLimit: 512 * 1024 }, async ({ params, body }) => {
+  const pid = Number(params.id);
+  if (!await db.prepare('SELECT 1 FROM products WHERE id=?').get(pid)) throw new HttpError(404, 'Product not found');
+  const planId = body.plan_id ? int(body.plan_id, { min: 1, name: 'Plan' }) : null;
+  if (planId && !await db.prepare('SELECT 1 FROM plans WHERE id=? AND product_id=?').get(planId, pid)) throw bad('Plan not found');
+  const lines = String(body.text || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  if (!lines.length) throw bad('Paste at least one key or link (one per line)');
+  if (lines.length > 2000) throw bad('Add at most 2000 at a time');
+  for (const l of lines) if (l.length > 1000) throw bad('One of the lines is too long (max 1000 characters)');
+  // Insert in batches of 500 rows (one round trip each).
+  await tx(async () => {
+    for (let i = 0; i < lines.length; i += 500) {
+      const part = lines.slice(i, i + 500);
+      await db.prepare(`INSERT INTO license_keys (product_id, plan_id, content) VALUES ${part.map(() => '(?,?,?)').join(',')}`)
+        .run(...part.flatMap((l) => [pid, planId, l]));
+    }
+  });
+  return { added: lines.length };
+});
+
+route('DELETE', '/api/admin/keys/:id', { role: 'admin' }, async ({ params }) => {
+  const r = await db.prepare('DELETE FROM license_keys WHERE id = ? AND order_item_id IS NULL').run(Number(params.id));
+  if (!r.changes) throw bad('This key was already given to a customer, so it cannot be deleted');
+  return { ok: true };
+});
+
+// --- uploads
+route('POST', '/api/admin/upload', { role: 'admin', bodyLimit: 8 * 1024 * 1024 }, async ({ body }) => ({ url: await saveImage(body.data) }));
+
+// Raw video upload: the body is the file itself (Content-Type video/mp4 or video/webm).
+route('POST', '/api/admin/upload-video', { role: 'admin', raw: true, bodyLimit: 60 * 1024 * 1024 }, async ({ rawBody, req }) => {
+  const ct = String(req.headers['content-type'] || '');
+  const ext = ct.startsWith('video/mp4') ? 'mp4' : ct.startsWith('video/webm') ? 'webm' : null;
+  if (!ext) throw bad('Please upload an MP4 or WebM video');
+  if (!rawBody || rawBody.length < 100) throw bad('The video file is empty');
+  const looksMp4 = rawBody.toString('ascii', 4, 8) === 'ftyp';
+  const looksWebm = rawBody[0] === 0x1a && rawBody[1] === 0x45 && rawBody[2] === 0xdf && rawBody[3] === 0xa3;
+  if ((ext === 'mp4' && !looksMp4) || (ext === 'webm' && !looksWebm)) throw bad('That file does not look like a valid video');
+  return { url: await saveFile(`${crypto.randomBytes(10).toString('hex')}.${ext}`, rawBody, `video/${ext}`) };
+});
+
+// ---------------------------------------------------------------- admin: categories
+const ICONS = ['palette', 'film', 'briefcase', 'globe', 'grid', 'code', 'key', 'book', 'music', 'camera', 'laptop', 'phone', 'gamepad', 'box'];
+function slugify(s) { return s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'category'; }
+
+route('GET', '/api/admin/categories', { role: 'admin' }, async () =>
+  await db.prepare(`SELECT c.*, (SELECT COUNT(*) FROM products p WHERE p.category_id = c.id) AS count FROM categories c ORDER BY sort, name`).all());
+
+route('POST', '/api/admin/categories', { role: 'admin' }, async ({ body }) => {
+  const name = str(body.name, { min: 2, max: 40, name: 'Name' });
+  const icon = ICONS.includes(body.icon) ? body.icon : 'box';
+  let slug = slugify(name);
+  if (await db.prepare('SELECT 1 FROM categories WHERE slug=?').get(slug)) slug += '-' + crypto.randomBytes(2).toString('hex');
+  const sort = (await db.prepare('SELECT COALESCE(MAX(sort),0)+1 n FROM categories').get()).n;
+  return { id: Number((await db.prepare('INSERT INTO categories (name, slug, icon, sort) VALUES (?,?,?,?)').run(name, slug, icon, sort)).lastInsertRowid) };
+});
+
+route('PUT', '/api/admin/categories/:id', { role: 'admin' }, async ({ body, params }) => {
+  const name = str(body.name, { min: 2, max: 40, name: 'Name' });
+  const icon = ICONS.includes(body.icon) ? body.icon : 'box';
+  await db.prepare('UPDATE categories SET name=?, icon=? WHERE id=?').run(name, icon, Number(params.id));
+  return { ok: true };
+});
+
+route('DELETE', '/api/admin/categories/:id', { role: 'admin' }, async ({ params }) => {
+  await db.prepare('DELETE FROM categories WHERE id=?').run(Number(params.id));
+  return { ok: true };
+});
+
+// ---------------------------------------------------------------- admin: orders
+route('GET', '/api/admin/orders', { role: 'admin' }, async ({ query }) => {
+  // Optional filters done here: status, and a date range (from/to as YYYY-MM-DD) so old orders can be found too.
+  const conds = [];
+  const args = [];
+  const status = query.get('status');
+  if (status) { conds.push('o.status = ?'); args.push(status); }
+  const day = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(String(v || '')) ? String(v) : '');
+  if (day(query.get('from'))) { conds.push('substr(o.created_at, 1, 10) >= ?'); args.push(day(query.get('from'))); }
+  if (day(query.get('to'))) { conds.push('substr(o.created_at, 1, 10) <= ?'); args.push(day(query.get('to'))); }
+  const orders = await db.prepare(`SELECT o.*, u.name AS agent_name, u.agent_code, u.district AS agent_district, u.parent_id AS agent_parent_id
+     FROM orders o LEFT JOIN users u ON u.id = o.agent_id
+     ${conds.length ? `WHERE ${conds.join(' AND ')}` : ''} ORDER BY o.id DESC LIMIT 2000`).all(...args);
+  const by = new Map();
+  if (orders.length) {
+    const ids = orders.map((o) => o.id);
+    for (const it of await db.prepare('SELECT * FROM order_items WHERE order_id = ANY(?) ORDER BY id').all(ids)) {
+      if (!by.has(it.order_id)) by.set(it.order_id, []);
+      by.get(it.order_id).push(it);
+    }
+  }
+  const splits = new Map();
+  if (orders.length) {
+    const ids = orders.map((o) => o.id);
+    for (const s of await db.prepare(`SELECT oc.order_id, oc.role, oc.amount, u.name, u.agent_code FROM order_commissions oc JOIN users u ON u.id = oc.agent_id
+        WHERE oc.order_id = ANY(?) ORDER BY oc.id`).all(ids)) {
+      if (!splits.has(s.order_id)) splits.set(s.order_id, []);
+      splits.get(s.order_id).push(s);
+    }
+  }
+  const counts = {};
+  for (const r of await db.prepare('SELECT status, COUNT(*) n FROM orders GROUP BY status').all()) counts[r.status] = r.n;
+  counts.slip = (await db.prepare("SELECT COUNT(*) n FROM orders WHERE status='awaiting_payment' AND slip != ''").get()).n;
+  return {
+    counts, limited: orders.length >= 2000,
+    orders: orders.map((o) => {
+      const { token, ...rest } = o;
+      return { ...rest, link: `/order?no=${o.order_no}&t=${token}`, profit: o.subtotal - o.total_cost - o.total_commission,
+        items: by.get(o.id) || [], splits: splits.get(o.id) || [] };
+    }),
+  };
+});
+
+// Give keys / links from the key list to every auto-delivery item of an order.
+async function assignKeys(orderId) {
+  const items = await db.prepare("SELECT * FROM order_items WHERE order_id = ? AND delivery_mode = 'auto' AND delivered = ''").all(orderId);
+  for (const it of items) {
+    const keys = await db.prepare(`SELECT id, content FROM license_keys WHERE order_item_id IS NULL AND product_id = ? AND (plan_id = ? OR plan_id IS NULL)
+      ORDER BY (plan_id IS NULL), id LIMIT ?`).all(it.product_id, it.plan_id, it.qty);
+    if (keys.length < it.qty) {
+      throw bad(`Not enough keys for ${it.product_name} (${it.plan_name}): need ${it.qty}, have ${keys.length}. Add keys in Products first.`);
+    }
+    await db.prepare(`UPDATE license_keys SET order_item_id = ?, assigned_at = ${NOW} WHERE id = ANY(?)`).run(it.id, keys.map((k) => k.id));
+    await db.prepare('UPDATE order_items SET delivered = ? WHERE id = ?').run(keys.map((k) => k.content).join('\n'), it.id);
+  }
+}
+
+route('PUT', '/api/admin/orders/:id', { role: 'admin' }, async ({ body, params }) => {
+  const action = String(body.action || '');
+  const before = await db.prepare('SELECT status FROM orders WHERE id = ?').get(Number(params.id));
+  const out = await tx(async () => {
+    const o = await db.prepare('SELECT * FROM orders WHERE id = ?').get(Number(params.id));
+    if (!o) throw new HttpError(404, 'Order not found');
+    const items = await db.prepare('SELECT delivery_mode FROM order_items WHERE order_id = ?').all(o.id);
+    const hasManual = items.some((i) => i.delivery_mode === 'manual');
+    const set = (status, extra = '') => db.prepare(`UPDATE orders SET status=?, updated_at=${NOW}${extra} WHERE id=?`).run(status, o.id);
+
+    if (action === 'confirm_payment') {
+      if (o.status !== 'awaiting_payment') throw bad('Payment is already confirmed for this order');
+      await assignKeys(o.id);
+      if (hasManual) await set('in_progress', `, paid_at=${NOW}`);
+      else await set('delivered', `, paid_at=${NOW}, delivered_at=${NOW}`);
+      return { ok: true, status: hasManual ? 'in_progress' : 'delivered' };
+    }
+    if (action === 'deliver') {
+      if (!['paid', 'in_progress', 'delivered'].includes(o.status)) throw bad('Confirm the payment first');
+      const note = str(body.delivery_note, { max: 3000, name: 'Delivery message' });
+      if (hasManual && !note) throw bad('Write what you are delivering: the website link, logins or a download link');
+      await assignKeys(o.id);
+      await db.prepare('UPDATE orders SET delivery_note=? WHERE id=?').run(note, o.id);
+      if (o.status !== 'delivered') await set('delivered', `, delivered_at=${NOW}`);
+      return { ok: true, status: 'delivered' };
+    }
+    if (action === 'note') {
+      await db.prepare(`UPDATE orders SET delivery_note=?, updated_at=${NOW} WHERE id=?`)
+        .run(str(body.delivery_note, { max: 3000, name: 'Delivery message' }), o.id);
+      return { ok: true };
+    }
+    if (action === 'cancel') {
+      if (o.status === 'cancelled') return { ok: true };
+      if (o.status === 'delivered') throw bad('A delivered order cannot be cancelled. Record a refund outside the system if needed.');
+      await set('cancelled');
+      return { ok: true, status: 'cancelled' };
+    }
+    throw bad('Unknown action');
+  });
+  // Tell the customer when the order moves on (only on a real change, not when a note is edited).
+  const kind = !out.status || !before || out.status === before.status ? null
+    : out.status === 'in_progress' ? 'paid' : out.status === 'delivered' ? 'delivered' : out.status === 'cancelled' ? 'cancelled' : null;
+  if (kind) {
+    const em = await orderEmail(Number(params.id), kind);
+    out.emailed = em.sent;
+    if (!em.sent && mail.mailStatus().configured) out.email_error = em.error;
+  }
+  return out;
+});
+
+// ---------------------------------------------------------------- admin: agents
+route('GET', '/api/admin/agents', { role: 'admin' }, async () => {
+  const agents = await db.prepare("SELECT * FROM users WHERE role='agent' ORDER BY CASE status WHEN 'pending' THEN 0 ELSE 1 END, id DESC").all();
+  const ovCount = new Map((await db.prepare('SELECT agent_id, COUNT(*) n FROM agent_overrides GROUP BY agent_id').all()).map((r) => [r.agent_id, r.n]));
+  const orderCount = new Map((await db.prepare("SELECT agent_id, COUNT(*) n, SUM(subtotal) s FROM orders WHERE status!='cancelled' AND agent_id IS NOT NULL GROUP BY agent_id").all())
+    .map((r) => [r.agent_id, r]));
+  const names = new Map(agents.map((a) => [a.id, a.name]));
+  const ts = await teamSettings();
+  const ids = agents.map((a) => a.id);
+  const [stats, counts] = await Promise.all([agentStatsMany(ids), teamCounts(ids)]);
+  // Team shares from delivered orders: what each seller passed up, and what each leader got from each seller.
+  const shares = await db.prepare(`SELECT oc.agent_id receiver, o.agent_id seller, SUM(oc.amount) v FROM order_commissions oc JOIN orders o ON o.id = oc.order_id
+     WHERE o.status = 'delivered' AND oc.role != 'seller' GROUP BY oc.agent_id, o.agent_id`).all();
+  const gaveUp = new Map();
+  const fromTeam = new Map();
+  for (const r of shares) {
+    gaveUp.set(r.seller, (gaveUp.get(r.seller) || 0) + r.v);
+    if (!fromTeam.has(r.receiver)) fromTeam.set(r.receiver, {});
+    fromTeam.get(r.receiver)[r.seller] = r.v;
+  }
+  return agents.map((a) => {
+    const oc = orderCount.get(a.id);
+    return { ...publicUser(a), commission_rate: a.commission_rate, overrides: ovCount.get(a.id) || 0, request_note: a.request_note || '',
+      orders: oc ? oc.n : 0, sales: oc ? oc.s : 0, stats: { ...stats.get(a.id), gave_up: gaveUp.get(a.id) || 0 },
+      from_team: fromTeam.get(a.id) || {},
+      parent_name: a.parent_id ? names.get(a.parent_id) || '' : '', team_size: counts.get(a.id) || 0, team_limit: teamLimit(a, ts) };
+  });
+});
+
+route('POST', '/api/admin/agents', { role: 'admin' }, async ({ body }) => {
+  const name = str(body.name, { min: 2, max: 80, name: 'Name' });
+  const email = str(body.email, { min: 3, max: 120, name: 'Email' }).toLowerCase();
+  const phone = str(body.phone, { min: 9, max: 20, name: 'Phone number' });
+  const city = str(body.city, { max: 60, name: 'City' });
+  if (!isEmail(email)) throw bad('Please enter a valid email');
+  const { pw, invite, tempPw, mustChange } = invitePassword(body);
+  const rate = num(body.commission_rate, { min: 0, max: 100, name: 'Commission %', allowNull: true });
+  const parent = body.parent_id ? await agentRow(int(body.parent_id, { min: 1, name: 'Upline agent' })) : null;
+  if (body.parent_id && !parent) throw bad('Upline agent not found');
+  const district = cleanDistrict(body.district);
+  if (body.district && !district) throw bad('Please choose a district from the list');
+  const id = await createAgent({ name, email, phone, city, district, password: pw, parent, status: 'active', commission_rate: rate, must_change_password: mustChange });
+  return { id, ...(await inviteResult(id, invite, tempPw)), ...(mustChange ? { temp_password: pw } : {}) };
+});
+
+function tempPassword() {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789';
+  return Array.from(crypto.randomBytes(10), (b) => chars[b % chars.length]).join('');
+}
+
+// New accounts: generate a temporary password (or use admin's) and email the sign-in link + temp password.
+function invitePassword(body) {
+  const st = mail.mailStatus();
+  const invite = body.send_invite !== false && st.configured;
+  let pw = String(body.password || '');
+  let mustChange = false;
+  if (!pw) {
+    if (!invite) throw bad(st.configured ? 'Type a password, or tick "Email them a sign-in link & temporary password"' : 'Type a password (sending emails is not set up yet)');
+    pw = tempPassword();
+    mustChange = true;
+  } else if (pw.length < 8) {
+    throw bad('Password must be at least 8 characters');
+  } else if (invite) {
+    mustChange = true;
+  }
+  return { pw, invite, tempPw: invite ? pw : '', mustChange };
+}
+async function inviteResult(id, invite, tempPw = '') {
+  if (!invite) return { invited: false };
+  const r = await sendInvite(await db.prepare('SELECT * FROM users WHERE id = ?').get(id), tempPw);
+  return r.sent ? { invited: true } : { invited: false, email_error: r.error };
+}
+
+// Team member requests from agents: approve (the person gets the welcome email) or reject (the request is removed).
+// The agent who asked is told either way.
+async function tellLeader(member, approved, reason = '') {
+  if (!mail.mailStatus().configured || !member.parent_id) return;
+  const leader = await db.prepare("SELECT * FROM users WHERE id = ? AND role = 'agent'").get(member.parent_id);
+  if (!leader) return;
+  const store = await storeName();
+  const first = mail.esc(leader.name.split(' ')[0]);
+  const title = approved ? `${member.name} joined your team` : `Request for ${member.name} not approved`;
+  const html = approved
+    ? mail.p(`Hi ${first}, the store approved <b>${mail.esc(member.name)}</b> as your team member. They got an email to set their password and sign in.`)
+    : mail.p(`Hi ${first}, the store did not approve your request to add <b>${mail.esc(member.name)}</b>.`) + (reason ? mail.p(`Reason: ${mail.esc(reason)}`) : '');
+  await mail.sendMail({ to: leader.email, fromName: store, subject: `${title} | ${store}`, html: mail.layout(store, title, html + mail.button(`${mail.siteUrl()}/agent#team`, 'Open my team')),
+    text: approved ? `Hi ${leader.name},\n\nThe store approved ${member.name} as your team member. They got an email to set their password and sign in.`
+      : `Hi ${leader.name},\n\nThe store did not approve your request to add ${member.name}.${reason ? `\nReason: ${reason}` : ''}` });
+}
+route('POST', '/api/admin/agents/:id/approve', { role: 'admin' }, async ({ params, body }) => {
+  const a = await db.prepare("SELECT * FROM users WHERE id = ? AND role = 'agent'").get(Number(params.id));
+  if (!a) throw new HttpError(404, 'Agent not found');
+  if (a.status !== 'pending') throw bad('This agent is already approved');
+  let out = { invited: false };
+  if (body.keep_password === true) {
+    if (a.parent_id || body.send_invite) throw bad('The sign-up password can only be kept for a public application');
+    await db.prepare("UPDATE users SET status = 'active', request_note = '' WHERE id = ?").run(a.id);
+  } else {
+    const { pw, invite, tempPw, mustChange } = invitePassword(body);
+    await db.prepare("UPDATE users SET status = 'active', request_note = '', password_hash = ?, must_change_password = ? WHERE id = ?").run(hashPassword(pw), mustChange ? 1 : 0, a.id);
+    out = await inviteResult(a.id, invite, tempPw);
+  }
+  await tellLeader(a, true);
+  return { ok: true, ...out };
+});
+route('POST', '/api/admin/agents/:id/reject', { role: 'admin' }, async ({ params, body }) => {
+  const a = await db.prepare("SELECT * FROM users WHERE id = ? AND role = 'agent'").get(Number(params.id));
+  if (!a) throw new HttpError(404, 'Agent not found');
+  if (a.status !== 'pending') throw bad('Only requests waiting for approval can be rejected. Suspend an active agent instead.');
+  const reason = str(body.reason, { max: 300, name: 'Reason' });
+  await db.prepare("DELETE FROM users WHERE id = ? AND status = 'pending'").run(a.id);
+  await tellLeader(a, false, reason);
+  return { ok: true };
+});
+
+// Send the set-password email again (an agent or admin lost it, or the link expired).
+route('POST', '/api/admin/users/:id/invite', { role: 'admin' }, async ({ params, body }) => {
+  if (!mail.mailStatus().configured) throw bad('Sending emails is not set up yet. See Settings -> Email.');
+  const u = await db.prepare('SELECT * FROM users WHERE id = ?').get(Number(params.id));
+  if (!u) throw new HttpError(404, 'Account not found');
+  if (u.status !== 'active') throw bad(u.status === 'pending' ? 'Approve this agent first; the welcome email goes out then.' : 'This account is suspended. Set it to Active first.');
+  let tempPw = '';
+  if (body && body.temp) {
+    tempPw = tempPassword();
+    await db.prepare('UPDATE users SET password_hash = ?, must_change_password = 1 WHERE id = ?').run(hashPassword(tempPw), u.id);
+  }
+  const r = await sendInvite(u, tempPw);
+  if (!r.sent) throw bad(r.error || 'The email could not be sent');
+  return { ok: true, to: u.email };
+});
+
+// Send sign-in link + temporary password to all active agents (and sub-agents) at once.
+route('POST', '/api/admin/agents/send-invites', { role: 'admin' }, async () => {
+  if (!mail.mailStatus().configured) throw bad('Sending emails is not set up yet. See Settings -> Email.');
+  const agents = await db.prepare("SELECT * FROM users WHERE role = 'agent' AND status = 'active' ORDER BY id").all();
+  if (!agents.length) throw bad('There are no active agents to email.');
+  let sent = 0, failed = 0;
+  for (const a of agents) {
+    const tempPw = tempPassword();
+    await db.prepare('UPDATE users SET password_hash = ?, must_change_password = 1 WHERE id = ?').run(hashPassword(tempPw), a.id);
+    const r = await sendInvite(a, tempPw);
+    if (r.sent) sent++; else failed++;
+  }
+  return { ok: true, total: agents.length, sent, failed };
+});
+
+route('PUT', '/api/admin/agents/:id', { role: 'admin' }, async ({ body, params }) => {
+  const id = Number(params.id);
+  const a = await db.prepare("SELECT * FROM users WHERE id=? AND role='agent'").get(id);
+  if (!a) throw new HttpError(404, 'Agent not found');
+  const status = ['pending', 'active', 'suspended'].includes(body.status) ? body.status : a.status;
+  const name = body.name !== undefined ? str(body.name, { min: 2, max: 80, name: 'Name' }) : a.name;
+  const phone = body.phone !== undefined ? str(body.phone, { max: 20, name: 'Phone' }) : a.phone;
+  const city = body.city !== undefined ? str(body.city, { max: 60, name: 'City' }) : a.city;
+  const bank = body.bank_details !== undefined ? str(body.bank_details, { max: 400, name: 'Bank details' }) : (a.bank_details || '');
+  const rate = body.commission_rate !== undefined
+    ? num(body.commission_rate, { min: 0, max: 100, name: 'Commission %', allowNull: true }) : a.commission_rate;
+  if (body.password && String(body.password).length < 8) throw bad('Password must be at least 8 characters');
+  let district = a.district;
+  if (body.district !== undefined) {
+    district = cleanDistrict(body.district);
+    if (body.district && !district) throw bad('Please choose a district from the list');
+  }
+  // The agent signs in with this email, so a typo can be fixed here.
+  const email = body.email !== undefined ? cleanEmail(body.email) : a.email;
+  await emailFree(email, id);
+  await db.prepare('UPDATE users SET status=?, name=?, email=?, phone=?, city=?, district=?, commission_rate=?, bank_details=? WHERE id=?').run(status, name, email, phone, city, district, rate, bank, id);
+  if (status === 'suspended') await db.prepare('DELETE FROM sessions WHERE user_id=?').run(id);
+  if (body.password) {
+    await db.prepare('UPDATE users SET password_hash=? WHERE id=?').run(hashPassword(String(body.password)), id);
+    await db.prepare('DELETE FROM sessions WHERE user_id=?').run(id);
+  }
+  // Setting a waiting request to Active here counts as approving it: welcome email (if email is on) and tell the leader.
+  if (a.status === 'pending' && status === 'active') {
+    const tempPw = tempPassword();
+    await db.prepare("UPDATE users SET request_note = '', password_hash = ?, must_change_password = 1 WHERE id = ?").run(hashPassword(tempPw), id);
+    const out = await inviteResult(id, mail.mailStatus().configured, tempPw);
+    await tellLeader(a, true);
+    return { ok: true, ...out };
+  }
+  return { ok: true };
+});
+
+// ---------------------------------------------------------------- admin accounts
+// Admins sign in with their own (real) email. Any admin can add another admin, change an admin's name or email,
+// set a new password for another admin, or remove one. You can't remove yourself, and there is always one admin left.
+const cleanEmail = (v) => {
+  const email = str(v, { min: 3, max: 120, name: 'Email' }).toLowerCase();
+  if (!isEmail(email)) throw bad('Please enter a valid email');
+  return email;
+};
+async function emailFree(email, exceptId = 0) {
+  if (await db.prepare('SELECT 1 FROM users WHERE lower(email) = lower(?) AND id <> ?').get(email, exceptId)) throw bad('An account with this email already exists');
+}
+route('GET', '/api/admin/admins', { role: 'admin' }, async ({ user }) =>
+  (await db.prepare("SELECT id, name, email, created_at FROM users WHERE role = 'admin' ORDER BY id").all()).map((a) => ({ ...a, me: a.id === user.id })));
+
+route('POST', '/api/admin/admins', { role: 'admin' }, async ({ body }) => {
+  const name = str(body.name, { min: 2, max: 80, name: 'Name' });
+  const email = cleanEmail(body.email);
+  const { pw, invite } = invitePassword(body);
+  await emailFree(email);
+  const info = await db.prepare("INSERT INTO users (role, name, email, password_hash, status) VALUES ('admin', ?, ?, ?, 'active')").run(name, email, hashPassword(pw));
+  const id = Number(info.lastInsertRowid);
+  return { id, ...(await inviteResult(id, invite)) };
+});
+
+// Email settings: is Gmail connected, and a test email to yourself.
+route('GET', '/api/admin/mail', { role: 'admin' }, async () => ({ ...mail.mailStatus(), site_url: mail.siteUrl() }));
+route('POST', '/api/admin/mail/test', { role: 'admin' }, async ({ user }) => {
+  if (!mail.mailStatus().configured) throw bad('Sending emails is not set up yet');
+  const store = await storeName();
+  const r = await mail.sendMail({ to: user.email, fromName: store, subject: `Test email from ${store}`,
+    text: `It works! ${store} can send emails.\n\nLinks in emails will open ${mail.siteUrl()}`,
+    html: mail.layout(store, 'It works!', mail.p(`${mail.esc(store)} can send emails.`) + mail.p(`Links in emails will open <b>${mail.esc(mail.siteUrl())}</b>.`)) });
+  if (!r.sent) throw bad(r.error);
+  return { ok: true, to: user.email };
+});
+
+route('PUT', '/api/admin/admins/:id', { role: 'admin' }, async ({ body, params, user }) => {
+  const id = Number(params.id);
+  const a = await db.prepare("SELECT * FROM users WHERE id = ? AND role = 'admin'").get(id);
+  if (!a) throw new HttpError(404, 'Admin not found');
+  const name = body.name !== undefined ? str(body.name, { min: 2, max: 80, name: 'Name' }) : a.name;
+  const email = body.email !== undefined ? cleanEmail(body.email) : a.email;
+  await emailFree(email, id);
+  await db.prepare('UPDATE users SET name = ?, email = ? WHERE id = ?').run(name, email, id);
+  // A new password for another admin (your own is changed with your current password, below).
+  if (body.password && id !== user.id) {
+    if (String(body.password).length < 8) throw bad('Password must be at least 8 characters');
+    await db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hashPassword(String(body.password)), id);
+    await db.prepare('DELETE FROM sessions WHERE user_id = ?').run(id);
+  }
+  return { ok: true };
+});
+
+route('DELETE', '/api/admin/admins/:id', { role: 'admin' }, async ({ params, user }) => {
+  const id = Number(params.id);
+  if (id === user.id) throw bad('You cannot remove your own account. Ask another admin to do it.');
+  return tx(async () => {
+    if (!(await db.prepare("SELECT 1 FROM users WHERE id = ? AND role = 'admin'").get(id))) throw new HttpError(404, 'Admin not found');
+    await db.prepare("DELETE FROM users WHERE id = ? AND role = 'admin'").run(id);
+    return { ok: true };
+  });
+});
+
+route('DELETE', '/api/admin/agents/:id', { role: 'admin' }, async ({ params }) => {
+  const id = Number(params.id);
+  if (await db.prepare('SELECT 1 FROM orders WHERE agent_id=? LIMIT 1').get(id) || await db.prepare('SELECT 1 FROM order_commissions WHERE agent_id=? LIMIT 1').get(id)) {
+    throw bad('This agent has orders or team earnings. Suspend the agent instead so their history stays correct.');
+  }
+  if (await teamCount(id)) throw bad('This agent has sub-agents. Suspend the agent instead.');
+  await db.prepare("DELETE FROM users WHERE id=? AND role='agent'").run(id);
+  return { ok: true };
+});
+
+// Every plan with this agent's price, commission and your profit.
+route('GET', '/api/admin/agents/:id/plans', { role: 'admin' }, async ({ params }) => {
+  const a = await db.prepare("SELECT * FROM users WHERE id=? AND role='agent'").get(Number(params.id));
+  if (!a) throw new HttpError(404, 'Agent not found');
+  const ovs = await overridesFor(a.id);
+  return (await db.prepare(`SELECT pl.*, p.name AS product_name, p.active AS product_active FROM plans pl JOIN products p ON p.id = pl.product_id
+      ORDER BY p.name, pl.sort, pl.id`).all()).map((pl) => {
+    const ov = ovs.get(pl.id) || null;
+    const base = priceFor(pl, { commission_rate: a.commission_rate }, null);
+    const eff = priceFor(pl, a, ov);
+    return {
+      id: pl.id, product_name: pl.product_name, name: pl.name, active: !!(pl.active && pl.product_active), cost_price: pl.cost_price,
+      base_price: pl.price, base_commission: base.commission, base_type: base.commission_type, base_value: base.commission_value,
+      price: eff.price, commission: eff.commission, profit: eff.price - pl.cost_price - eff.commission,
+      override: ov ? { price: ov.price, commission_type: ov.commission_type, commission_value: ov.commission_value } : null,
+    };
+  });
+});
+
+route('PUT', '/api/admin/agents/:id/plans/:pid', { role: 'admin' }, async ({ body, params }) => {
+  const agentId = Number(params.id);
+  const planId = Number(params.pid);
+  const agent = await db.prepare("SELECT * FROM users WHERE id=? AND role='agent'").get(agentId);
+  if (!agent) throw new HttpError(404, 'Agent not found');
+  const plan = await db.prepare('SELECT * FROM plans WHERE id=?').get(planId);
+  if (!plan) throw new HttpError(404, 'Plan not found');
+  const price = int(body.price, { min: 1, name: 'Price', allowNull: true });
+  const ctype = body.commission_type === 'fixed' ? 'fixed' : body.commission_type === 'percent' ? 'percent' : null;
+  let cval = ctype ? num(body.commission_value, { min: 0, max: ctype === 'percent' ? 100 : 1e9, name: 'Commission' }) : null;
+  if (ctype === 'fixed') cval = Math.round(cval);
+  if (price == null && !ctype) {
+    await db.prepare('DELETE FROM agent_overrides WHERE agent_id=? AND plan_id=?').run(agentId, planId);
+    return { ok: true, removed: true };
+  }
+  // A rule that loses money on every sale needs a clear "yes" from the admin (allow_loss).
+  const eff = priceFor(plan, agent, { price, commission_type: ctype, commission_value: cval });
+  const profit = eff.price - plan.cost_price - eff.commission;
+  if (profit < 0 && body.allow_loss !== true) {
+    const cur = (await getSettings()).currency;
+    throw new HttpError(409, `With this rule you lose ${cur} ${(-profit).toLocaleString('en-US')} on every sale `
+      + `(price ${cur} ${eff.price.toLocaleString('en-US')}, cost ${cur} ${plan.cost_price.toLocaleString('en-US')}, commission ${cur} ${eff.commission.toLocaleString('en-US')}).`);
+  }
+  await db.prepare(`INSERT INTO agent_overrides (agent_id, plan_id, price, commission_type, commission_value) VALUES (?,?,?,?,?)
+     ON CONFLICT(agent_id, plan_id) DO UPDATE SET price=excluded.price, commission_type=excluded.commission_type, commission_value=excluded.commission_value`)
+    .run(agentId, planId, price, ctype, cval);
+  return { ok: true };
+});
+
+route('DELETE', '/api/admin/agents/:id/plans/:pid', { role: 'admin' }, async ({ params }) => {
+  await db.prepare('DELETE FROM agent_overrides WHERE agent_id=? AND plan_id=?').run(Number(params.id), Number(params.pid));
+  return { ok: true };
+});
+
+// ---------------------------------------------------------------- admin: payouts
+route('GET', '/api/admin/payouts', { role: 'admin' }, async () =>
+  await db.prepare(`SELECT p.*, u.name AS agent_name, u.agent_code FROM payouts p JOIN users u ON u.id = p.agent_id ORDER BY p.id DESC LIMIT 500`).all());
+
+route('POST', '/api/admin/payouts', { role: 'admin' }, async ({ body }) => {
+  const agentId = int(body.agent_id, { min: 1, name: 'Agent' });
+  if (!await db.prepare("SELECT 1 FROM users WHERE id=? AND role='agent'").get(agentId)) throw bad('Agent not found');
+  const amount = int(body.amount, { min: 1, name: 'Amount' });
+  const method = str(body.method, { max: 40, name: 'Method' });
+  const note = str(body.note, { max: 200, name: 'Note' });
+  const currency = (await getSettings()).currency;
+  // Only pay what the agent has earned from delivered orders, so a typo cannot overpay.
+  // Checked and saved in one transaction, so two payouts at the same moment cannot both pass.
+  return tx(async () => {
+    const { balance } = await agentStats(agentId);
+    if (amount > balance) {
+      throw bad(balance > 0 ? `This agent's balance is ${currency} ${balance.toLocaleString('en-US')}. You can pay at most that.`
+        : 'This agent has no balance to pay yet. Commission becomes payable when their orders are delivered.');
+    }
+    const info = await db.prepare('INSERT INTO payouts (agent_id, amount, method, note) VALUES (?,?,?,?)').run(agentId, amount, method, note);
+    return { id: Number(info.lastInsertRowid) };
+  });
+});
+
+route('DELETE', '/api/admin/payouts/:id', { role: 'admin' }, async ({ params }) => {
+  await db.prepare('DELETE FROM payouts WHERE id=?').run(Number(params.id));
+  return { ok: true };
+});
+
+// ---------------------------------------------------------------- messages
+// Agents talk to the store (any admin answers) and to people in their own team line: their leader, their main agent,
+// and the people under them. Admins can read every conversation and answer the store ones.
+const MSG_MAX = 2000;
+const msgBody = (v) => {
+  const s = String(v == null ? '' : v).replace(/\r\n/g, '\n').trim();
+  if (!s) throw bad('Type a message');
+  if (s.length > MSG_MAX) throw bad(`A message can be at most ${MSG_MAX} characters`);
+  return s;
+};
+// Everyone this agent may message: the store, their leader and main agent, and their own team (active people only).
+async function msgContacts(user) {
+  const out = [{ key: 'store', kind: 'store', name: (await getSettings()).store_name || 'Store', role: 'store' }];
+  const parent = user.parent_id ? await agentRow(user.parent_id) : null;
+  const grand = parent && parent.parent_id ? await agentRow(parent.parent_id) : null;
+  // A sub-agent's leader is their main agent; a sub-sub-agent has a leader and, above them, a main agent.
+  if (parent && parent.status === 'active') out.push({ key: String(parent.id), kind: 'team', user: parent, role: parent.level === 1 ? 'main' : 'leader' });
+  if (grand && grand.status === 'active') out.push({ key: String(grand.id), kind: 'team', user: grand, role: 'main' });
+  const kids = await db.prepare("SELECT * FROM users WHERE role = 'agent' AND status = 'active' AND parent_id = ? ORDER BY name").all(user.id);
+  const grandKids = kids.length ? await db.prepare("SELECT * FROM users WHERE role = 'agent' AND status = 'active' AND parent_id = ANY(?) ORDER BY name").all(kids.map((k) => k.id)) : [];
+  for (const k of kids) out.push({ key: String(k.id), kind: 'team', user: k, role: 'sub' });
+  for (const k of grandKids) out.push({ key: String(k.id), kind: 'team', user: k, role: 'subsub', via: (kids.find((x) => x.id === k.parent_id) || {}).name || '' });
+  return out;
+}
+const pairOf = (kind, me, otherId) => (kind === 'store' ? [me, null] : [Math.min(me, otherId), Math.max(me, otherId)]);
+async function findConv(kind, a, b) {
+  return db.prepare('SELECT * FROM conversations WHERE kind = ? AND a_id = ? AND COALESCE(b_id, 0) = ?').get(kind, a, b || 0);
+}
+async function getOrMakeConv(kind, a, b) {
+  const c = await findConv(kind, a, b);
+  if (c) return c;
+  await db.prepare('INSERT INTO conversations (kind, a_id, b_id) VALUES (?,?,?) ON CONFLICT DO NOTHING').run(kind, a, b);
+  return findConv(kind, a, b);
+}
+async function markRead(userId, convId) {
+  const last = (await db.prepare('SELECT COALESCE(MAX(id), 0) m FROM messages WHERE conversation_id = ?').get(convId)).m;
+  await db.prepare(`INSERT INTO message_reads (user_id, conversation_id, last_read) VALUES (?,?,?)
+    ON CONFLICT (user_id, conversation_id) DO UPDATE SET last_read = GREATEST(message_reads.last_read, EXCLUDED.last_read)`).run(userId, convId, last);
+}
+async function unreadFor(userId, convIds) {
+  if (!convIds.length) return new Map();
+  const rows = await db.prepare(`SELECT m.conversation_id id, COUNT(*) n FROM messages m
+     LEFT JOIN message_reads r ON r.conversation_id = m.conversation_id AND r.user_id = ?
+     WHERE m.conversation_id = ANY(?) AND m.id > COALESCE(r.last_read, 0) AND COALESCE(m.sender_id, 0) <> ?
+     GROUP BY m.conversation_id`).all(userId, convIds, userId);
+  return new Map(rows.map((r) => [r.id, r.n]));
+}
+async function lastMessages(convIds) {
+  if (!convIds.length) return new Map();
+  const rows = await db.prepare(`SELECT DISTINCT ON (conversation_id) conversation_id id, body, sender_id, created_at FROM messages
+     WHERE conversation_id = ANY(?) ORDER BY conversation_id, id DESC`).all(convIds);
+  return new Map(rows.map((r) => [r.id, r]));
+}
+async function threadOf(convId) {
+  return db.prepare(`SELECT m.id, m.body, m.created_at, m.sender_id, u.name AS sender_name, u.role AS sender_role FROM messages m
+     LEFT JOIN users u ON u.id = m.sender_id WHERE m.conversation_id = ? ORDER BY m.id DESC LIMIT 300`).all(convId).then((r) => r.reverse());
+}
+// One short email when someone gets a new message and had nothing unread in that chat (not one per message).
+async function emailNewMessage(conv, sender, body, toUsers) {
+  if (!mail.mailStatus().configured) return;
+  const store = await storeName();
+  for (const u of toUsers) {
+    const n = (await unreadFor(u.id, [conv.id])).get(conv.id) || 0;
+    if (n !== 1) continue;
+    const from = sender.role === 'admin' ? store : sender.name;
+    const link = `${mail.siteUrl()}/${u.role === 'admin' ? 'admin' : 'agent'}#messages`;
+    const short = body.length > 300 ? `${body.slice(0, 300)}...` : body;
+    await mail.sendMail({ to: u.email, fromName: store, subject: `New message from ${from} | ${store}`,
+      text: `${from} wrote:\n\n${short}\n\nReply here: ${link}`,
+      html: mail.layout(store, `New message from ${from}`, `<div style="background:#f3f4f6;border-radius:10px;padding:12px 14px;margin:0 0 12px;font-size:14px;white-space:pre-line">${mail.esc(short)}</div>`
+        + mail.button(link, 'Open messages')) });
+  }
+}
+
+// ---- agent side
+route('GET', '/api/messages/contacts', { role: 'agent' }, async ({ user }) => {
+  const contacts = await msgContacts(user);
+  const convs = [];
+  for (const c of contacts) {
+    const [a, b] = pairOf(c.kind, user.id, c.user && c.user.id);
+    const conv = await findConv(c.kind, a, b);
+    c.conv = conv;
+    if (conv) convs.push(conv.id);
+  }
+  const unread = await unreadFor(user.id, convs);
+  const last = await lastMessages(convs);
+  return contacts.map((c) => {
+    const lm = c.conv && last.get(c.conv.id);
+    return { key: c.key, kind: c.kind, role: c.role, via: c.via || '', name: c.user ? c.user.name : c.name,
+      level: c.user ? c.user.level : 0, district: c.user ? c.user.district || '' : '', phone: c.user && ['leader', 'main'].includes(c.role) ? c.user.phone : '',
+      unread: c.conv ? unread.get(c.conv.id) || 0 : 0, last: lm ? { body: lm.body.slice(0, 120), at: lm.created_at, mine: lm.sender_id === user.id } : null };
+  });
+});
+async function agentConv(user, key, create) {
+  const c = (await msgContacts(user)).find((x) => x.key === String(key));
+  if (!c) throw new HttpError(404, 'You can message the store, your leader, your main agent and your own team');
+  const [a, b] = pairOf(c.kind, user.id, c.user && c.user.id);
+  return { c, conv: create ? await getOrMakeConv(c.kind, a, b) : await findConv(c.kind, a, b) };
+}
+route('GET', '/api/messages/with/:key', { role: 'agent' }, async ({ user, params }) => {
+  const { c, conv } = await agentConv(user, params.key, false);
+  if (conv) await markRead(user.id, conv.id);
+  const msgs = conv ? await threadOf(conv.id) : [];
+  const store = (await getSettings()).store_name || 'Store';
+  return { key: c.key, kind: c.kind, role: c.role, name: c.user ? c.user.name : c.name,
+    messages: msgs.map((m) => ({ id: m.id, body: m.body, at: m.created_at, mine: m.sender_id === user.id,
+      from: m.sender_id === user.id ? 'You' : m.sender_role === 'admin' ? `${store} (${(m.sender_name || 'Admin').split(' ')[0]})` : (m.sender_name || 'Someone') })) };
+});
+route('POST', '/api/messages/with/:key', { role: 'agent' }, async ({ user, params, body }) => {
+  const text = msgBody(body.body);
+  const { c, conv } = await agentConv(user, params.key, true);
+  const info = await db.prepare('INSERT INTO messages (conversation_id, sender_id, body) VALUES (?,?,?)').run(conv.id, user.id, text);
+  await db.prepare(`UPDATE conversations SET last_at = ${NOW} WHERE id = ?`).run(conv.id);
+  await markRead(user.id, conv.id);
+  const to = c.kind === 'store' ? await db.prepare("SELECT * FROM users WHERE role = 'admin'").all() : [c.user];
+  await emailNewMessage(conv, user, text, to);
+  return { id: Number(info.lastInsertRowid) };
+});
+route('GET', '/api/messages/unread', { role: 'any' }, async ({ user }) => {
+  // Agents: their own chats. Admins: the store chats (agent-to-agent chats are for reading, not answering).
+  const convs = user.role === 'admin'
+    ? await db.prepare("SELECT id FROM conversations WHERE kind = 'store'").all()
+    : await db.prepare('SELECT id FROM conversations WHERE a_id = ? OR b_id = ?').all(user.id, user.id);
+  const m = await unreadFor(user.id, convs.map((c) => c.id));
+  return { unread: [...m.values()].reduce((s, n) => s + n, 0) };
+});
+
+// ---- admin side: every conversation
+route('GET', '/api/admin/messages', { role: 'admin' }, async ({ user }) => {
+  const convs = await db.prepare(`SELECT c.*, a.name a_name, a.level a_level, a.agent_code a_code, a.district a_district,
+      b.name b_name, b.level b_level, b.agent_code b_code, (SELECT COUNT(*) FROM messages m WHERE m.conversation_id = c.id) n
+     FROM conversations c JOIN users a ON a.id = c.a_id LEFT JOIN users b ON b.id = c.b_id ORDER BY c.last_at DESC LIMIT 500`).all();
+  const ids = convs.map((c) => c.id);
+  const unread = await unreadFor(user.id, ids);
+  const last = await lastMessages(ids);
+  return convs.filter((c) => c.n > 0).map((c) => {
+    const lm = last.get(c.id);
+    return { id: c.id, kind: c.kind, last_at: c.last_at, count: c.n, unread: c.kind === 'store' ? unread.get(c.id) || 0 : 0, unread_team: c.kind === 'team' ? unread.get(c.id) || 0 : 0,
+      a: { id: c.a_id, name: c.a_name, level: c.a_level, code: c.a_code, district: c.a_district || '' },
+      b: c.b_id ? { id: c.b_id, name: c.b_name, level: c.b_level, code: c.b_code } : null,
+      last: lm ? { body: lm.body.slice(0, 120), at: lm.created_at, from_admin: lm.sender_id && !(lm.sender_id === c.a_id || lm.sender_id === c.b_id) } : null };
+  });
+});
+// Start (or open) the store chat with an agent.
+route('POST', '/api/admin/messages/start', { role: 'admin' }, async ({ body }) => {
+  const a = await db.prepare("SELECT * FROM users WHERE id = ? AND role = 'agent'").get(int(body.agent_id, { min: 1, name: 'Agent' }));
+  if (!a) throw new HttpError(404, 'Agent not found');
+  if (a.status === 'pending') throw bad('Approve this agent first');
+  return { id: (await getOrMakeConv('store', a.id, null)).id };
+});
+route('GET', '/api/admin/messages/:id', { role: 'admin' }, async ({ user, params }) => {
+  const c = await db.prepare('SELECT * FROM conversations WHERE id = ?').get(Number(params.id));
+  if (!c) throw new HttpError(404, 'Conversation not found');
+  await markRead(user.id, c.id);
+  const msgs = await threadOf(c.id);
+  return { id: c.id, kind: c.kind, can_reply: c.kind === 'store',
+    messages: msgs.map((m) => ({ id: m.id, body: m.body, at: m.created_at, sender_id: m.sender_id, from: m.sender_name || 'Someone', admin: m.sender_role === 'admin', mine: m.sender_id === user.id })) };
+});
+route('POST', '/api/admin/messages/:id', { role: 'admin' }, async ({ user, params, body }) => {
+  const text = msgBody(body.body);
+  const c = await db.prepare('SELECT * FROM conversations WHERE id = ?').get(Number(params.id));
+  if (!c) throw new HttpError(404, 'Conversation not found');
+  if (c.kind !== 'store') throw bad('This is a chat between two agents. You can read it; message an agent from your own store chat with them.');
+  const info = await db.prepare('INSERT INTO messages (conversation_id, sender_id, body) VALUES (?,?,?)').run(c.id, user.id, text);
+  await db.prepare(`UPDATE conversations SET last_at = ${NOW} WHERE id = ?`).run(c.id);
+  await markRead(user.id, c.id);
+  await emailNewMessage(c, user, text, [await db.prepare('SELECT * FROM users WHERE id = ?').get(c.a_id)]);
+  return { id: Number(info.lastInsertRowid) };
+});
+
+// ---------------------------------------------------------------- admin: settings
+route('GET', '/api/admin/settings', { role: 'admin' }, async () => (await getSettings()));
+route('PUT', '/api/admin/settings', { role: 'admin' }, async ({ body }) => {
+  const s = {
+    store_name: str(body.store_name, { min: 2, max: 40, name: 'Store name' }),
+    tagline: str(body.tagline, { max: 100, name: 'Tagline' }),
+    currency: str(body.currency, { min: 1, max: 6, name: 'Currency' }),
+    whatsapp: str(body.whatsapp, { max: 20, name: 'WhatsApp' }).replace(/[^\d]/g, ''),
+    hotline: str(body.hotline, { max: 30, name: 'Hotline' }),
+    bank_details: str(body.bank_details, { max: 400, name: 'Bank details' }),
+    palette: PALETTES.includes(body.palette) ? body.palette : ((await getSettings()).palette || 'forest'),
+    team_parent_pct: String(num(body.team_parent_pct ?? 20, { min: 0, max: 90, name: 'Upline agent share' })),
+    team_grand_pct: String(num(body.team_grand_pct ?? 10, { min: 0, max: 90, name: 'Top agent share' })),
+    team_limit_l1: String(int(body.team_limit_l1 ?? 10, { min: 0, max: 1000, name: 'Sub-agents per main agent' })),
+    team_limit_l2: String(int(body.team_limit_l2 ?? 5, { min: 0, max: 1000, name: 'Sub-agents per sub-agent' })),
+  };
+  if (Number(s.team_parent_pct) + Number(s.team_grand_pct) > 90) throw bad('The two team shares together can be at most 90%, so the seller always keeps some commission');
+  const up = db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value');
+  await tx(async () => { for (const [k, v] of Object.entries(s)) await up.run(k, v); });
+  return { ok: true };
+});
+
+// ---------------------------------------------------------------- static files
+const MIME = {
+  '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
+  '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp',
+  '.ico': 'image/x-icon', '.json': 'application/json', '.woff2': 'font/woff2', '.mp4': 'video/mp4', '.webm': 'video/webm',
+};
+const PAGES = { '/': 'index.html', '/shop': 'shop/index.html', '/product': 'product.html', '/checkout': 'checkout.html', '/order': 'order.html',
+  '/track': 'track.html', '/login': 'login.html', '/register': 'register.html', '/agent': 'agent.html', '/admin': 'admin.html',
+  '/reset': 'reset.html' };
+
+// Content fingerprint for a file, remembered until the file changes (size or time). Big files (videos) use size + time.
+const etags = new Map();
+function fileEtag(file, stat) {
+  const key = `${file}|${stat.size}|${stat.mtimeMs}`;
+  let tag = etags.get(key);
+  if (!tag) {
+    tag = stat.size > 2 * 1024 * 1024 ? `"${stat.size.toString(36)}-${Math.round(stat.mtimeMs).toString(36)}"`
+      : `"${crypto.createHash('sha1').update(fs.readFileSync(file)).digest('base64url').slice(0, 20)}"`;
+    etags.set(key, tag);
+  }
+  return tag;
+}
+
+function serveStatic(req, res, pathname) {
+  let base = PUBLIC_DIR;
+  let rel = PAGES[pathname] || pathname;
+  if (pathname.startsWith('/uploads/')) { base = UPLOAD_DIR; rel = pathname.slice('/uploads/'.length); }
+  const file = path.normalize(path.join(base, rel));
+  if (!file.startsWith(base + path.sep)) return false;
+  let stat;
+  try { stat = fs.statSync(file); } catch { return false; }
+  if (!stat.isFile()) return false;
+  const ext = path.extname(file).toLowerCase();
+  const cache = base === UPLOAD_DIR ? 'public, max-age=86400' : 'no-cache';
+  // Browsers re-check site files on every visit. They are matched by a fingerprint of their contents (ETag), not by date:
+  // hosts like Vercel give every file the same old date, so a date check would keep showing the previous version.
+  const etag = fileEtag(file, stat);
+  const common = { 'Content-Type': MIME[ext] || 'application/octet-stream', 'Cache-Control': cache, ETag: etag,
+    'X-Content-Type-Options': 'nosniff', 'Accept-Ranges': 'bytes' };
+  if (req.headers['if-none-match'] === etag && !req.headers.range) {
+    res.writeHead(304, { 'Cache-Control': cache, ETag: etag });
+    return res.end(), true;
+  }
+  // Byte ranges let browsers seek inside videos.
+  const m = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || '');
+  if (m && (m[1] || m[2])) {
+    let start = m[1] ? Number(m[1]) : stat.size - Number(m[2]);
+    let end = m[1] && m[2] ? Number(m[2]) : stat.size - 1;
+    if (start < 0) start = 0;
+    if (end >= stat.size) end = stat.size - 1;
+    if (start > end) {
+      res.writeHead(416, { 'Content-Range': `bytes */${stat.size}` });
+      return res.end(), true;
+    }
+    res.writeHead(206, { ...common, 'Content-Range': `bytes ${start}-${end}/${stat.size}`, 'Content-Length': end - start + 1 });
+    if (req.method === 'HEAD') return res.end(), true;
+    fs.createReadStream(file, { start, end }).pipe(res);
+    return true;
+  }
+  res.writeHead(200, { ...common, 'Content-Length': stat.size });
+  if (req.method === 'HEAD') return res.end(), true;
+  fs.createReadStream(file).pipe(res);
+  return true;
+}
+
+// Files kept in the database (on hosts with no lasting disk, like Vercel), served at /api/files/<name>.
+// Big files (the product video) go out in pieces of at most 4 MB: video players ask for byte ranges anyway,
+// and Vercel limits one response to 4.5 MB.
+const FILE_CHUNK = 4 * 1024 * 1024;
+async function serveDbFile(req, res, name) {
+  const f = await fileInfo(name);
+  if (!f) return false;
+  const m = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || '');
+  let start = 0;
+  let end = f.size - 1;
+  if (m && (m[1] || m[2])) {
+    start = m[1] ? Number(m[1]) : Math.max(0, f.size - Number(m[2]));
+    end = m[1] && m[2] ? Math.min(Number(m[2]), f.size - 1) : f.size - 1;
+    if (start > end || start >= f.size) {
+      res.writeHead(416, { 'Content-Range': `bytes */${f.size}` });
+      return res.end(), true;
+    }
+  }
+  const ranged = !!(m && (m[1] || m[2]));
+  // A HEAD request just asks for the size; a big download without a range still gets the first piece only.
+  const partial = ranged || (req.method !== 'HEAD' && f.size > FILE_CHUNK);
+  if (partial && end - start + 1 > FILE_CHUNK) end = start + FILE_CHUNK - 1;
+  const headers = { 'Content-Type': f.content_type, 'Cache-Control': 'public, max-age=86400', 'Accept-Ranges': 'bytes',
+    'X-Content-Type-Options': 'nosniff', 'Content-Length': end - start + 1 };
+  if (partial) headers['Content-Range'] = `bytes ${start}-${end}/${f.size}`;
+  res.writeHead(partial ? 206 : 200, headers);
+  if (req.method === 'HEAD') return res.end(), true;
+  res.end(await fileChunk(name, start, end - start + 1));
+  return true;
+}
+
+// ---------------------------------------------------------------- server
+async function handler(req, res) {
+  const url = new URL(req.url, 'http://localhost');
+  let pathname;
+  try { pathname = decodeURIComponent(url.pathname); } catch { pathname = '/'; }
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+
+  const fileMatch = /^\/api\/files\/([\w.-]+)$/.exec(pathname);
+  if (fileMatch && (req.method === 'GET' || req.method === 'HEAD')) {
+    try { if (await serveDbFile(req, res, fileMatch[1])) return; } catch (e) { console.error(e); }
+    return sendJson(res, 404, { error: 'File not found' });
+  }
+
+  if (!pathname.startsWith('/api/')) {
+    if ((req.method === 'GET' || req.method === 'HEAD') && serveStatic(req, res, pathname)) return;
+    res.writeHead(404, { 'Content-Type': 'text/html; charset=utf-8' });
+    return res.end('<h1>404 - Page not found</h1><p><a href="/">Back to the store</a></p>');
+  }
+
+  try {
+    let match = null;
+    for (const r of routes) {
+      if (r.method !== req.method) continue;
+      const m = r.re.exec(pathname);
+      if (m) { match = { r, m }; break; }
+    }
+    if (!match) throw new HttpError(404, 'Not found');
+    const { r, m } = match;
+    const params = {};
+    r.keys.forEach((k, i) => { params[k] = m[i + 1]; });
+
+    const user = await getUser(req);
+    if (r.role) {
+      if (!user) throw new HttpError(401, 'Please sign in');
+      if (r.role !== 'any' && user.role !== r.role) throw new HttpError(403, 'You do not have access to this');
+      if (user.status !== 'active') throw new HttpError(403, 'Your account is not active yet');
+    }
+
+    let body = {};
+    let rawBody = null;
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      // Compare the media type itself (before any ";"), so "text/plain; application/json" does not pass.
+      const ct = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+      if (r.raw) {
+        // Raw uploads use a non-form content type, so browsers block cross-site posts (CSRF).
+        if (!/^video\/[\w.+-]+$/.test(ct)) throw new HttpError(415, 'Send the video file');
+        rawBody = await readBody(req, r.bodyLimit);
+      } else {
+        // JSON-only bodies: blocks cross-site form posts (CSRF) since they cannot send application/json.
+        if (ct !== 'application/json') throw new HttpError(415, 'Send JSON');
+        const raw = (await readBody(req, r.bodyLimit)).toString('utf8');
+        try { body = raw ? JSON.parse(raw) : {}; } catch { throw bad('Invalid JSON'); }
+        if (!body || typeof body !== 'object') body = {};
+      }
+    }
+
+    const out = await r.handler({ req, res, params, query: url.searchParams, body, rawBody, user });
+    let headers = {};
+    if (out && out.$headers) { headers = out.$headers; delete out.$headers; }
+    sendJson(res, 200, out === undefined ? { ok: true } : out, headers);
+  } catch (e) {
+    const status = e.status || 500;
+    if (status === 500) console.error(e);
+    sendJson(res, status, { error: status === 500 ? 'Something went wrong. Please try again.' : e.message });
+  }
+}
+
+// On a host (Vercel): serve static files immediately and only open the database for /api/ requests (once per warm instance).
+async function hostedHandler(req, res) {
+  if (String(req.url || '').startsWith('/api/')) {
+    try {
+      await init();
+    } catch (e) {
+      console.error(e);
+      return sendJson(res, 503, { error: 'The database is not reachable right now. Please try again in a minute.' });
+    }
+  }
+  return handler(req, res);
+}
+module.exports = hostedHandler;
+module.exports.handler = handler;
+module.exports.start = init;
+
+if (process.env.VERCEL) {
+  // Vercel runs this file as a Node service and sends every request to the server it listens with.
+  if (require.main === module) http.createServer(hostedHandler).listen(PORT);
+} else if (require.main === module) {
+  // On this PC (npm start): connect to the database first (and create the tables on first run), then listen.
+  init().then(async ({ where }) => {
+    const name = (await getSettings()).store_name;
+    http.createServer(handler).listen(PORT, () => {
+      console.log(`\n  ${name} is running`);
+      console.log(`  Store:     http://localhost:${PORT}`);
+      console.log(`  Login:     http://localhost:${PORT}/login`);
+      console.log(`  Database:  ${where}`);
+      console.log(`  Uploads:   ${storageWhere}\n`);
+    });
+  }).catch((e) => {
+    console.error(`\n  Could not start the database: ${e.message}`);
+    if (process.env.DATABASE_URL) console.error('  Check DATABASE_URL in your .env file.');
+    console.error('');
+    process.exit(1);
+  });
+}

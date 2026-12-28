@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>My orders | %STORE%</title>
+  <link rel="icon" href="/img/gloma-favicon.png" type="image/png">
+  <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700;800&family=Montserrat:wght@500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/css/style.css">
+  <script>try{var t=JSON.parse(localStorage.getItem('theme'));document.documentElement.setAttribute('data-theme',t||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'))}catch(e){}try{var pl=JSON.parse(localStorage.getItem('palette'));if(pl)document.documentElement.setAttribute('data-palette',pl)}catch(e){}</script>
+</head>
+<body class="store-page track-page">
+<main class="wrap" style="max-width:760px">
+  <div class="page-title"><h1>My orders</h1><p class="muted">See your keys, download links and order status.</p></div>
+  <div id="mine" style="margin-top:18px"></div>
+  <form class="card" id="form" style="margin-top:14px">
+    <h3>Find an order</h3>
+    <p class="muted small" style="margin-top:-6px">Ordered on another phone? Enter the order number and the WhatsApp number you used.</p>
+    <div class="grid-2">
+      <label class="field"><span>Order number</span><input class="input" name="no" required placeholder="TN-XXXXXX" style="text-transform:uppercase"></label>
+      <label class="field"><span>WhatsApp number</span><input class="input" name="phone" type="tel" inputmode="tel" required placeholder="07X XXX XXXX"></label>
+    </div>
+    <div id="err" class="form-error" style="margin-top:14px" hidden></div>
+    <button class="btn primary" style="margin-top:16px" id="btn">Open order</button>
+  </form>
+</main>
+
+<script src="/js/common.js"></script>
+<script>
+(async () => {
+  const { esc, icon, $, money } = TN;
+  await TN.mountStore('track');
+  const form = $('#form');
+  const qs = new URLSearchParams(location.search);
+  form.no.value = qs.get('no') || '';
+  form.phone.value = qs.get('phone') || '';
+
+  const mine = TN.myOrders();
+  $('#mine').innerHTML = mine.length ? `<div class="card"><h3>On this device</h3><div class="list-rows">${mine.map((o) => `<div>
+      <span class="rank">${icon('receipt', 'sm')}</span>
+      <div style="flex:1;min-width:0"><b>${esc(o.no)}</b><div class="small muted">${o.at ? TN.fmtDate(new Date(o.at).toISOString()) : ''}${o.total ? ` &middot; ${money(o.total)}` : ''}</div></div>
+      <a class="btn sm primary" href="/order?no=${encodeURIComponent(o.no)}&t=${encodeURIComponent(o.t)}">Open</a></div>`).join('')}</div></div>` : '';
+
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    $('#err').hidden = true;
+    const btn = $('#btn');
+    TN.setBusy(btn, true, 'Checking...');
+    try {
+      const r = await TN.api(`/api/orders/find?no=${encodeURIComponent(form.no.value.trim())}&phone=${encodeURIComponent(form.phone.value.trim())}`);
+      location.href = `/order?no=${encodeURIComponent(r.order_no)}&t=${encodeURIComponent(r.token)}`;
+    } catch (ex) {
+      $('#err').textContent = ex.message; $('#err').hidden = false; TN.setBusy(btn, false);
+    }
+  });
+})();
+</script>
+</body>
+</html>

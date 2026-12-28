@@ -1,0 +1,6 @@
+TechNest - first-run admin login (change the password after you sign in)
+
+Email:    admin@technest.lk
+Password: -K5o6xV7eEBn
+
+Delete this file once you have saved the password somewhere safe.

@@ -1,0 +1,19 @@
+# Render Blueprint: Render -> New -> Blueprint -> pick this repository. It asks for the three secret values below.
+services:
+  - type: web
+    name: technest-shop
+    runtime: node
+    plan: free
+    region: singapore
+    buildCommand: npm ci
+    startCommand: npm start
+    healthCheckPath: /api/settings
+    envVars:
+      - key: DATABASE_URL
+        sync: false
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SERVICE_KEY
+        sync: false
+      - key: SHOP_TIMEZONE
+        value: Asia/Colombo

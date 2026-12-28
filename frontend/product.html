@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Product | %STORE%</title>
+  <link rel="icon" href="/img/gloma-favicon.png" type="image/png">
+  <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700;800&family=Montserrat:wght@500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/css/style.css">
+  <script>try{var t=JSON.parse(localStorage.getItem('theme'));document.documentElement.setAttribute('data-theme',t||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'))}catch(e){}try{var pl=JSON.parse(localStorage.getItem('palette'));if(pl)document.documentElement.setAttribute('data-palette',pl)}catch(e){}</script>
+</head>
+<body class="store-page pdp-page">
+<main class="wrap pdp-shell">
+  <div id="pdp" class="pdp">
+    <div class="skel" style="aspect-ratio:16/10;border-radius:32px"></div>
+    <div><div class="skel" style="height:14px;width:30%"></div><div class="skel" style="height:40px;width:90%;margin-top:14px"></div><div class="skel" style="height:34px;width:40%;margin-top:18px"></div></div>
+  </div>
+  <section class="section" id="relatedWrap" hidden>
+    <div class="section-head"><h2>You may also like</h2></div>
+    <div class="product-grid" id="related"></div>
+  </section>
+</main>
+<div class="sticky-buy" id="stickyBuy"></div>
+
+<script src="/js/common.js"></script>
+<script>
+(async () => {
+  const { esc, icon, $, $$, money } = TN;
+  const { settings, user } = await TN.mountStore('product');
+  const id = Number(new URLSearchParams(location.search).get('id'));
+  let data;
+  try {
+    const q = TN.refQuery();
+    [data] = await Promise.all([TN.api(`/api/products/${id}${q ? `?${q}` : ''}`), TN.loadProducts()]);
+  } catch (e) {
+    $('#pdp').innerHTML = `<div class="empty" style="grid-column:1/-1"><div class="ei">${icon('search', 'lg')}</div><b>Product not found</b>It may have been removed.<br><br><a href="/shop" class="btn primary">Browse products</a></div>`;
+    return;
+  }
+  const p = data.product;
+  document.title = `${p.name} | ${settings.store_name}`;
+  const isWeb = p.type === 'website';
+  const firstOpen = p.plans.find((pl) => pl.available === null || pl.available > 0) || p.plans[0];
+  let plan = firstOpen;
+  let qty = 1;
+
+  // Gallery: video first (if any), then photos. With nothing uploaded, show the category tile.
+  const slides = [];
+  if (p.video) slides.push({ kind: 'video', url: p.video });
+  for (const img of p.images) slides.push({ kind: 'img', url: img });
+  if (!slides.length) slides.push({ kind: 'gen' });
+
+  const planHtml = p.plans.map((pl) => {
+    const sold = pl.available !== null && pl.available <= 0;
+    const off = pl.compare_price ? Math.round((1 - pl.price / pl.compare_price) * 100) : 0;
+    return `<label class="plan-opt ${sold ? 'sold' : ''}">
+      <input type="radio" name="plan" value="${pl.id}" ${pl.id === plan.id ? 'checked' : ''} ${sold ? 'disabled' : ''}>
+      ${off ? `<span class="badge lime save">-${off}%</span>` : ''}
+      <b>${esc(pl.name)}</b>
+      <span class="price">${money(pl.price)}</span>
+      ${pl.compare_price ? `<span class="price-old">${money(pl.compare_price)}</span>` : ''}
+      ${TN.perMonth(pl)}
+      ${sold ? '<span class="stock-note out">Sold out</span>' : pl.available !== null && pl.available <= 3 ? `<span class="stock-note low">Only ${pl.available} left</span>` : ''}
+    </label>`;
+  }).join('');
+
+  const deliveryLine = p.delivery_mode === 'auto'
+    ? `<b>${esc(p.delivery_time || 'Right after payment is confirmed')}</b>: your ${p.type === 'digital' ? 'download link' : 'key / activation details'} appears on your order page.`
+    : `<b>${esc(p.delivery_time || 'We will contact you')}</b>. We start when your payment is confirmed.`;
+
+  const detailTabs = [
+    p.description && { id: 'description', label: 'Description', content: `<p class="pdp-detail-copy">${esc(p.description)}</p>` },
+    p.features.length && { id: 'features', label: 'Features', content: `<ul class="feature-list">${p.features.map((f) => `<li>${icon('check', 'sm')}<span>${esc(f)}</span></li>`).join('')}</ul>` },
+    p.specs.length && { id: 'specifications', label: 'Specifications', content: `<table class="spec-table">${p.specs.map((s) => `<tr><td>${esc(s.k)}</td><td>${esc(s.v)}</td></tr>`).join('')}</table>` },
+  ].filter(Boolean);
+
+  $('#pdp').innerHTML = `
+    <div class="pdp-gallery gallery">
+      <div class="gallery-main" id="gMain"></div>
+      ${slides.length > 1 ? `<div class="thumbs" id="thumbs">${slides.map((s, i) => s.kind === 'video'
+        ? `<button class="thumb video" data-i="${i}" aria-label="Play video">${icon('play')}<small>Video</small></button>`
+        : `<button class="thumb" data-i="${i}" aria-label="Photo ${i + 1}"><img src="${esc(s.url)}" alt=""></button>`).join('')}</div>` : ''}
+    </div>
+    <div class="pdp-info">
+      <div class="crumbs"><a href="/">Home</a><span>/</span><a href="/shop?category=${encodeURIComponent(p.category_slug || '')}">${esc(p.category_name || 'Shop')}</a></div>
+      <div class="pdp-meta"><span class="type-chip">${icon(TN.TYPE_ICON[p.type], 'sm')}${esc(TN.TYPE_LABEL[p.type])}</span><span class="p-brand">${esc(p.brand)}</span><span class="pdp-stock" id="stockChip"></span></div>
+      <h1>${esc(p.name)}</h1>
+      ${p.tagline ? `<p class="pdp-tagline">${esc(p.tagline)}</p>` : ''}
+      <div class="pdp-price"><strong id="planPrice"></strong><s id="comparePrice" hidden></s><span class="badge lime" id="discountBadge" hidden></span></div>
+      <div class="label pdp-plan-label">${p.plans.every((x) => TN.isLength(x.name)) ? 'How long do you need it?' : 'Choose a plan'}</div>
+      <div class="plan-grid" id="plans" role="radiogroup" aria-label="Plan">${planHtml}</div>
+      <div class="pdp-actions ${isWeb ? 'website-actions' : ''}">
+        ${isWeb ? '' : `<div class="qty lg" aria-label="Quantity"><button id="qm" aria-label="Decrease">${icon('minus', 'sm')}</button><span id="qv">1</span><button id="qp" aria-label="Increase">${icon('plus', 'sm')}</button></div>`}
+        <button class="btn ghost lg" id="addBtn">${icon('bag')}Add to cart</button>
+        <button class="btn brand lg" id="buyBtn">Buy now ${icon('arrowRight', 'sm')}</button>
+      </div>
+    </div>
+    <aside class="pdp-aside">
+      ${p.features.length ? `<section class="pdp-side-card"><h2>${icon('crown', 'sm')}What you get</h2><ul class="pdp-perks">${p.features.map((f) => `<li>${icon('check', 'sm')}<span>${esc(f)}</span></li>`).join('')}</ul></section>` : ''}
+      <section class="pdp-side-card delivery-card"><h2>${icon('bolt', 'sm')}Delivery time</h2><p>${deliveryLine}</p><small>Pay by bank transfer and upload the slip. No card needed.</small>${isWeb && p.requirements_prompt ? `<small>At checkout we ask: ${esc(p.requirements_prompt)}</small>` : ''}</section>
+      <section class="pdp-side-card share-card"><h2>Share product</h2><div class="pdp-share-actions">
+        <button class="btn sm ghost" id="shareBtn">${icon('share', 'sm')}Share link</button>
+        ${settings.whatsapp ? `<a class="btn sm ghost" target="_blank" rel="noopener" href="https://wa.me/${esc(settings.whatsapp)}?text=${encodeURIComponent(`Hi, I have a question about ${p.name}`)}">${icon('whatsapp', 'sm')}Ask on WhatsApp</a>` : ''}
+      </div></section>
+    </aside>
+    ${detailTabs.length ? `<section class="pdp-details" id="pdpDetails">
+      <div class="pdp-tabs" role="tablist" aria-label="Product details">${detailTabs.map((tab, i) => `<button class="pdp-tab ${i === 0 ? 'active' : ''}" id="tab-${tab.id}" type="button" role="tab" aria-selected="${i === 0}" aria-controls="panel-${tab.id}" data-tab="${tab.id}">${tab.label}</button>`).join('')}</div>
+      ${detailTabs.map((tab, i) => `<div class="pdp-tab-panel" id="panel-${tab.id}" role="tabpanel" aria-labelledby="tab-${tab.id}" ${i === 0 ? '' : 'hidden'}>${tab.content}</div>`).join('')}
+    </section>` : ''}
+  `;
+
+  function showSlide(i) {
+    const s = slides[i];
+    $('#gMain').innerHTML = s.kind === 'video' ? TN.videoEmbed(s.url, p.name, { autoplay: true }) : s.kind === 'img'
+      ? `<img src="${esc(s.url)}" alt="${esc(p.name)}">` : TN.media(p);
+    $$('#thumbs .thumb').forEach((t) => t.classList.toggle('active', Number(t.dataset.i) === i));
+  }
+  showSlide(0);
+  const th = $('#thumbs');
+  if (th) th.addEventListener('click', (e) => { const b = e.target.closest('[data-i]'); if (b) showSlide(Number(b.dataset.i)); });
+
+  const details = $('#pdpDetails');
+  if (details) details.querySelector('[role="tablist"]').addEventListener('click', (e) => {
+    const tab = e.target.closest('[data-tab]');
+    if (!tab) return;
+    details.querySelectorAll('[role="tab"]').forEach((el) => {
+      const active = el === tab;
+      el.classList.toggle('active', active);
+      el.setAttribute('aria-selected', String(active));
+    });
+    details.querySelectorAll('[role="tabpanel"]').forEach((panel) => {
+      panel.hidden = panel.id !== `panel-${tab.dataset.tab}`;
+    });
+  });
+
+  $('#stickyBuy').innerHTML = `<div style="flex:1;min-width:0"><div class="small muted" id="sbName" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis"></div><div class="price" id="sbPrice"></div></div>
+    <button class="btn brand" id="stickyAdd">${icon('bag', 'sm')}Add to cart</button>`;
+
+  function refresh() {
+    const max = TN.maxQty(p, plan);
+    const sold = max <= 0;
+    const discount = plan.compare_price ? Math.round((1 - plan.price / plan.compare_price) * 100) : 0;
+    qty = Math.max(1, Math.min(qty, Math.max(1, max)));
+    if (!isWeb) { $('#qv').textContent = qty; $('#qm').disabled = qty <= 1; $('#qp').disabled = qty >= max; }
+    $('#addBtn').disabled = $('#buyBtn').disabled = $('#stickyAdd').disabled = sold;
+    $('#planPrice').textContent = money(plan.price);
+    $('#comparePrice').textContent = plan.compare_price ? money(plan.compare_price) : '';
+    $('#comparePrice').hidden = !plan.compare_price;
+    $('#discountBadge').textContent = discount ? `${discount}% OFF` : '';
+    $('#discountBadge').hidden = !discount;
+    $('#stockChip').classList.toggle('out', sold);
+    $('#stockChip').innerHTML = `${icon(sold ? 'x' : 'check', 'sm')}${sold ? 'Out of stock' : 'In stock'}`;
+    $('#sbName').textContent = `${p.name} · ${plan.name}`;
+    $('#sbPrice').textContent = money(plan.price);
+  }
+  const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  $('#plans').addEventListener('change', (e) => {
+    plan = p.plans.find((x) => x.id === Number(e.target.value));
+    refresh();
+    if (!calm) $('#planPrice').animate([{ transform: 'translateY(10px)', opacity: 0 }, { transform: 'none', opacity: 1 }], { duration: 320, easing: 'cubic-bezier(.2,.8,.2,1)' });
+  });
+  if (!isWeb) {
+    $('#qm').onclick = () => { qty--; refresh(); };
+    $('#qp').onclick = () => { qty++; refresh(); };
+  }
+  refresh();
+
+  function add(n) {
+    const max = TN.maxQty(p, plan);
+    const inCart = TN.Cart.qtyOf(plan.id);
+    if (inCart + n > max) {
+      TN.toast(isWeb ? 'This website plan is already in your cart' : `Only ${max} available. You have ${inCart} in your cart.`, 'error');
+      return false;
+    }
+    TN.Cart.add(plan.id, n, max);
+    return true;
+  }
+  $('#addBtn').onclick = () => { if (add(qty)) { TN.toast(`${p.name} (${plan.name}) added to cart`); TN.openCart(); } };
+  $('#stickyAdd').onclick = () => { if (add(1)) TN.toast(`${p.name} added to cart`); };
+  $('#buyBtn').onclick = () => { const inCart = TN.Cart.qtyOf(plan.id); if (inCart >= qty || add(qty - inCart)) location.href = '/checkout'; };
+  $('#shareBtn').onclick = async () => {
+    const code = user && user.role === 'agent' ? user.agent_code : (TN.getRef() || {}).code;
+    const url = `${location.origin}/product?id=${p.id}${code ? `&ref=${encodeURIComponent(code)}` : ''}`;
+    if (navigator.share) { try { await navigator.share({ title: p.name, url }); return; } catch { /* cancelled */ } }
+    TN.copyText(url);
+  };
+
+  const io = new IntersectionObserver(([e]) => $('#stickyBuy').classList.toggle('show', !e.isIntersecting && e.boundingClientRect.top < 0));
+  io.observe($('#addBtn'));
+
+  if (data.related.length) {
+    $('#relatedWrap').hidden = false;
+    $('#related').innerHTML = data.related.map(TN.productCard).join('');
+  }
+})();
+</script>
+</body>
+</html>
