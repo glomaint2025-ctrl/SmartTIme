@@ -1,0 +1,19 @@
+# Dependencies
+node_modules/
+
+# Environment variables
+.env
+.env.*
+!.env.example
+
+# Local database & uploads
+data/
+uploads/
+
+# Generated credential files
+ADMIN_LOGIN.txt
+LOGINS.txt
+
+# OS & logs
+.DS_Store
+*.log
