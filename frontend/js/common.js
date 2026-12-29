@@ -324,6 +324,8 @@
     if (!meP) meP = api('/api/auth/me').then((r) => { TN.user = r.user; return r.user; }).catch(() => null);
     return meP;
   }
+  let categoriesP = null;
+  function loadCategories() { if (!categoriesP) categoriesP = api('/api/categories'); return categoriesP; }
   let productsP = null;
   // A product with the Sinhala or Tamil texts typed in admin; anything not typed stays in English.
   function inMyLanguage(p) {
@@ -484,8 +486,8 @@
     const link = (href, label, key) => `<a href="${href}" class="${active === key || (active === 'product' && key === 'shop') ? 'active' : ''}">${label}</a>`;
     return `<header class="site-header" id="siteHeader"><div class="wrap">
       <a href="/" class="logo" aria-label="${esc(s.store_name)} home"><span class="gn"><i class="gn-mark"></i><span class="gn-word">SmartTime</span></span></a>
-      <nav class="nav-links" aria-label="Main">${link('/', 'Home', 'home')}${link('/shop', 'Shop', 'shop')}${link('/track', 'My orders', 'track')}${link('/register', 'Become an agent', 'agent')}</nav>
-      <form class="header-search" action="/shop" role="search"><div class="input-group">${icon('search', 'sm')}
+      <nav class="nav-links" aria-label="Main">${link('/', 'Home', 'home')}${link('/products', 'Products', 'shop')}${link('/track', 'My orders', 'track')}${link('/register', 'Become an agent', 'agent')}</nav>
+      <form class="header-search" action="/products" role="search"><div class="input-group">${icon('search', 'sm')}
         <input class="input" type="search" name="q" placeholder="Search Photoshop, CapCut, websites..." aria-label="Search products"></div></form>
       <div class="header-actions">
         ${LANG.menu()}
@@ -499,7 +501,7 @@
     }
     const r = getRef();
     if (r) {
-      return `<div class="agent-strip"><div class="wrap">${icon('user', 'sm')}<span>Shopping with agent <b>${esc(r.name)}</b></span><span class="spacer"></span><button data-clear-ref>Remove</button></div></div>`;
+      return `<div class="agent-strip"><div class="wrap">${icon('user', 'sm')}<span>Buying with agent <b>${esc(r.name)}</b></span><span class="spacer"></span><button data-clear-ref>Remove</button></div></div>`;
     }
     return '';
   }
@@ -508,7 +510,7 @@
       <div><a href="/" class="logo" aria-label="${esc(s.store_name)} home" style="margin-bottom:12px"><span class="gn"><i class="gn-mark"></i><span class="gn-word">SmartTime</span></span></a>
         <p style="max-width:34ch">${esc(s.tagline)}</p>
         ${s.hotline ? `<p>${icon('phoneCall', 'sm')} ${esc(s.hotline)}</p>` : ''}</div>
-      <div><h4>Shop</h4><a href="/shop">All products</a><a href="/shop?type=software">Software</a><a href="/shop?type=website">Websites</a><a href="/shop?type=digital">Downloads</a></div>
+      <div><h4>Products</h4><a href="/products">All products</a><a href="/products?type=software">Software</a><a href="/products?type=website">Websites</a><a href="/products?type=digital">Downloads</a></div>
       <div><h4>Help</h4><a href="/track">My orders</a>${s.whatsapp ? `<a href="https://wa.me/${esc(s.whatsapp)}" target="_blank" rel="noopener">WhatsApp us</a>` : ''}</div>
       <div><h4>Agents</h4><a href="/register">Become an agent</a><a href="/login">Agent sign in</a></div>
     </div><p class="small foot-end"><button type="button" data-toggle-theme>${icon('sun', 'sm')}Light or dark mode</button><span>&copy; ${new Date().getFullYear()} ${esc(s.store_name)}. All prices in ${esc(String(s.currency).replace(/\.$/, ''))}.</span></p></div></footer>`;
@@ -529,15 +531,16 @@
     if (t.closest('[data-clear-ref]')) { clearRef(); location.reload(); }
   });
   async function mountStore(active) {
-    await captureRef();
-    const [settingsResult, user] = await Promise.all([
+    // Everything the page needs is asked for at the same time. Only the prices wait for the agent code in the link.
+    const [, settingsResult, user] = await Promise.all([
+      captureRef().then(() => { if (active !== 'track') { loadProducts().catch(() => {}); if (active) loadCategories().catch(() => {}); } }),
       loadSettings().then((settings) => ({ settings }), (error) => ({ error })),
       loadMe(),
     ]);
     const settingsError = settingsResult.error;
     const s = settingsResult.settings || {
       store_name: 'SmartTime',
-      tagline: 'Software, websites and digital tools. Delivered fast.',
+      tagline: 'Your Network. Your Business. Your Future.',
       currency: 'Rs.',
       whatsapp: '',
       hotline: '',
@@ -662,7 +665,7 @@
 
   const TN = {
     icon, esc, $, $$, money, num, initials, fmtDate, timeAgo, store, debounce, api, toast, modal, confirmBox, setBusy, copyText,
-    toggleTheme, applyTheme, applyPalette, getRef, clearRef, refQuery, Buying, buyNow, loadSettings, loadMe, loadProducts, inMyLanguage, media, productCard,
+    toggleTheme, applyTheme, applyPalette, getRef, clearRef, refQuery, Buying, buyNow, loadSettings, loadMe, loadProducts, loadCategories, inMyLanguage, media, productCard,
     skeletonCards, discountPct, stockNote, productUrl, mountStore, orderLines, orderTotals, barChart, lastNDays,
     statusPill, STATUS_LABEL, DISTRICTS, chatHtml, videoEmbed, maxQty, TYPE_LABEL, TYPE_ICON, rememberOrder, myOrders, resizeImage,
     perMonth, planMonths, isLength,

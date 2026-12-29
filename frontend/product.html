@@ -36,7 +36,7 @@
     const q = TN.refQuery();
     [data] = await Promise.all([TN.api(`/api/products/${id}${q ? `?${q}` : ''}`), TN.loadProducts()]);
   } catch (e) {
-    $('#pdp').innerHTML = `<div class="empty" style="grid-column:1/-1"><div class="ei">${icon('search', 'lg')}</div><b>Product not found</b>It may have been removed.<br><br><a href="/shop" class="btn primary">Browse products</a></div>`;
+    $('#pdp').innerHTML = `<div class="empty" style="grid-column:1/-1"><div class="ei">${icon('search', 'lg')}</div><b>Product not found</b>It may have been removed.<br><br><a href="/products" class="btn primary">Browse products</a></div>`;
     return;
   }
   const p = TN.inMyLanguage(data.product);
@@ -84,7 +84,7 @@
         </ul>`;
 
   $('#pdp').innerHTML = `
-    <div class="crumbs pdp-crumbs"><a href="/">Home</a><span>/</span><a href="/shop">Shop</a>${p.category_slug ? `<span>/</span><a href="/shop?category=${encodeURIComponent(p.category_slug)}">${esc(p.category_name)}</a>` : ''}</div>
+    <div class="crumbs pdp-crumbs"><a href="/">Home</a><span>/</span><a href="/products">Products</a>${p.category_slug ? `<span>/</span><a href="/products?category=${encodeURIComponent(p.category_slug)}">${esc(p.category_name)}</a>` : ''}</div>
     <div class="pdp-gallery gallery">
       <div class="gallery-main" id="gMain"></div>
       ${slides.length > 1 ? `<div class="thumbs" id="thumbs">${slides.map((s, i) => s.kind === 'video'

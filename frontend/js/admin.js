@@ -627,7 +627,7 @@
     view.innerHTML = `<div id="pl"><div class="toolbar">
         <div class="pl-tabs" id="types" role="group" aria-label="Type"></div>
         <div class="input-group">${icon('search', 'sm')}<input class="input" id="q" type="search" placeholder="Search products" aria-label="Search"></div>
-        <select class="select" id="show" aria-label="Show"><option value="">Shown and hidden</option><option value="active">In the shop</option><option value="hidden">Hidden</option><option value="low">Low on keys</option></select>
+        <select class="select" id="show" aria-label="Show"><option value="">Shown and hidden</option><option value="active">On the site</option><option value="hidden">Hidden</option><option value="low">Low on keys</option></select>
       </div><div id="pfbox"></div><div id="psum"></div><div id="list"></div></div>`;
     const lowKeys = (p) => p.delivery_mode === 'auto' && p.plans.some((pl) => pl.active && pl.available !== null && pl.available <= 2);
     // More filters: category, price, stock, featured/video, and sorting.
@@ -677,12 +677,12 @@
       <div class="pl-photo">${TN.media(p)}</div>
       <div class="pl-body">
         <div class="pl-top"><div><h2>${esc(p.name)}</h2><p class="muted">${esc([p.category_name || 'No category', p.brand].filter(Boolean).join(', '))}</p></div>
-          <label class="pl-switch"><span>In the shop</span><input type="checkbox" role="switch" data-active="${p.id}" ${p.active ? 'checked' : ''}></label></div>
+          <label class="pl-switch"><span>On the site</span><input type="checkbox" role="switch" data-active="${p.id}" ${p.active ? 'checked' : ''}></label></div>
         <div class="pl-facts"><span><b>${p.sold}</b> sold</span>${p.images.length ? `<span>${icon('image', 'sm')}${p.images.length} photo${p.images.length === 1 ? '' : 's'}</span>` : `<span>${icon('image', 'sm')}No photos</span>`}${p.video ? `<span>${icon('play', 'sm')}Video</span>` : ''}${p.featured ? `<span>${icon('sparkle', 'sm')}Featured</span>` : ''}</div>
         <div class="pl-plans">${p.plans.map((pl) => planBlock(p, pl)).join('')}</div>
         <div class="pl-actions"><button type="button" class="btn brand" data-edit="${p.id}">${icon('edit', 'sm')}Edit product</button>
           ${p.delivery_mode === 'auto' ? `<button type="button" class="btn ${lowKeys(p) ? 'danger' : 'ghost'}" data-keys="${p.id}">${icon('key', 'sm')}${nKeys(keyCount(p))}</button>` : ''}
-          ${p.active ? `<a class="btn ghost" href="/product?id=${p.id}" target="_blank" rel="noopener">${icon('eye', 'sm')}See in shop</a>` : ''}
+          ${p.active ? `<a class="btn ghost" href="/product?id=${p.id}" target="_blank" rel="noopener">${icon('eye', 'sm')}See on the site</a>` : ''}
           ${p.delivery_mode === 'auto' ? '' : '<span class="muted">You deliver this one yourself.</span>'}</div>
       </div>`;
     const showDetail = () => {
@@ -739,7 +739,7 @@
       try {
         await api(`/api/admin/products/${id}/active`, { method: 'PUT', body: { active } });
         p.active = active;
-        toast(active ? `${p.name} is in the shop` : `${p.name} is hidden from the shop`);
+        toast(active ? `${p.name} is on the site` : `${p.name} is hidden from the site`);
       } catch (ex) { toast(ex.message, 'error'); }
       if (!$('#plDetail')) return; // moved to another page meanwhile
       const row = $(`#list [data-sel="${id}"]`);
@@ -1364,7 +1364,7 @@
   }
 
   async function agents(view) {
-    shell.actions(`<button class="btn sm brand" id="addAgent">${icon('plus', 'sm')}<span class="desktop-only">Add agent</span></button>`);
+    shell.actions(`<button class="btn sm ghost" id="sendAll" aria-label="Send to all">${icon('send', 'sm')}<span class="desktop-only">Send to all</span></button><button class="btn sm brand" id="addAgent">${icon('plus', 'sm')}<span class="desktop-only">Add agent</span></button>`);
     let list = await api('/api/admin/agents');
     let filter = '';
     let q = '';
@@ -1605,6 +1605,7 @@
       if (r) manageAgent(list.find((a) => a.id === Number(r.dataset.manage)), reload, list);
     });
     $('#addAgent').onclick = () => addAgent(reload, list);
+    $('#sendAll').onclick = () => sendAllForm(list);
     // From the top search or dashboard: filter to that agent and open their profile.
     const fromSearch = takeQuery();
     if (fromSearch) {
@@ -1668,6 +1669,98 @@
         toast(`Sent to ${a.name} by ${r.ways}. ${failed}`.trim(), failed ? 'error' : undefined);
         m.close();
       } catch (ex) { err.textContent = ex.message; err.hidden = false; TN.setBusy(btn, false); }
+    };
+  }
+  // Send the same thing to every active agent, or to one level. One request for each agent, so a big team
+  // never runs into the server's time limit and every failure can be shown by name.
+  async function sendAllForm(list) {
+    const [mi, si] = await Promise.all([getMail(), getSms()]);
+    if (!mi.configured && !si.configured) { toast('Email and SMS are both off. Connect them in Settings.', 'error'); return; }
+    const everyone = list.filter((a) => a.status === 'active');
+    if (!everyone.length) { toast('There are no active agents yet', 'error'); return; }
+    const hasMobile = (a) => /^(?:0094|94|0)?7\d{8}$/.test(String(a.phone || '').replace(/\D/g, ''));
+    const people = (n) => `${n} agent${n === 1 ? '' : 's'}`;
+    const LV = { 1: 'Main agents', 2: 'Sub-agents', 3: 'Sub-sub-agents' };
+    const way = (id, on, title, off) => `<label class="check-row"><input type="checkbox" id="${id}" ${on ? 'checked' : 'disabled'}><span style="min-width:0"><b>${title}</b><br><span class="small muted" id="${id}n">${off}</span></span></label>`;
+    let run = false;
+    const m = TN.modal({
+      title: 'Send to all agents',
+      body: `<form id="alf" class="form-grid">
+        ${field('Who gets it', `<select class="select" id="alw"><option value="">All active agents (${everyone.length})</option>${[1, 2, 3].map((l) => [l, everyone.filter((a) => a.level === l).length]).filter(([, n]) => n).map(([l, n]) => `<option value="${l}">${LV[l]} (${n})</option>`).join('')}</select>`)}
+        ${field('What to send', '<select class="select" id="alk"><option value="own">My own message</option><option value="signin">Sign-in details</option></select>')}
+        <div class="grid-2">${way('ale', mi.configured, 'Email', 'Off. Connect Gmail in Settings.')}${way('als', si.configured, 'SMS', 'Off. Connect Dialog in Settings.')}</div>
+        <div id="alown">${field('Message', '<textarea class="textarea" id="alt" rows="4"></textarea>')}<p class="small muted" id="aln" style="margin:6px 0 0"></p></div>
+        <div id="alsign" class="notice" hidden><div class="small">Each agent gets the sign-in address, their own new temporary password and their agent code. <b>All their old passwords stop working</b> and they are signed out everywhere.</div></div>
+        <div class="form-error" id="alerr" hidden></div></form>
+        <div id="alrun" role="status" hidden></div>`,
+      foot: '<button type="button" class="btn ghost" data-close>Cancel</button><button type="submit" form="alf" class="btn primary" id="alok">Send</button>',
+      onClose: () => { run = false; },
+    });
+    const g = (s) => $(s, m.el);
+    const plain = () => !/[^\n\r\x20-\x5f\x61-\x7e]/.test(g('#alt').value);
+    const picked = () => everyone.filter((a) => !g('#alw').value || a.level === Number(g('#alw').value));
+    const smsCount = () => {
+      const n = g('#alt').value.trim().length;
+      const parts = g('#alk').value === 'signin' || n <= (plain() ? 160 : 70) ? 1 : Math.ceil(n / (plain() ? 153 : 67));
+      return parts * picked().filter(hasMobile).length;
+    };
+    const draw = () => {
+      const own = g('#alk').value === 'own'; const who = picked(); const no = who.filter((a) => !hasMobile(a)).length;
+      g('#alown').hidden = !own; g('#alsign').hidden = own;
+      if (mi.configured) g('#alen').textContent = people(who.length);
+      if (si.configured) g('#alsn').textContent = `${people(who.length - no)}, costs ${smsCount()} SMS${no ? `. ${no} without a mobile number` : ''}`;
+      g('#aln').textContent = `${g('#alt').value.trim().length} of ${g('#als').checked ? 480 : 2000} characters.${g('#als').checked && !plain() ? ' Sinhala, Tamil and special letters use more SMS.' : ''}`;
+      g('#alok').disabled = !g('#ale').checked && !g('#als').checked;
+      g('#alok').textContent = `Send to ${people(who.length)}`;
+    };
+    g('#alf').addEventListener('input', draw); draw();
+
+    async function go(who, body) {
+      run = true;
+      g('#alf').hidden = true; g('#alrun').hidden = false; g('#alok').hidden = true; g('#alretry')?.remove();
+      const close = m.el.querySelector('.modal-foot [data-close]'); close.textContent = 'Stop';
+      const left = [...who]; const bad = []; const part = []; let ok = 0; let done = 0;
+      const show = () => { g('#alrun').innerHTML = `<p style="margin:0 0 10px"><b>Sending ${done} of ${who.length}</b></p><progress max="${who.length}" value="${done}" style="width:100%;height:12px;accent-color:var(--brand)"></progress><p class="small muted" style="margin:10px 0 0">Keep this window open until it finishes.</p>`; };
+      show();
+      const worker = async () => {
+        while (run && left.length) {
+          const a = left.shift(); const sm = body.sms && hasMobile(a);
+          if (!body.email && !sm) bad.push({ a, why: 'No Sri Lankan mobile number', final: true });
+          else {
+            try {
+              const x = await api(`/api/admin/agents/${a.id}/send`, { method: 'POST', body: { ...body, sms: sm } });
+              ok++;
+              if (x.email_error || x.sms_error) part.push({ a, why: `Sent by ${x.ways} only. ${x.email_error || x.sms_error}` });
+            } catch (ex) { bad.push({ a, why: ex.message }); }
+          }
+          done++;
+          if (run) show();
+        }
+      };
+      // Two at a time: quick enough, and gentle on Gmail and Dialog.
+      await Promise.all([worker(), worker()]);
+      if (!run) { if (left.length) toast(`Stopped. Sent to ${ok} of ${people(who.length)}.`, 'error'); return; }
+      run = false;
+      const rows = [...bad, ...part];
+      g('#alrun').innerHTML = `<p style="margin:0 0 10px"><b>Sent to ${ok} of ${people(who.length)}</b></p>${rows.length ? `<div class="list-rows">${rows.map((x) => `<div><div style="flex:1;min-width:0"><b>${esc(x.a.name)}</b><div class="small muted" style="overflow-wrap:anywhere">${esc(x.why)}</div></div></div>`).join('')}</div>` : '<p class="small muted" style="margin:0">Everyone got it.</p>'}`;
+      close.textContent = 'Close';
+      const again = bad.filter((x) => !x.final).map((x) => x.a);
+      if (again.length) {
+        close.insertAdjacentHTML('afterend', `<button type="button" class="btn primary" id="alretry">Try ${people(again.length)} again</button>`);
+        g('#alretry').onclick = () => go(again, body);
+      }
+    }
+    g('#alf').onsubmit = async (ev) => {
+      ev.preventDefault();
+      const who = picked(); const err = g('#alerr');
+      const body = { kind: g('#alk').value, text: g('#alt').value.trim(), email: g('#ale').checked, sms: g('#als').checked };
+      const max = body.sms ? 480 : 2000;
+      err.hidden = true;
+      if (body.kind === 'own' && (!body.text || body.text.length > max)) { err.textContent = body.text ? `The message is too long. Keep it under ${max} characters.` : 'Write a message first.'; err.hidden = false; return; }
+      const ways = [body.email && 'email', body.sms && `SMS (${smsCount()} SMS from your Dialog balance)`].filter(Boolean).join(' and ');
+      const ask = body.kind === 'signin' ? `${people(who.length)} will get a new temporary password by ${ways}. Their old passwords stop working.` : `Your message goes to ${people(who.length)} by ${ways}. It cannot be taken back.`;
+      if (!(await TN.confirmBox(ask, { title: `Send to ${people(who.length)}?`, okText: 'Yes, send', danger: body.kind === 'signin' }))) return;
+      go(who, body);
     };
   }
   const sendBtn = (a) => `<button type="button" class="btn sm ghost" data-send="${a.id}" aria-label="Send to ${esc(a.name)}">${icon('send', 'sm')}Send</button>`;

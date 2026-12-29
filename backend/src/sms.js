@@ -21,7 +21,7 @@ const REASONS = {
   2005: 'Dialog did not accept the phone number', 2009: 'Dialog did not accept the phone number (it may block SMS)',
   2006: 'This Dialog account is not allowed to send by URL. Ask Dialog to turn it on',
   2007: 'Dialog did not accept the key. Check DIALOG_ESMS_KEY', 2008: 'The Dialog account has no credit left',
-  2010: 'The Dialog package cannot be used for this', 2012: 'Dialog does not know the sender name. Check the capital letters in DIALOG_ESMS_MASK',
+  2010: 'The Dialog package cannot be used for this', 2012: 'Dialog does not know the sender name "{from}". In Vercel, set DIALOG_ESMS_MASK to an approved name from your Dialog eSMS account, with the same capital letters, then redeploy',
 };
 
 // Send one SMS to a Sri Lankan mobile (9 digits, like 771234567). Never throws: { sent: true } or { sent: false, error }.
@@ -40,7 +40,7 @@ async function sendSms(mobile, text) {
     const code = (await r.text()).trim().replace(/^"|"$/g, '');
     if (r.ok && code === '1') return { sent: true };
     console.error('SMS not sent. Dialog answered', r.status, /^\d{1,6}$/.test(code) ? code : '(not a code)');
-    return { sent: false, error: REASONS[code] || `Dialog could not send the SMS${/^\d{1,6}$/.test(code) ? ` (code ${code})` : ''}` };
+    return { sent: false, error: (REASONS[code] || '').replace('{from}', st.from) || `Dialog could not send the SMS${/^\d{1,6}$/.test(code) ? ` (code ${code})` : ''}` };
   } catch (e) {
     console.error('SMS not sent:', e.name);
     return { sent: false, error: 'Could not reach Dialog. Try again later' };

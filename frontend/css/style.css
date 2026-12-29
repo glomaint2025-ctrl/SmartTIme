@@ -2150,7 +2150,8 @@ td > .split-line { margin-top: 0; }
 .tn-mid::before { content: ''; position: absolute; left: 50%; top: 50%; width: min(1060px, 210vw); height: 680px; translate: -50% -50%; background: radial-gradient(closest-side, rgba(10, 31, 58, .88) 45%, rgba(10, 31, 58, .66) 68%, rgba(10, 31, 58, 0)); }
 .tn-mid > * { position: relative; }
 .tn-mid :is(form, button) { pointer-events: auto; }
-.tn-mid h1 { max-width: 8.5em; margin: 0; font-size: clamp(42px, 6.2vw, 84px); line-height: .98; }
+.tn-mid h1 { margin: 0; font-size: clamp(42px, 6.2vw, 84px); line-height: .98; }
+.tn-mid h1 span { display: block; }
 .tn-mid p { margin: 18px 0 26px; text-wrap: balance; font-size: 19px; color: #dfe8f7; }
 .tn-find { display: flex; align-items: center; gap: 6px; width: min(540px, calc(100vw - 32px)); padding: 6px; border-radius: 999px; background: #fff; }
 .tn-find:focus-within { outline: 4px solid rgba(220, 169, 79, .6); }
@@ -2378,6 +2379,8 @@ html:is([lang="si"], [lang="ta"]) :is(h1, h2, h3, h4) { line-height: 1.35; }
   html:is([lang="si"], [lang="ta"]) .btn { max-width: 100%; white-space: normal; line-height: 1.2; }
   html:is([lang="si"], [lang="ta"]) :is(h1, h2, h3, .qs-tabs span) { overflow-wrap: anywhere; }
   html[lang="ta"] .auth-main h1 { font-size: 24px; }
+  html[lang="ta"] .tn-mid h1 { font-size: 32px; }
+  html[lang="ta"] .store-page .nav-links a { padding: 0 2px; font-size: 12px; }
   html[lang="ta"] .qs-tabs button { min-width: 0; padding-inline: 4px; font-size: 13px; }
   html:is([lang="si"], [lang="ta"]) .card-title { flex-wrap: wrap; }
   html:is([lang="si"], [lang="ta"]) .site-footer .cols > div { min-width: 0; overflow-wrap: anywhere; }

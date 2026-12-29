@@ -166,5 +166,6 @@
     }
   }).observe(root, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ATTRS });
 
-  document.write(`<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=${FONT[lang]}:wght@400;500;600;700&display=swap"><script src="/js/words.js"><\/script>`);
+  const me = document.currentScript; // the server adds the address of words.js to our tag
+  document.write(`<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=${FONT[lang]}:wght@400;500;600;700&display=swap"><script src="${(me && me.dataset.words) || '/js/words.js'}"><\/script>`);
 })();

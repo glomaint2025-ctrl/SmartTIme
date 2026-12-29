@@ -22,7 +22,7 @@
 
     let cats, products;
     try {
-      [cats, { products }] = await Promise.all([TN.api('/api/categories'), TN.loadProducts()]);
+      [cats, { products }] = await Promise.all([TN.loadCategories(), TN.loadProducts()]);
     } catch (e) {
       grid.innerHTML = '<p class="muted">Products could not be loaded. Please refresh the page.</p>';
       TN.toast(e.message, 'error');
@@ -67,11 +67,11 @@
         b.setAttribute('aria-pressed', String(on));
       });
       const more = $('#more');
-      if (more) { more.hidden = list.length <= limit; more.firstElementChild.href = `/shop${query()}`; }
+      if (more) { more.hidden = list.length <= limit; more.firstElementChild.href = `/products${query()}`; }
     }
     const glide = document.startViewTransition && !matchMedia('(prefers-reduced-motion: reduce)').matches;
     function update(typing) {
-      if (useUrl) history.replaceState(null, '', `/shop${query()}`);
+      if (useUrl) history.replaceState(null, '', `/products${query()}`);
       if (glide && !typing) return document.startViewTransition(render).finished;
       render();
       return Promise.resolve();

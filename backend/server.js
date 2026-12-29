@@ -1313,7 +1313,7 @@ async function logProduct(log, a, b) {
   if (!a || !b) return;
   const name = b.p.name;
   if (a.p.name !== name) await log({ kind: 'products', what: 'Renamed a product', old: a.p.name, now: name });
-  if (a.p.active !== b.p.active) await log({ kind: 'products', what: `${b.p.active ? 'Showed' : 'Hid'} ${name} in the shop`, old: a.p.active ? 'Shown' : 'Hidden', now: b.p.active ? 'Shown' : 'Hidden' });
+  if (a.p.active !== b.p.active) await log({ kind: 'products', what: `${b.p.active ? 'Showed' : 'Hid'} ${name} on the site`, old: a.p.active ? 'Shown' : 'Hidden', now: b.p.active ? 'Shown' : 'Hidden' });
   const comm = async (pl) => (pl.commission_type === 'percent' ? `${pl.commission_value}%` : rupees(pl.commission_value));
   for (const pl of b.plans) {
     const o = a.plans.find((x) => x.id === pl.id);
@@ -1376,7 +1376,7 @@ route('PUT', '/api/admin/products/:id/active', { role: 'admin' }, async ({ param
   if (typeof body.active !== 'boolean') throw bad('Say if the product is shown or hidden');
   const r = await db.prepare(`UPDATE products SET active=?, updated_at=${NOW} WHERE id=?`).run(body.active ? 1 : 0, Number(params.id));
   if (!r.changes) throw new HttpError(404, 'Product not found');
-  await log({ kind: 'products', what: `${body.active ? 'Showed' : 'Hid'} ${await nameOf('products', Number(params.id))} in the shop`, now: body.active ? 'Shown' : 'Hidden' });
+  await log({ kind: 'products', what: `${body.active ? 'Showed' : 'Hid'} ${await nameOf('products', Number(params.id))} on the site`, now: body.active ? 'Shown' : 'Hidden' });
   return { ok: true };
 });
 route('DELETE', '/api/admin/products/:id', { role: 'admin' }, async ({ params, log }) => {
@@ -1384,7 +1384,7 @@ route('DELETE', '/api/admin/products/:id', { role: 'admin' }, async ({ params, l
   const name = await nameOf('products', id);
   if (await db.prepare('SELECT 1 FROM order_items WHERE product_id = ? LIMIT 1').get(id)) {
     await db.prepare('UPDATE products SET active = 0 WHERE id = ?').run(id);
-    await log({ kind: 'products', what: `Hid ${name} in the shop (it has orders, so it can't be deleted)`, now: 'Hidden' });
+    await log({ kind: 'products', what: `Hid ${name} on the site (it has orders, so it can't be deleted)`, now: 'Hidden' });
     return { ok: true, hidden: true };
   }
   const gone = await db.prepare('DELETE FROM products WHERE id = ?').run(id);
@@ -1781,7 +1781,8 @@ route('POST', '/api/admin/agents/:id/send', { role: 'admin' }, async ({ params, 
   const signin = body.kind === 'signin';
   if (signin && a.status !== 'active') throw bad(a.status === 'pending' ? 'Approve this agent first; the sign-in details go out then.' : 'This account is suspended. Set it to Active first.');
   const text = signin ? '' : str(body.text, { min: 1, max: bySms ? 480 : 2000, name: 'Message' });
-  if (!(await sec.countTry('agent-send', clientIp(req), { account: String(a.id), max: 100, accountMax: 5 }))) throw new HttpError(429, 'Too many messages. Please wait 15 minutes and try again.');
+  // "Send to all" in the admin panel calls this once for each agent, so the limit for one admin is high.
+  if (!(await sec.countTry('agent-send', clientIp(req), { account: String(a.id), max: 500, accountMax: 5 }))) throw new HttpError(429, 'Too many messages. Please wait 15 minutes and try again.');
   const pw = signin ? tempPassword() : '';
   const store = await storeName();
   // Sent first and saved after, so the old password keeps working when nothing could be sent.
@@ -2360,7 +2361,7 @@ const MIME = {
   '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp',
   '.ico': 'image/x-icon', '.json': 'application/json', '.woff2': 'font/woff2', '.mp4': 'video/mp4', '.webm': 'video/webm',
 };
-const PAGES = { '/': 'index.html', '/shop': 'shop/index.html', '/product': 'product.html', '/checkout': 'checkout.html', '/order': 'order.html',
+const PAGES = { '/': 'index.html', '/products': 'shop/index.html', '/shop': 'shop/index.html', '/product': 'product.html', '/checkout': 'checkout.html', '/order': 'order.html',
   '/track': 'track.html', '/login': 'login.html', '/register': 'register.html', '/agent': 'agent.html', '/admin': 'admin.html',
   '/reset': 'reset.html' };
 
@@ -2377,7 +2378,14 @@ function fileEtag(file, stat) {
   return tag;
 }
 
-function serveStatic(req, res, pathname) {
+// Pages ask for their scripts and styles by content (/js/common.js?v=abc), so browsers keep those files for good
+// and still get the new one straight after an update.
+const versionOf = (file) => { try { return fileEtag(file, fs.statSync(file)).replace(/[^\w-]/g, '').slice(0, 12); } catch { return ''; } };
+const versioned = (url) => { const v = versionOf(path.join(PUBLIC_DIR, url)); return v ? `${url}?v=${v}` : url; };
+const pageHtml = (file) => fs.readFileSync(file, 'utf8')
+  .replace(/(src|href)="(\/(?:js|css)\/[\w.-]+)"/g, (all, attr, url) => `${attr}="${versioned(url)}"${url === '/js/i18n.js' ? ` data-words="${versioned('/js/words.js')}"` : ''}`);
+
+function serveStatic(req, res, pathname, version = '') {
   let base = PUBLIC_DIR;
   let rel = PAGES[pathname] || pathname;
   if (pathname.startsWith('/uploads/')) { base = UPLOAD_DIR; rel = pathname.slice('/uploads/'.length); }
@@ -2387,15 +2395,25 @@ function serveStatic(req, res, pathname) {
   try { stat = fs.statSync(file); } catch { return false; }
   if (!stat.isFile()) return false;
   const ext = path.extname(file).toLowerCase();
-  const cache = base === UPLOAD_DIR ? 'public, max-age=86400' : 'no-cache';
-  // Browsers re-check site files on every visit. They are matched by a fingerprint of their contents (ETag), not by date:
+  const forGood = base === PUBLIC_DIR && version && version === versionOf(file);
+  const cache = base === UPLOAD_DIR ? 'public, max-age=86400' : forGood ? 'public, max-age=31536000, immutable' : 'no-cache';
+  // Vercel keeps a copy close to the visitor (only Vercel reads this header). A new deployment starts with an empty cache.
+  // A ?v= that does not match is never kept, or an old file could stay under the new address.
+  const cdn = base === UPLOAD_DIR || req.headers.range || ext === '.mp4' || ext === '.webm' || (version && !forGood) ? {}
+    : { 'Vercel-CDN-Cache-Control': forGood ? 'max-age=31536000' : 'max-age=600, stale-while-revalidate=86400' };
+  // Browsers re-check the other site files on every visit. They are matched by a fingerprint of their contents (ETag), not by date:
   // hosts like Vercel give every file the same old date, so a date check would keep showing the previous version.
-  const etag = fileEtag(file, stat);
-  const common = { 'Content-Type': MIME[ext] || 'application/octet-stream', 'Cache-Control': cache, ETag: etag,
+  const page = ext === '.html' && base === PUBLIC_DIR ? Buffer.from(pageHtml(file)) : null;
+  const etag = page ? `"${crypto.createHash('sha1').update(page).digest('base64url').slice(0, 20)}"` : fileEtag(file, stat);
+  const common = { ...cdn, 'Content-Type': MIME[ext] || 'application/octet-stream', 'Cache-Control': cache, ETag: etag,
     'X-Content-Type-Options': 'nosniff', 'Accept-Ranges': 'bytes' };
   if (req.headers['if-none-match'] === etag && !req.headers.range) {
-    res.writeHead(304, { 'Cache-Control': cache, ETag: etag });
+    res.writeHead(304, { ...cdn, 'Cache-Control': cache, ETag: etag });
     return res.end(), true;
+  }
+  if (page) {
+    res.writeHead(200, { ...common, 'Accept-Ranges': 'none', 'Content-Length': page.length });
+    return res.end(req.method === 'HEAD' ? undefined : page), true;
   }
   // Byte ranges let browsers seek inside videos.
   const m = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || '');
@@ -2465,7 +2483,7 @@ async function handler(req, res) {
   }
 
   if (!pathname.startsWith('/api/')) {
-    if ((req.method === 'GET' || req.method === 'HEAD') && serveStatic(req, res, pathname)) return;
+    if ((req.method === 'GET' || req.method === 'HEAD') && serveStatic(req, res, pathname, url.searchParams.get('v') || '')) return;
     res.writeHead(404, { 'Content-Type': 'text/html; charset=utf-8' });
     return res.end('<h1>404 - Page not found</h1><p><a href="/">Back to the store</a></p>');
   }

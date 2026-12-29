@@ -51,7 +51,7 @@
 
   // ------------------------------------------------------------ overview
   async function overview(view) {
-    shell.actions(`<a href="/shop" class="btn sm brand desktop-only">${icon('bag', 'sm')}Place an order</a>`);
+    shell.actions(`<a href="/products" class="btn sm brand desktop-only">${icon('bag', 'sm')}Place an order</a>`);
     const [d, contactList] = await Promise.all([api('/api/agent/dashboard'), api('/api/messages/contacts').catch(() => [])]);
     const s = d.stats;
     const ups = contactList.filter((c) => ['store', 'leader', 'main'].includes(c.role));
@@ -135,7 +135,7 @@
             <div class="ref-box"><code>${esc(refLink())}</code><button class="btn sm primary" data-copy="${esc(refLink())}">${icon('copy', 'sm')}Copy</button></div>
             <div class="row wrap-row">
               <a class="btn sm ghost" target="_blank" rel="noopener" href="${esc(waLink(`Software, websites and digital tools at ${settings.store_name}: ${refLink()}`))}">${icon('whatsapp', 'sm')}Share on WhatsApp</a>
-              <a class="btn sm ghost" href="/shop">${icon('bag', 'sm')}Order for a customer</a>
+              <a class="btn sm ghost" href="/products">${icon('bag', 'sm')}Order for a customer</a>
             </div>
           </div>
         </div>
@@ -218,7 +218,7 @@
 
   // ------------------------------------------------------------ orders
   async function orders(view) {
-    shell.actions(`<a href="/shop" class="btn sm brand">${icon('plus', 'sm')}<span class="desktop-only">New order</span></a>`);
+    shell.actions(`<a href="/products" class="btn sm brand">${icon('plus', 'sm')}<span class="desktop-only">New order</span></a>`);
     const list = await api('/api/agent/orders');
     let filter = '';
     const counts = list.reduce((m, o) => { m[o.status] = (m[o.status] || 0) + 1; return m; }, {});

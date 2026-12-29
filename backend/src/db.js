@@ -498,7 +498,7 @@ async function newAgentCode() {
 // ---------- settings ----------
 const DEFAULT_SETTINGS = {
   store_name: 'SmartTime',
-  tagline: 'Software, websites and digital tools. Delivered fast.',
+  tagline: 'Your Network. Your Business. Your Future.',
   currency: 'Rs.',
   whatsapp: '',
   hotline: '',
@@ -539,6 +539,8 @@ async function getSettings() {
   for (const r of await db.prepare('SELECT key, value FROM settings').all()) out[r.key] = r.value;
   // The shop was called TechNest / Gloma Nest before. A database that still has an old name shows SmartTime.
   if (out.store_name === 'TechNest' || out.store_name === 'Gloma Nest') out.store_name = 'SmartTime';
+  // Same for the first tagline, unless the admin typed their own.
+  if (out.tagline === 'Software, websites and digital tools. Delivered fast.') out.tagline = DEFAULT_SETTINGS.tagline;
   return out;
 }
 
