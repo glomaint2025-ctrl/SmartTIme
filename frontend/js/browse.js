@@ -72,8 +72,13 @@
     const glide = document.startViewTransition && !matchMedia('(prefers-reduced-motion: reduce)').matches;
     function update(typing) {
       if (useUrl) history.replaceState(null, '', `/shop${query()}`);
-      if (glide && !typing) document.startViewTransition(render); else render();
+      if (glide && !typing) return document.startViewTransition(render).finished;
+      render();
+      return Promise.resolve();
     }
+    // Home: the list is below the big search, so Search and the popular names go down to it.
+    const form = $('#find');
+    const goToList = () => $('#products .qs-head').scrollIntoView({ behavior: glide ? 'smooth' : 'auto' });
     input.addEventListener('input', TN.debounce(() => { state.q = input.value; state.category = ''; state.type = ''; update(true); }, 180));
     if (sort) sort.addEventListener('change', () => { state.sort = sort.value; update(); });
     document.addEventListener('click', (e) => {
@@ -84,8 +89,18 @@
       state.type = '';
       state.q = word ? word.dataset.find : '';
       input.value = state.q;
-      update();
+      const drawnAgain = update();
+      if (word && form) drawnAgain.then(goToList, goToList); // scrolling during the glide would be cut short
     });
+    if (form) {
+      form.addEventListener('submit', (e) => {
+        e.preventDefault();
+        state.q = input.value; state.category = ''; state.type = '';
+        update(true);
+        input.blur();
+        goToList();
+      });
+    }
     // Something may have been typed while the products were loading.
     state.q = input.value;
     render();

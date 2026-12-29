@@ -1,5 +1,5 @@
-/* The tunnel of pictures behind the big search on the home page. Each one is the main photo of a product
-   (the first photo added in Admin > Products) and opens its page. It stops when it is off screen, and stands still
+/* The tunnel of products behind the big search on the home page (and, smaller, on the shop page).
+   Each picture is the main photo of a real product and opens its page. It stops when it is off screen, and stands still
    for people who ask their device for less motion. */
 (function () {
   'use strict';
