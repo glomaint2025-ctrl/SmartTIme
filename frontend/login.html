@@ -30,6 +30,7 @@
       </button>
       <div class="auth-divider"><span>or sign in with email</span></div>
       <form id="form" novalidate>
+        <div class="notice" id="given" hidden style="padding:10px 12px"><div class="small">Your email and password are filled in. Press Sign in.</div></div>
         <label class="field"><span>Email</span><input class="input" name="email" type="email" autocomplete="username" placeholder="you@example.com" required></label>
         <label class="field"><span>Password</span><div class="pw-wrap"><input class="input" name="password" type="password" autocomplete="current-password" placeholder="Enter your password" required>
           <button type="button" data-pw aria-label="Show password"></button></div></label>
@@ -56,6 +57,16 @@
 <script>
 (async () => {
   const { icon, $, $$ } = TN;
+  // The link in an agent's SMS or email brings the email and temporary password after the # (see signInLink on the server).
+  // They are taken out of the address straight away, so they do not stay in the browser history.
+  let given = null;
+  if (location.hash.length > 1) {
+    try {
+      const x = location.hash.slice(1).split('/').map(decodeURIComponent);
+      if (x.length === 2 || x.length === 3) given = { email: `${x[0]}@${x.length === 3 ? x[1] : 'gmail.com'}`, password: x[x.length - 1] };
+    } catch { /* not a full link */ }
+    history.replaceState(null, '', location.pathname + location.search);
+  }
   TN.applyTheme(document.documentElement.getAttribute('data-theme'));
   TN.logoBuild($('#mark'), { form: true });
   $$('[data-pw]').forEach((b) => { b.innerHTML = icon('eye', 'sm'); b.onclick = () => { const i = b.previousElementSibling; const show = i.type === 'password'; i.type = show ? 'text' : 'password'; b.innerHTML = icon(show ? 'eyeOff' : 'eye', 'sm'); }; });
@@ -75,9 +86,17 @@
     $('#pwChangeForm').hidden = false;
     $('#pwChangeForm [name=new_password]').focus();
   }
-  if (me) {
+  // A link for another account than the one signed in on this phone shows the form.
+  if (me && !(given && given.email.toLowerCase() !== String(me.email).toLowerCase())) {
     if (me.must_change_password) showTempPwStep(me);
     else { location.replace(home(me)); return; }
+  }
+
+  if (given && !$('#form').hidden) {
+    const f = $('#form');
+    for (const k of ['email', 'password']) { f.elements[k].value = given[k]; f.elements[k].dispatchEvent(new Event('input', { bubbles: true })); }
+    $('#given').hidden = false;
+    $('#btn').focus();
   }
 
   const err = $('#err');

@@ -716,6 +716,17 @@ async function findToken(t) {
 }
 const storeName = async () => (await getSettings()).store_name || 'Store';
 
+// The sign-in page with the email and temporary password already typed in: /login#name/password (@gmail.com is left out
+// to keep the SMS short, any other address is name/domain/password). The part after # stays in the browser: it is never
+// sent to the server or written in its logs. The password is temporary and has to be changed at the first sign-in.
+function signInLink(u, pw) {
+  const safe = (t) => encodeURIComponent(t).replace(/[!'()*~.]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+  const at = u.email.lastIndexOf('@');
+  const domain = u.email.slice(at + 1);
+  const who = [u.email.slice(0, at), ...(domain.toLowerCase() === 'gmail.com' ? [] : [domain])].map((t) => safe(t).replace(/%2E/g, '.'));
+  return `${mail.siteUrl()}/login#${[...who, safe(pw)].join('/')}`;
+}
+
 // Welcome email for a new agent, sub-agent, or admin.
 // When tempPassword is provided, sends the sign-in link and temporary password (changed on first login).
 async function sendInvite(u, tempPassword = '') {
@@ -724,15 +735,15 @@ async function sendInvite(u, tempPassword = '') {
   const roleLabel = u.role === 'admin' ? 'an admin account' : u.parent_id ? 'a sub-agent account' : 'an agent account';
   const extra = u.role === 'agent' && u.agent_code ? mail.p(`Your agent code: <b>${mail.esc(u.agent_code)}</b>`) : '';
   if (tempPassword) {
+    const rows = [['Email', u.email], ['Temporary password', tempPassword], ...(u.role === 'agent' && u.agent_code ? [['Agent code', u.agent_code]] : [])];
     return mail.sendMail({
       to: u.email, fromName: store, subject: `Your ${store} account is ready`,
-      text: `Hi ${u.name},\n\n${store} created ${roleLabel} for you.\nSign-in email: ${u.email}\nTemporary password: ${tempPassword}\n${u.agent_code && u.role === 'agent' ? `Agent code: ${u.agent_code}\n` : ''}\nSign in here and change your password on first login:\n${loginUrl}`,
+      text: [`Hi ${u.name},`, '', `Here are your ${store} sign-in details.`, '', ...rows.map(([k, v]) => `${k}: ${v}`), '', 'Sign in (your email and password are already filled in):', signInLink(u, tempPassword), '', 'You choose your own password when you sign in.'].join('\n'),
       html: mail.layout(store, `Welcome, ${u.name.split(' ')[0]}!`,
-        mail.p(`${mail.esc(store)} created ${roleLabel} for you.`)
-        + mail.p(`Sign-in email: <b>${mail.esc(u.email)}</b><br>Temporary password: <b style="font-family:monospace;font-size:15px">${mail.esc(tempPassword)}</b>`)
-        + extra
-        + mail.p('Sign in using the button below. You will be asked to change this temporary password on your first login.')
-        + mail.button(loginUrl, 'Sign in to your account')),
+        mail.p(`Here are your ${mail.esc(store)} sign-in details.`)
+        + mail.details(rows)
+        + mail.button(signInLink(u, tempPassword), 'Sign in', false)
+        + mail.p('Your email and password are already filled in. You choose your own password when you sign in.')),
     });
   }
   const link = await newPasswordLink(u, 'invite');
@@ -1693,11 +1704,16 @@ function invitePassword(body, phone = '') {
   }
   return { pw, invite, bySms, tempPw: invite ? pw : '', mustChange };
 }
-// The SMS with an agent's sign-in details. It never says the email address, so the password alone is no use to a wrong number.
+// The SMS with an agent's sign-in details: email, temporary password and agent code, one on each line, and the filled-in link.
+// Whoever holds this phone can sign in with it, so the number has to be right.
 async function signInSms(u, pw, first) {
-  const site = mail.siteUrl().replace(/^https?:\/\//, '');
   const store = await storeName();
-  return sms.sendSms(lkMobile(u.phone), `${first ? `Your ${store} agent account is approved.` : `Your new ${store} sign-in details.`} Sign in with your email: ${site}/login Temporary password: ${pw}${u.agent_code ? ` Agent code: ${u.agent_code}` : ''}`);
+  const rows = [`Email: ${u.email}`, `Password: ${pw}`, ...(u.agent_code ? [`Agent code: ${u.agent_code}`] : [])];
+  const link = signInLink(u, pw).replace(/^https?:\/\//, '');
+  const title = first ? `${store} account approved` : `${store} sign-in details`;
+  const roomy = [title, '', ...rows, '', 'Sign in:', link].join('\n');
+  // One SMS holds 160 characters. A long email address leaves the empty lines out before it costs a second SMS.
+  return sms.sendSms(lkMobile(u.phone), roomy.length <= 160 ? roomy : [title, ...rows, link].join('\n'));
 }
 async function approvedSms(id, bySms, pw) {
   if (!bySms) return {};

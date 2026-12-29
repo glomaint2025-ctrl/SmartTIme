@@ -77,7 +77,9 @@ ${bodyHtml}
 </table></td></tr></table></body></html>`;
 }
 const p = (html) => `<p style="margin:0 0 12px;font-size:15px;line-height:1.55">${html}</p>`;
-const button = (href, label) => `<p style="margin:18px 0"><a href="${esc(href)}" style="display:inline-block;background:#0a1f3a;color:#ffffff;text-decoration:none;font-weight:bold;padding:12px 22px;border-radius:999px">${esc(label)}</a></p>
-<p style="margin:0 0 12px;font-size:12px;color:#6b7280;word-break:break-all">Or open this link: ${esc(href)}</p>`;
+const button = (href, label, showLink = true) => `<p style="margin:18px 0"><a href="${esc(href)}" style="display:inline-block;background:#0a1f3a;color:#ffffff;text-decoration:none;font-weight:bold;padding:12px 22px;border-radius:999px">${esc(label)}</a></p>${showLink ? `
+<p style="margin:0 0 12px;font-size:12px;color:#6b7280;word-break:break-all">Or open this link: ${esc(href)}</p>` : ''}`;
+// [[name, value]] in a box, one under the other.
+const details = (rows) => `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f3f4f6;border-radius:12px;padding:8px 16px;margin:0 0 6px">${rows.map(([k, v]) => `<tr><td style="padding:8px 0"><span style="font-size:12px;color:#6b7280">${esc(k)}</span><br><b style="font-size:16px;word-break:break-all">${esc(v)}</b></td></tr>`).join('')}</table>`;
 
-module.exports = { mailStatus, siteUrl, sendMail, layout, p, button, esc };
+module.exports = { mailStatus, siteUrl, sendMail, layout, p, button, details, esc };

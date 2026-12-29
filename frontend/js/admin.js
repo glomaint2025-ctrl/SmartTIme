@@ -1708,7 +1708,7 @@
       const own = g('#alk').value === 'own'; const who = picked(); const no = who.filter((a) => !hasMobile(a)).length;
       g('#alown').hidden = !own; g('#alsign').hidden = own;
       if (mi.configured) g('#alen').textContent = people(who.length);
-      if (si.configured) g('#alsn').textContent = `${people(who.length - no)}, costs ${smsCount()} SMS${no ? `. ${no} without a mobile number` : ''}`;
+      if (si.configured) g('#alsn').textContent = `${people(who.length - no)}, costs ${g('#alk').value === 'signin' ? 'about ' : ''}${smsCount()} SMS${no ? `. ${no} without a mobile number` : ''}`;
       g('#aln').textContent = `${g('#alt').value.trim().length} of ${g('#als').checked ? 480 : 2000} characters.${g('#als').checked && !plain() ? ' Sinhala, Tamil and special letters use more SMS.' : ''}`;
       g('#alok').disabled = !g('#ale').checked && !g('#als').checked;
       g('#alok').textContent = `Send to ${people(who.length)}`;
@@ -1757,7 +1757,7 @@
       const max = body.sms ? 480 : 2000;
       err.hidden = true;
       if (body.kind === 'own' && (!body.text || body.text.length > max)) { err.textContent = body.text ? `The message is too long. Keep it under ${max} characters.` : 'Write a message first.'; err.hidden = false; return; }
-      const ways = [body.email && 'email', body.sms && `SMS (${smsCount()} SMS from your Dialog balance)`].filter(Boolean).join(' and ');
+      const ways = [body.email && 'email', body.sms && `SMS (${body.kind === 'signin' ? 'about ' : ''}${smsCount()} SMS from your Dialog balance)`].filter(Boolean).join(' and ');
       const ask = body.kind === 'signin' ? `${people(who.length)} will get a new temporary password by ${ways}. Their old passwords stop working.` : `Your message goes to ${people(who.length)} by ${ways}. It cannot be taken back.`;
       if (!(await TN.confirmBox(ask, { title: `Send to ${people(who.length)}?`, okText: 'Yes, send', danger: body.kind === 'signin' }))) return;
       go(who, body);
