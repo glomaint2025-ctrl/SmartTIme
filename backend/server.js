@@ -2398,7 +2398,17 @@ function fileEtag(file, stat) {
 // and still get the new one straight after an update.
 const versionOf = (file) => { try { return fileEtag(file, fs.statSync(file)).replace(/[^\w-]/g, '').slice(0, 12); } catch { return ''; } };
 const versioned = (url) => { const v = versionOf(path.join(PUBLIC_DIR, url)); return v ? `${url}?v=${v}` : url; };
-const pageHtml = (file) => fs.readFileSync(file, 'utf8')
+// What WhatsApp, Messages and Facebook show when someone shares a link: the logo and one line. They need the full address.
+const shareTags = () => `<meta property="og:site_name" content="SmartTime">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="SmartTime">
+  <meta property="og:description" content="Your Network. Your Business. Your Future.">
+  <meta property="og:image" content="${mail.siteUrl()}/img/smarttime-share.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta name="twitter:card" content="summary_large_image">
+</head>`;
+const pageHtml = (file) => fs.readFileSync(file, 'utf8').replace('</head>', shareTags)
   .replace(/(src|href)="(\/(?:js|css)\/[\w.-]+)"/g, (all, attr, url) => `${attr}="${versioned(url)}"${url === '/js/i18n.js' ? ` data-words="${versioned('/js/words.js')}"` : ''}`);
 
 function serveStatic(req, res, pathname, version = '') {
