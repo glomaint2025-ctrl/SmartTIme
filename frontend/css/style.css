@@ -2267,6 +2267,9 @@ html:root body.lb-page { background: var(--navy); }
 .lb .auth-form > p.auth-foot-links { margin: 22px 0 0; font-size: 17px; }
 .lb .auth-form form { gap: 20px; }
 .lb .grid-2 { gap: 20px; }
+.phone-row { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; }
+.phone-row .field { flex: 1 1 150px; min-width: 0; }
+.phone-row .btn { flex: none; min-height: 48px; padding: 6px 16px; }
 .lb .card { margin: 0 0 34px; padding: 0; border: 0; border-radius: 0; background: none; box-shadow: none; }
 .lb .card h3 { margin: 0 0 6px; font-size: 25px; }
 .lb .card > p.muted { margin: 0 0 18px; color: var(--ink-2); font-size: 17px; }

@@ -361,7 +361,7 @@ route('GET', '/api/settings', async () => {
   return {
     store_name: s.store_name, tagline: s.tagline, currency: s.currency,
     whatsapp: s.whatsapp, hotline: s.hotline, bank_details: s.bank_details,
-    palette: PALETTES.includes(s.palette) ? s.palette : 'forest',
+    palette: PALETTES.includes(s.palette) ? s.palette : 'forest', phone_code: sms.smsStatus().configured,
   };
 });
 
@@ -610,16 +610,27 @@ async function sendPhoneCode(req, mobile) {
   if (await sec.oncePerHour('sms-failed')) await sec.writeLog(req, clientIp(req), { kind: 'users', what: 'A sign-up code could not be sent by SMS', now: out.error, level: 'warn' });
   throw new HttpError(503, 'The code could not be sent. Please try again later or contact the store.');
 }
-// Right code: it is used up. Each code allows 5 tries.
+// Each code allows 5 tries. Returns the function that uses the code up, called when everything else is fine too.
 async function checkPhoneCode(mobile, code) {
   const row = await db.prepare('UPDATE phone_codes SET tries = tries + 1 WHERE phone = ? AND tries < 5 AND at > ? RETURNING code_hash').get(mobile, Date.now() - CODE_MINUTES * 60000);
   if (!row) throw bad('This code no longer works. Ask for a new code.');
   if (row.code_hash !== codeHash(mobile, String(code).replace(/\D/g, ''))) throw bad('That code is not right. Check the SMS and try again.');
-  const used = await db.prepare('DELETE FROM phone_codes WHERE phone = ? AND code_hash = ?').run(mobile, row.code_hash);
-  if (!used.changes) throw bad('This code no longer works. Ask for a new code.');
+  return async () => {
+    const used = await db.prepare('DELETE FROM phone_codes WHERE phone = ? AND code_hash = ?').run(mobile, row.code_hash);
+    if (!used.changes) throw bad('This code no longer works. Ask for a new code.');
+  };
 }
 
-// With SMS set up, this is called twice: first without a code (one is sent to the phone), then again with it.
+// "Send code" next to the mobile number on the sign-up form.
+route('POST', '/api/auth/phone-code', async ({ body, req }) => {
+  if (!sms.smsStatus().configured) throw new HttpError(503, 'The code could not be sent. Please try again later or contact the store.');
+  const mobile = lkMobile(body.phone);
+  if (!mobile) throw bad('Please enter a valid mobile number');
+  await sendPhoneCode(req, mobile);
+  return { ok: true, phone: `0${mobile}` };
+});
+
+// With SMS set up, the code from the phone is needed.
 route('POST', '/api/auth/register', async ({ body, req, log }) => {
   const checkPhone = sms.smsStatus().configured;
   if (!checkPhone) checkRegistrationThrottle(clientIp(req));
@@ -633,9 +644,10 @@ route('POST', '/api/auth/register', async ({ body, req, log }) => {
   const city = str(body.city, { max: 60, name: 'City' });
   if (checkPhone) {
     phone = `0${mobile}`;
-    if (!body.code) await sendPhoneCode(req, mobile); else await checkPhoneCode(mobile, body.code);
+    if (!body.code) throw bad('Press "Send code" and enter the code from the SMS');
+    const useCode = await checkPhoneCode(mobile, body.code);
     if (await db.prepare('SELECT 1 FROM users WHERE lower(email) = lower(?)').get(email)) throw bad('An account with this email already exists');
-    if (!body.code) return { need_code: true, phone };
+    await useCode();
   }
   // No password here: the store's approval emails a temporary one, which is changed at the first sign in.
   const id = await createAgent({ name, email, phone, city, district, password: crypto.randomBytes(24).toString('base64url'), parent: null, status: 'pending' });

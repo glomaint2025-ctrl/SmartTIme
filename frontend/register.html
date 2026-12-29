@@ -24,10 +24,16 @@
       <h1>Turn your network into income</h1>
       <p class="muted">Become an agent and earn commission on every delivered order. The store reviews your application before you can sign in.</p>
       <form id="registerForm" novalidate>
-        <div class="grid-2">
-          <label class="field"><span>Full name</span><input class="input" name="name" autocomplete="name" maxlength="80" required></label>
+        <label class="field"><span>Full name</span><input class="input" name="name" autocomplete="name" maxlength="80" required></label>
+        <div class="phone-row">
           <label class="field"><span>Mobile number</span><input class="input" name="phone" type="tel" autocomplete="tel" maxlength="20" required placeholder="07X XXX XXXX"></label>
+          <button type="button" class="btn ghost" id="sendBtn" hidden>Send code</button>
         </div>
+        <div id="codeBox" hidden>
+          <p class="hint" id="codeText" role="status"></p>
+          <label class="field"><span>Code from the SMS</span><input class="input" name="code" id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="7" placeholder="000000"></label>
+        </div>
+        <div id="codeErr" class="form-error" role="alert" hidden></div>
         <label class="field"><span>Email</span><input class="input" name="email" type="email" autocomplete="email" maxlength="120" required><span class="hint">Your temporary password comes here after approval.</span></label>
         <div class="grid-2">
           <label class="field"><span>District</span><select class="select" name="district" required><option value="">Choose district</option></select></label>
@@ -35,16 +41,6 @@
         </div>
         <div id="err" class="form-error" hidden></div>
         <button class="btn primary lg block" id="submitBtn">Submit application</button>
-      </form>
-      <form id="codeForm" novalidate hidden>
-        <p id="codeText" role="status" style="margin-top:0"></p>
-        <label class="field"><span>Code from the SMS</span><input class="input" id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="7" required></label>
-        <div id="codeErr" class="form-error" role="alert" hidden></div>
-        <button class="btn primary lg block" id="codeBtn">Confirm</button>
-        <div class="row wrap-row" style="justify-content:center;gap:8px;margin-top:14px">
-          <button type="button" class="btn sm ghost" id="againBtn">Send a new code</button>
-          <button type="button" class="btn sm ghost" id="backBtn">Change my details</button>
-        </div>
       </form>
       <div id="success" class="notice" role="status" hidden>
         <div>Your application is waiting for approval. When the store approves it, you get an email with a temporary password. You choose your own password when you first sign in.</div>
@@ -65,57 +61,67 @@
   const s = await TN.loadSettings();
   document.title = `Become an agent | ${s.store_name}`;
   const form = $('#registerForm');
-  const codeForm = $('#codeForm');
-  const details = () => Object.fromEntries(new FormData(form));
-  const send = (more) => TN.api('/api/auth/register', { method: 'POST', body: { ...details(), ...more } });
+  const sendBtn = $('#sendBtn');
+  const code = $('#code');
   const fail = (box, ex) => { box.textContent = ex.message; box.hidden = false; };
-  const finish = () => { form.reset(); form.hidden = codeForm.hidden = true; $('#success').hidden = false; mark.done(); };
-  // A new SMS can be asked for after 30 seconds.
+  // The phone is checked with a code by SMS. (Off until the store connects its SMS account.)
+  const needCode = s.phone_code !== false;
+  sendBtn.hidden = !needCode;
+  const digits = () => form.elements.phone.value.replace(/\D/g, '').slice(-9);
+  let sentTo = '';
   let timer = 0;
-  const waitAgain = () => {
+  // A new SMS can be asked for after 30 seconds.
+  const wait = (left) => {
     clearTimeout(timer);
-    $('#againBtn').disabled = true;
-    timer = setTimeout(() => { $('#againBtn').disabled = false; }, 30000);
+    sendBtn.disabled = left > 0;
+    sendBtn.textContent = left > 0 ? `Wait ${left}s` : sentTo ? 'Send again' : 'Send code';
+    if (left > 0) timer = setTimeout(wait, 1000, left - 1);
   };
-  const askCode = (r) => {
-    form.hidden = true;
-    codeForm.hidden = false;
-    $('#codeText').textContent = `We sent a 6-digit code to ${r.phone}. It works for 10 minutes.`;
+  sendBtn.onclick = async () => {
     $('#codeErr').hidden = true;
-    $('#code').value = '';
-    $('#code').focus();
-    waitAgain();
+    const to = digits();
+    if (!form.elements.phone.reportValidity()) return;
+    TN.setBusy(sendBtn, true, 'Sending...');
+    let r = null;
+    try { r = await TN.api('/api/auth/phone-code', { method: 'POST', body: { phone: form.elements.phone.value } }); }
+    catch (ex) { fail($('#codeErr'), ex); }
+    TN.setBusy(sendBtn, false);
+    if (!r) return;
+    sentTo = to;
+    $('#codeText').textContent = `We sent a 6-digit code to ${r.phone}. It works for 10 minutes.`;
+    $('#codeBox').hidden = false;
+    code.value = '';
+    code.focus();
+    wait(30);
   };
+  // Another number needs its own code.
+  form.elements.phone.addEventListener('input', () => {
+    if (!sentTo || digits() === sentTo) return;
+    sentTo = '';
+    code.value = '';
+    $('#codeBox').hidden = $('#codeErr').hidden = true;
+    wait(0);
+  });
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
-    $('#err').hidden = true;
+    $('#err').hidden = $('#codeErr').hidden = true;
     if (!form.reportValidity()) return;
+    if (needCode && !code.value.trim()) {
+      fail($('#codeErr'), { message: sentTo ? 'Enter the code from the SMS' : 'Press "Send code" and enter the code from the SMS' });
+      (sentTo ? code : sendBtn).focus();
+      return;
+    }
     const btn = $('#submitBtn');
     TN.setBusy(btn, true, 'Submitting...');
-    try { const r = await send(); if (r.need_code) askCode(r); else finish(); }
-    catch (ex) { fail($('#err'), ex); }
+    try {
+      await TN.api('/api/auth/register', { method: 'POST', body: Object.fromEntries(new FormData(form)) });
+      form.reset();
+      form.hidden = true;
+      $('#success').hidden = false;
+      mark.done();
+    } catch (ex) { fail($('#err'), ex); }
     TN.setBusy(btn, false);
   });
-  codeForm.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    $('#codeErr').hidden = true;
-    if (!codeForm.reportValidity()) return;
-    const btn = $('#codeBtn');
-    TN.setBusy(btn, true, 'Checking...');
-    try { await send({ code: $('#code').value }); finish(); }
-    catch (ex) { fail($('#codeErr'), ex); }
-    TN.setBusy(btn, false);
-  });
-  $('#againBtn').onclick = async (e) => {
-    const btn = e.currentTarget;
-    $('#codeErr').hidden = true;
-    TN.setBusy(btn, true, 'Sending...');
-    let r = null;
-    try { r = await send(); } catch (ex) { fail($('#codeErr'), ex); }
-    TN.setBusy(btn, false);
-    if (r) askCode(r);
-  };
-  $('#backBtn').onclick = () => { codeForm.hidden = true; form.hidden = false; };
 })();
 </script>
 </body>
