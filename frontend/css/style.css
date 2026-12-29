@@ -2078,7 +2078,33 @@ td > .split-line { margin-top: 0; }
 @media (min-width: 900px) and (max-width: 1099px) { .store-page .header-search { display: none; } .store-page .header-actions { margin-left: auto; } .store-page .header-actions > a.mobile-only { display: inline-flex !important; } }
 
 /* search band */
+<<<<<<< Updated upstream
 .qs-top { position: relative; overflow: hidden; padding: 48px 0 52px; background: linear-gradient(115deg, #0a1f3a 35%, #17395f); color: #fff; }
+=======
+/* The navy light at the end of the tunnel. Used by every navy area. */
+:root { --tunnel: radial-gradient(circle at 50% 50%, #2b5288 0, #0f2a4d 38%, #071528 80%); --band: radial-gradient(ellipse 60% 190% at 50% 100%, #2b5288 0, #12305a 45%, #0a1f3a 100%); }
+.tn-hero { position: relative; display: grid; height: calc(100svh - var(--header-h)); min-height: 560px; max-height: 860px; overflow: hidden; perspective: 620px; background: var(--tunnel); color: #fff; }
+.tunnel { position: absolute; left: 50%; top: 50%; transform-style: preserve-3d; }
+.tunnel a { position: absolute; width: 270px; height: 169px; margin: -84px -135px; will-change: transform, opacity; }
+.tunnel .media { height: 100%; aspect-ratio: auto; border-radius: 12px; }
+.tunnel .media:not(.gen) { background: #12305a; } /* while the photo loads */
+.tunnel .media img { padding: 0; object-fit: cover; }
+.tn-mid { position: relative; display: grid; place-content: center; justify-items: center; padding: 20px; text-align: center; pointer-events: none; }
+.tn-mid::before { content: ''; position: absolute; left: 50%; top: 50%; width: min(1060px, 210vw); height: 680px; translate: -50% -50%; background: radial-gradient(closest-side, rgba(10, 31, 58, .88) 45%, rgba(10, 31, 58, .66) 68%, rgba(10, 31, 58, 0)); }
+.tn-mid > * { position: relative; }
+.tn-mid :is(form, button) { pointer-events: auto; }
+.tn-mid h1 { max-width: 8.5em; margin: 0; font-size: clamp(42px, 6.2vw, 84px); line-height: .98; }
+.tn-mid p { margin: 18px 0 26px; text-wrap: balance; font-size: 19px; color: #dfe8f7; }
+.tn-find { display: flex; align-items: center; gap: 6px; width: min(540px, calc(100vw - 32px)); padding: 6px; border-radius: 999px; background: #fff; }
+.tn-find:focus-within { outline: 4px solid rgba(220, 169, 79, .6); }
+.tn-find .qs-find { flex: 1; min-width: 0; }
+.tn-find .qs-find input, .tn-find .qs-find input:focus { height: 52px; padding: 0 8px 0 54px; border: 0; border-radius: 999px; outline: 0; font-size: 18px; }
+.tn-find .btn { height: 52px; padding: 0 26px; --b-bg: var(--gold); --b-ink: var(--gold-ink); color: var(--gold-ink); }
+.tn-mid .qs-popular { justify-content: center; }
+.tn-mid .qs-popular button { background: rgba(10, 31, 58, .9); }
+
+.qs-top { position: relative; overflow: hidden; padding: 48px 0 52px; background: var(--band); color: #fff; }
+>>>>>>> Stashed changes
 .qs-top .wrap { position: relative; }
 .qs-top .wrap::after { content: ''; position: absolute; top: 50%; right: 40px; width: 230px; aspect-ratio: 1022 / 965; background: url(/img/gloma-mark-light.svg) center / contain no-repeat; translate: 0 -50%; }
 @media (max-width: 1199px) { .qs-top .wrap::after { display: none; } }

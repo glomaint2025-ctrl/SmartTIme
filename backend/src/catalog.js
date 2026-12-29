@@ -94,19 +94,21 @@ const PRODUCTS = [
     plans: [['40 presets', 1900, 3500, 0, 'percent', 30]] },
 ];
 
+// Demo photos: free Unsplash photos, loaded from Unsplash. Replace them in Admin > Products.
+const demo = (id) => `https://images.unsplash.com/photo-${id}?w=1000&h=625&fit=crop&q=75&auto=format`;
 const PRODUCT_IMAGES = {
-  'CapCut Pro': '/img/products/capcut-pro.svg',
-  'Business Website': '/img/products/business-website.svg',
-  'Adobe Photoshop': '/img/products/adobe-photoshop.svg',
-  'Canva Pro': '/img/products/canva-pro.svg',
-  'Adobe Premiere Pro': '/img/products/adobe-premiere-pro.svg',
-  'Adobe Illustrator': '/img/products/adobe-illustrator.svg',
-  'Microsoft 365 Personal': '/img/products/microsoft-365.svg',
-  'Grammarly Premium': '/img/products/grammarly-premium.svg',
-  'Online Store Website': '/img/products/online-store-website.svg',
-  'Portfolio Website': '/img/products/portfolio-website.svg',
-  'Social Media Post Templates': '/img/products/social-templates.svg',
-  'Lightroom Presets Pack': '/img/products/lightroom-presets.svg',
+  'CapCut Pro': demo('1492619375914-88005aa9e8fb'),
+  'Business Website': demo('1678690832311-bb6e361989ca'),
+  'Adobe Photoshop': demo('1572044162444-ad60f128bdea'),
+  'Canva Pro': demo('1716471330463-f475b00f0506'),
+  'Adobe Premiere Pro': demo('1545254930-06c375090cbe'),
+  'Adobe Illustrator': demo('1603302576837-37561b2e2302'),
+  'Microsoft 365 Personal': demo('1585435465945-bef5a93f8849'),
+  'Grammarly Premium': demo('1499750310107-5fef28a66643'),
+  'Online Store Website': demo('1487014679447-9f8336841d58'),
+  'Portfolio Website': demo('1487338875411-8880f74114a2'),
+  'Social Media Post Templates': demo('1541462608143-67571c6738dd'),
+  'Lightroom Presets Pack': demo('1647565109698-2b72e115a239'),
 };
 
 // Insert products (and their categories, plans and sample keys). Returns the names that were added.
