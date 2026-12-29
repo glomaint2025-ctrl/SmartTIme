@@ -735,15 +735,17 @@ async function sendInvite(u, tempPassword = '') {
   const roleLabel = u.role === 'admin' ? 'an admin account' : u.parent_id ? 'a sub-agent account' : 'an agent account';
   const extra = u.role === 'agent' && u.agent_code ? mail.p(`Your agent code: <b>${mail.esc(u.agent_code)}</b>`) : '';
   if (tempPassword) {
+    const intro = `We are pleased to let you know that your ${store} account is ready. Please use the details below to sign in.`;
+    const safety = 'For your security, you will be asked to choose your own password when you sign in. Please do not share these details with anyone.';
     const rows = [['Email', u.email], ['Temporary password', tempPassword], ...(u.role === 'agent' && u.agent_code ? [['Agent code', u.agent_code]] : [])];
     return mail.sendMail({
       to: u.email, fromName: store, subject: `Your ${store} account is ready`,
-      text: [`Hi ${u.name},`, '', `Here are your ${store} sign-in details.`, '', ...rows.map(([k, v]) => `${k}: ${v}`), '', 'Sign in (your email and password are already filled in):', signInLink(u, tempPassword), '', 'You choose your own password when you sign in.'].join('\n'),
-      html: mail.layout(store, `Welcome, ${u.name.split(' ')[0]}!`,
-        mail.p(`Here are your ${mail.esc(store)} sign-in details.`)
+      text: [`Dear ${u.name},`, '', intro, '', ...rows.map(([k, v]) => `${k}: ${v}`), '', 'Sign in (your email and password are already filled in):', signInLink(u, tempPassword), '', safety].join('\n'),
+      html: mail.layout(store, `Your ${store} account is ready`,
+        mail.p(`Dear ${mail.esc(u.name)},`) + mail.p(mail.esc(intro))
         + mail.details(rows)
         + mail.button(signInLink(u, tempPassword), 'Sign in', false)
-        + mail.p('Your email and password are already filled in. You choose your own password when you sign in.')),
+        + mail.p(`Your email and password are already filled in. ${safety}`)),
     });
   }
   const link = await newPasswordLink(u, 'invite');
@@ -1708,13 +1710,22 @@ function invitePassword(body, phone = '') {
 // Whoever holds this phone can sign in with it, so the number has to be right.
 async function signInSms(u, pw, first) {
   const store = await storeName();
-  const rows = [`Email: ${u.email}`, `Password: ${pw}`, ...(u.agent_code ? [`Agent code: ${u.agent_code}`] : [])];
-  const link = signInLink(u, pw).replace(/^https?:\/\//, '');
-  const title = first ? `${store} account approved` : `${store} sign-in details`;
-  const roomy = [title, '', ...rows, '', 'Sign in:', link].join('\n');
-  // One SMS holds 160 characters. A long email address leaves the empty lines out before it costs a second SMS.
-  return sms.sendSms(lkMobile(u.phone), roomy.length <= 160 ? roomy : [title, ...rows, link].join('\n'));
+  const given = u.name.trim().split(/\s+/)[0];
+  // Sinhala or Tamil letters would more than double the price of the whole SMS.
+  const hello = `Dear ${plainSms(given) && given.length <= 20 ? given : 'Agent'},`;
+  const intro = first ? `Welcome to ${store}. Your agent account has been approved.` : `Here are your new ${store} sign-in details.`;
+  const rows = [`Email: ${u.email}`, `Password: ${pw}`, ...(u.agent_code ? [`Agent code: ${u.agent_code}`] : [])].join('\n');
+  const link = `Sign in here:\n${signInLink(u, pw).replace(/^https?:\/\//, '')}`;
+  const note = 'You will choose your own password when you sign in.';
+  const write = (...parts) => parts.join('\n\n') + sign;
+  const sign = await smsSign();
+  const full = write(hello, intro, rows, link, note);
+  // Two SMS hold 306 characters. The last line is left out when it would cost a third one.
+  return sms.sendSms(lkMobile(u.phone), full.length <= 306 ? full : write(hello, intro, rows, link));
 }
+const plainSms = (t) => /^[\n\r\x20-\x5f\x61-\x7e]*$/.test(t);
+// The company name, address and phone under an SMS.
+const smsSign = async () => { const by = (await mail.signedBy()).filter(plainSms); return by.length ? `\n\n${by.join('\n')}` : ''; };
 async function approvedSms(id, bySms, pw) {
   if (!bySms) return {};
   const u = await db.prepare('SELECT * FROM users WHERE id = ?').get(id);
@@ -1805,7 +1816,7 @@ route('POST', '/api/admin/agents/:id/send', { role: 'admin' }, async ({ params, 
   const [em, sm] = await Promise.all([
     !byEmail ? null : signin ? sendInvite(a, pw) : mail.sendMail({ to: a.email, fromName: store, subject: `Message from ${store}`, text,
       html: mail.layout(store, `Message from ${store}`, mail.p(mail.esc(text).replace(/\n/g, '<br>'))) }),
-    !bySms ? null : signin ? signInSms(a, pw, false) : sms.sendSms(mobile, text),
+    !bySms ? null : signin ? signInSms(a, pw, false) : sms.sendSms(mobile, text + await smsSign()),
   ]);
   const errors = { ...(em && !em.sent ? { email_error: em.error } : {}), ...(sm && !sm.sent ? { sms_error: sm.error } : {}) };
   const ways = [em && em.sent && 'email', sm && sm.sent && 'SMS'].filter(Boolean).join(' and ');
@@ -1895,7 +1906,7 @@ route('POST', '/api/admin/admins', { role: 'admin' }, async ({ body, log }) => {
 route('GET', '/api/admin/mail', { role: 'admin' }, async () => ({ ...mail.mailStatus(), site_url: mail.siteUrl() }));
 
 // SMS settings: is Dialog connected?
-route('GET', '/api/admin/sms', { role: 'admin' }, async () => sms.smsStatus());
+route('GET', '/api/admin/sms', { role: 'admin' }, async () => ({ ...sms.smsStatus(), sign: await smsSign() }));
 
 route('PUT', '/api/admin/admins/:id', { role: 'admin' }, async ({ body, params, user, req, log }) => {
   const id = Number(params.id);
@@ -2220,6 +2231,8 @@ route('PUT', '/api/admin/settings', { role: 'admin' }, async ({ body, user, req,
     currency: str(body.currency, { min: 1, max: 6, name: 'Currency' }),
     whatsapp: str(body.whatsapp, { max: 20, name: 'WhatsApp' }).replace(/[^\d]/g, ''),
     hotline: str(body.hotline, { max: 30, name: 'Hotline' }),
+    ...Object.fromEntries([['company', 60, 'Company name'], ['address', 100, 'Address'], ['contact_phone', 30, 'Contact number']]
+      .filter(([k]) => body[k] !== undefined).map(([k, max, name]) => [k, str(body[k], { max, name }).replace(/\s+/g, ' ')])),
     bank_details: str(body.bank_details, { max: 400, name: 'Bank details' }),
     palette: PALETTES.includes(body.palette) ? body.palette : ((await getSettings()).palette || 'forest'),
     team_parent_pct: String(num(body.team_parent_pct ?? 20, { min: 0, max: 90, name: 'Upline agent share' })),
@@ -2231,7 +2244,7 @@ route('PUT', '/api/admin/settings', { role: 'admin' }, async ({ body, user, req,
   const before = await getSettings();
   const up = db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value');
   await tx(async () => { for (const [k, v] of Object.entries(s)) await up.run(k, v); });
-  await logChanges(log, 'settings', '', { store_name: 'store name', tagline: 'tagline', currency: 'currency', whatsapp: 'WhatsApp number', hotline: 'hotline', palette: 'colour theme',
+  await logChanges(log, 'settings', '', { store_name: 'store name', tagline: 'tagline', currency: 'currency', whatsapp: 'WhatsApp number', hotline: 'hotline', company: 'company name', address: 'address', contact_phone: 'contact number', palette: 'colour theme',
     team_parent_pct: "team leader's share", team_grand_pct: "top leader's share", team_limit_l1: 'sub-agent limit of main agents', team_limit_l2: 'sub-agent limit of sub-agents' }, before, s,
   (k, v) => (/_pct$/.test(k) && v !== '' ? `${v}%` : v));
   if (s.bank_details !== (before.bank_details || '')) await bankChanged(req, user, log, 'the bank details shown to customers', before.bank_details, s.bank_details);

@@ -1653,8 +1653,9 @@
       const own = kind.value === 'own';
       $('#snown', m.el).hidden = !own; $('#snsign', m.el).hidden = own;
       const n = text.value.trim().length; const plain = !/[^\n\r\x20-\x5f\x61-\x7e]/.test(text.value); const max = sm.checked ? 480 : 2000;
-      const parts = n <= (plain ? 160 : 70) ? 1 : Math.ceil(n / (plain ? 153 : 67));
-      $('#snn', m.el).textContent = `${n} of ${max} characters.${sm.checked ? ` Costs ${parts} SMS.${plain ? '' : ' Sinhala, Tamil and special letters use more.'}` : ''}`;
+      const all = n + (si.sign || '').length; // the company name and number go under it
+      const parts = all <= (plain ? 160 : 70) ? 1 : Math.ceil(all / (plain ? 153 : 67));
+      $('#snn', m.el).textContent = `${n} of ${max} characters.${sm.checked ? ` Costs ${parts} SMS${si.sign ? ' with your company name and number' : ''}.${plain ? '' : ' Sinhala, Tamil and special letters use more.'}` : ''}`;
       $('#snok', m.el).disabled = !em.checked && !sm.checked;
     };
     $('#snf', m.el).addEventListener('input', draw); draw();
@@ -1700,8 +1701,8 @@
     const plain = () => !/[^\n\r\x20-\x5f\x61-\x7e]/.test(g('#alt').value);
     const picked = () => everyone.filter((a) => !g('#alw').value || a.level === Number(g('#alw').value));
     const smsCount = () => {
-      const n = g('#alt').value.trim().length;
-      const parts = g('#alk').value === 'signin' || n <= (plain() ? 160 : 70) ? 1 : Math.ceil(n / (plain() ? 153 : 67));
+      const n = g('#alt').value.trim().length + (si.sign || '').length;
+      const parts = g('#alk').value === 'signin' ? ((si.sign || '').length > 90 ? 3 : 2) : n <= (plain() ? 160 : 70) ? 1 : Math.ceil(n / (plain() ? 153 : 67));
       return parts * picked().filter(hasMobile).length;
     };
     const draw = () => {
@@ -2542,6 +2543,11 @@
         ${field('Tagline', `<input class="input" name="tagline" value="${esc(s.tagline)}" maxlength="100">`)}
         <div class="grid-2">${field('WhatsApp number', `<input class="input" name="whatsapp" value="${esc(s.whatsapp)}" placeholder="94771234567">`, '(with country code)')}
           ${field('Hotline', `<input class="input" name="hotline" value="${esc(s.hotline)}" placeholder="011 234 5678">`)}</div>
+        <div class="card" style="padding:16px"><h3 style="margin-bottom:6px">Name under emails and SMS</h3>
+          <p class="small muted" style="margin:0 0 12px">These lines go at the end of every email and of each SMS to an agent. Leave one empty to leave it out. Write them in English: a line in Sinhala or Tamil is left out of the SMS.</p>
+          <div class="grid-2">${field('Company name', `<input class="input" name="company" value="${esc(s.company)}" maxlength="60">`)}
+            ${field('Contact number', `<input class="input" name="contact_phone" value="${esc(s.contact_phone)}" maxlength="30">`)}</div>
+          <div style="margin-top:12px">${field('Address', `<input class="input" name="address" value="${esc(s.address)}" maxlength="100" placeholder="No. 1, Main Street, Colombo">`)}</div></div>
         ${field('Bank details for customers', `<textarea class="textarea" name="bank_details" placeholder="Account name&#10;Bank and branch&#10;Account number">${esc(s.bank_details)}</textarea>`, '(shown at checkout and on the order page)')}
         <div class="card" style="padding:16px"><h3 style="margin-bottom:6px">Agent teams</h3>
           <p class="small muted" style="margin:0 0 12px">When a sub-agent sells, part of their commission goes up to the agents above them. The customer price and your cost do not change.</p>
@@ -2691,10 +2697,10 @@
     $('#sf').addEventListener('submit', async (e) => {
       e.preventDefault();
       const f = e.target;
-      const body = Object.fromEntries(['store_name', 'currency', 'tagline', 'whatsapp', 'hotline', 'bank_details',
+      const body = Object.fromEntries(['store_name', 'currency', 'tagline', 'whatsapp', 'hotline', 'company', 'address', 'contact_phone', 'bank_details',
         'team_parent_pct', 'team_grand_pct', 'team_limit_l1', 'team_limit_l2'].map((k) => [k, f[k].value]));
       body.palette = f.palette.value;
-      try { await api('/api/admin/settings', { method: 'PUT', body }); toast('Settings saved'); TN.setCurrency(body.currency); TN.applyPalette(body.palette); savedPalette = body.palette; settings = { ...settings, ...body }; }
+      try { await api('/api/admin/settings', { method: 'PUT', body }); smsInfo = null; toast('Settings saved'); TN.setCurrency(body.currency); TN.applyPalette(body.palette); savedPalette = body.palette; settings = { ...settings, ...body }; }
       catch (ex) { toast(ex.message, 'error'); }
     });
     $('#pw').addEventListener('submit', async (e) => {

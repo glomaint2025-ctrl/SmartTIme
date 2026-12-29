@@ -38,10 +38,22 @@ function gmail() {
   return transport;
 }
 
+// Company name, address and phone from Settings, as lines. An email still goes out when they cannot be read.
+async function signedBy() {
+  try {
+    const s = await require('./db').getSettings();
+    return [s.company, s.address, s.contact_phone].map((x) => String(x || '').trim()).filter(Boolean);
+  } catch { return []; }
+}
+const SIGN = '<!--signed-->'; // where layout() leaves room for it
+
 // Send one email. Never throws: returns { sent: true } or { sent: false, error }.
 async function sendMail({ to, subject, text, html, fromName = 'Store' }) {
   const st = mailStatus();
   if (!st.configured) return { sent: false, error: 'Email sending is not set up' };
+  const by = await signedBy();
+  html = html && html.replace(SIGN, () => (by.length ? p(`Kind regards,<br><b>${esc(by[0])}</b>${by.slice(1).map((x) => `<br>${esc(x)}`).join('')}`) : ''));
+  text = text && by.length ? `${text}\n\nKind regards,\n${by.join('\n')}` : text;
   const name = String(fromName).replace(/["\r\n]/g, '').slice(0, 60) || 'Store';
   try {
     if (st.via === 'outbox') {
@@ -72,6 +84,7 @@ function layout(store, title, bodyHtml) {
 <tr><td style="padding:24px">
 <h1 style="margin:0 0 14px;font-size:20px;line-height:1.3">${esc(title)}</h1>
 ${bodyHtml}
+${SIGN}
 </td></tr>
 <tr><td style="padding:14px 24px;background:#f9fafb;color:#6b7280;font-size:12px">This email was sent by ${esc(store)}. If it was not meant for you, you can ignore it.</td></tr>
 </table></td></tr></table></body></html>`;
@@ -82,4 +95,4 @@ const button = (href, label, showLink = true) => `<p style="margin:18px 0"><a hr
 // [[name, value]] in a box, one under the other.
 const details = (rows) => `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f3f4f6;border-radius:12px;padding:8px 16px;margin:0 0 6px">${rows.map(([k, v]) => `<tr><td style="padding:8px 0"><span style="font-size:12px;color:#6b7280">${esc(k)}</span><br><b style="font-size:16px;word-break:break-all">${esc(v)}</b></td></tr>`).join('')}</table>`;
 
-module.exports = { mailStatus, siteUrl, sendMail, layout, p, button, details, esc };
+module.exports = { mailStatus, signedBy, siteUrl, sendMail, layout, p, button, details, esc };
