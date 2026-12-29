@@ -37,7 +37,7 @@
 <script>
 (async () => {
   const { esc, icon, $, money } = TN;
-  TN.logoBuild($('#mark'), { form: true });
+  TN.logoBuild($('#mark'));
   await TN.mountStore('track');
   const form = $('#form');
   const qs = new URLSearchParams(location.search);

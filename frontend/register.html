@@ -56,7 +56,7 @@
 (async () => {
   const { $, esc } = TN;
   TN.applyTheme(document.documentElement.getAttribute('data-theme'));
-  const mark = TN.logoBuild($('#mark'), { form: true });
+  const mark = TN.logoBuild($('#mark'));
   $('select[name="district"]').innerHTML += TN.DISTRICTS.map((d) => `<option value="${esc(d)}">${esc(d)}</option>`).join('');
   const s = await TN.loadSettings();
   document.title = `Become an agent | ${s.store_name}`;
