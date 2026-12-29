@@ -1310,7 +1310,8 @@
     // More filters: level, sales, balance, joined date, and sorting. "Everyone" lists every agent in one table.
     const af = { level: '', sales: '', balance: '', joined: '', joined_from: '', joined_to: '', sort: '' };
     let mode = TN.store.get('agentsMode') === 'all' ? 'all' : 'leaders';
-    view.innerHTML = `<div id="reqs"></div><div class="chips" id="chips" style="margin-bottom:14px"></div>
+    view.innerHTML = `<div id="reqs"></div><div class="chips" id="chips" style="margin-bottom:10px"></div>
+      <div class="chips" id="lvChips" style="margin-bottom:14px"></div>
       <div class="toolbar"><div class="input-group">${icon('search', 'sm')}<input class="input" id="q" type="search" placeholder="Search any agent: name, email, phone or code" aria-label="Search agents"></div>
         <label class="dist-filter">${icon('pin', 'sm')}<span class="sr-only">District</span><select class="select" id="dist" aria-label="Filter by district"></select></label>
         <div class="tt-switch" role="group" aria-label="Show"><button type="button" data-mode="leaders" aria-pressed="${mode === 'leaders'}">${icon('crown', 'sm')}Team leaders</button>
@@ -1344,6 +1345,18 @@
       const b = e.target.closest('[data-mode]'); if (!b) return;
       mode = b.dataset.mode; TN.store.set('agentsMode', mode);
       $$('[data-mode]', view).forEach((x) => x.setAttribute('aria-pressed', String(x.dataset.mode === mode)));
+      render();
+    });
+    $('#lvChips').addEventListener('click', (e) => {
+      const b = e.target.closest('[data-lv]'); if (!b) return;
+      af.level = b.dataset.lv;
+      if (af.level && mode !== 'all') {
+        mode = 'all'; TN.store.set('agentsMode', mode);
+        $$('[data-mode]', view).forEach((x) => x.setAttribute('aria-pressed', String(x.dataset.mode === mode)));
+      }
+      const sel = $('#afbox [data-k="level"]');
+      if (sel) sel.value = af.level;
+      if (afb && afb.sync) afb.sync();
       render();
     });
     const reload = async () => { list = await api('/api/admin/agents'); render(); refreshBadges(); };
@@ -1435,6 +1448,8 @@
       const teamHas = (r, f) => statusOk(r, f) || teamOf.get(r.id).some((a) => statusOk(a, f));
       $('#chips').innerHTML = [['', 'All'], ['pending', 'Waiting approval'], ['active', 'Active'], ['suspended', 'Suspended']]
         .map(([k, l]) => `<button class="chip ${filter === k ? 'active' : ''}" data-f="${k}">${l} <span class="count">${roots.filter((r) => teamHas(r, k)).length}</span></button>`).join('');
+      $('#lvChips').innerHTML = [['', 'All levels', list.length], ['1', 'Main agents', list.filter((a) => a.level === 1).length], ['2', 'Sub-agents', list.filter((a) => a.level === 2).length], ['3', 'Sub-sub-agents', list.filter((a) => a.level === 3).length]]
+        .map(([k, l, n]) => `<button type="button" class="chip ${af.level === k ? 'active' : ''}" data-lv="${k}">${k ? `<i class="lv-dot lv-${k}"></i>` : ''}${l} <span class="count">${n}</span></button>`).join('');
       // District list with how many agents (any level) are in each; districts with nobody yet come last.
       const perDist = new Map();
       for (const a of list) if (a.district) perDist.set(a.district, (perDist.get(a.district) || 0) + 1);
@@ -2309,12 +2324,14 @@
   async function settingsView(view) {
     const s = await api('/api/admin/settings');
     savedPalette = s.palette || 'forest';
+    const curPal = PALETTE_LIST.find(([k]) => k === (s.palette || 'forest')) || PALETTE_LIST[0];
+    const palSummary = ([k, label, a, b, c]) => `<span class="pal-sw"><i style="background:${a}"></i><i style="background:${b}"></i><i style="background:${c}"></i></span><span><b>${esc(label)}</b><small class="muted" style="display:block">Applied across your store &amp; dashboards</small></span>`;
     view.innerHTML = `<div class="dash-grid" style="margin-top:0">
       <form class="card" id="sf"><h3>Store</h3><div class="form-grid">
-        <div class="field"><span>Colour theme <span class="hint">(changes the whole site; you see it right away, Save to keep it)</span></span>
-          <div class="palette-grid" id="palGrid">${PALETTE_LIST.map(([k, label, a, b, c]) => `<label class="pal-opt">
-            <input type="radio" name="palette" value="${k}" ${(s.palette || 'forest') === k ? 'checked' : ''}>
-            <span class="pal-sw"><i style="background:${a}"></i><i style="background:${b}"></i><i style="background:${c}"></i></span><b>${label}</b></label>`).join('')}</div></div>
+        <div class="field"><span>Colour theme <span class="hint">(customise your store's accent &amp; brand colours)</span></span>
+          <input type="hidden" name="palette" id="palInput" value="${esc(curPal[0])}">
+          <div class="theme-bar"><div class="theme-bar-info" id="palPreview">${palSummary(curPal)}</div>
+            <button type="button" class="btn sm ghost" id="pickTheme">${icon('palette', 'sm')}Change theme</button></div></div>
         <div class="grid-2">${field('Store name', `<input class="input" name="store_name" value="${esc(s.store_name)}" maxlength="40">`)}
           ${field('Currency symbol', `<input class="input" name="currency" value="${esc(s.currency)}" maxlength="6">`)}</div>
         ${field('Tagline', `<input class="input" name="tagline" value="${esc(s.tagline)}" maxlength="100">`)}
@@ -2434,7 +2451,29 @@
       try { await api(`/api/admin/admins/${x.id}`, { method: 'DELETE' }); toast('Admin removed'); admins = await loadAdmins(); }
       catch (ex) { toast(ex.message, 'error'); }
     });
-    $('#palGrid').addEventListener('change', (e) => { if (e.target.name === 'palette') TN.applyPalette(e.target.value); });
+    $('#pickTheme').onclick = () => {
+      const before = $('#palInput').value;
+      let picked = before;
+      const m = TN.modal({
+        title: 'Choose colour theme',
+        body: `<p class="small muted" style="margin:0 0 14px">Pick a colour palette to preview it across the site. Click <b>Save settings</b> afterwards to keep it.</p>
+          <div class="palette-grid" id="palModalGrid">${PALETTE_LIST.map(([k, label, a, b, c]) => `<label class="pal-opt">
+            <input type="radio" name="mpal" value="${k}" ${before === k ? 'checked' : ''}>
+            <span class="pal-sw"><i style="background:${a}"></i><i style="background:${b}"></i><i style="background:${c}"></i></span><b>${esc(label)}</b></label>`).join('')}</div>`,
+        foot: '<button type="button" class="btn ghost" id="palCancel">Cancel</button><button type="button" class="btn primary" id="palApply">Apply theme</button>',
+      });
+      $('#palModalGrid', m.el).addEventListener('change', (e) => {
+        if (e.target.name === 'mpal') { picked = e.target.value; TN.applyPalette(picked); }
+      });
+      $('#palCancel', m.el).onclick = () => { TN.applyPalette(before); m.close(); };
+      $('#palApply', m.el).onclick = () => {
+        const pal = PALETTE_LIST.find(([k]) => k === picked) || PALETTE_LIST[0];
+        $('#palInput').value = pal[0];
+        $('#palPreview').innerHTML = palSummary(pal);
+        TN.applyPalette(pal[0]);
+        m.close();
+      };
+    };
     const teamExample = () => {
       const f = $('#sf');
       const p1 = Math.max(0, Number(f.team_parent_pct.value) || 0);

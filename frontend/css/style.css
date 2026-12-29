@@ -1563,9 +1563,12 @@ td > .split-line { margin-top: 0; }
 }
 
 /* colour theme picker (Admin -> Settings) */
-.palette-grid { display: grid; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
-.pal-opt { position: relative; display: flex; align-items: center; gap: 10px; padding: 10px 12px; border: 1.5px solid var(--line-2); border-radius: 14px; cursor: pointer; background: var(--surface); transition: border-color .15s, background .15s, transform .15s; }
-.pal-opt:hover { transform: translateY(-1px); }
+.theme-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface-2); flex-wrap: wrap; }
+.theme-bar-info { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.theme-bar-info b { font-size: 14px; }
+.palette-grid { display: grid; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); }
+.pal-opt { position: relative; display: flex; align-items: center; gap: 10px; padding: 12px 14px; border: 1.5px solid var(--line-2); border-radius: 14px; cursor: pointer; background: var(--surface); transition: border-color .15s, background .15s, transform .15s, box-shadow .15s; }
+.pal-opt:hover { transform: translateY(-1px); box-shadow: var(--shadow-sm); }
 .pal-opt input { position: absolute; opacity: 0; pointer-events: none; }
 .pal-opt:has(input:checked) { border-color: var(--brand); background: var(--brand-soft); }
 .pal-opt:has(input:focus-visible) { outline: 2px solid var(--brand); outline-offset: 2px; }
