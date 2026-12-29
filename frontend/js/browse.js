@@ -29,8 +29,8 @@
       return;
     }
     cats = cats.filter((c) => products.some((p) => p.category_slug === c.slug));
-    $('#tabs').innerHTML = [{ slug: '', icon: 'grid', label: 'All' }, ...cats.map((c) => ({ slug: c.slug, icon: c.icon, label: plainName(c) }))]
-      .map((c, i) => `<button type="button" data-cat="${esc(c.slug)}" style="--i:${i}">${icon(c.icon)}<span>${esc(c.label)}</span></button>`).join('');
+    $('#tabs').innerHTML = [{ slug: '', icon: 'grid', label: 'All' }, ...cats.map((c) => ({ slug: c.slug, icon: c.icon === 'grid' ? 'download' : c.icon, label: plainName(c) }))] // the grid icon is for All
+      .map((c, i) => `<button type="button" data-cat="${esc(c.slug)}" style="--i:${i}"><i>${icon(c.icon)}</i><span>${esc(c.label)}</span></button>`).join('');
     const popular = products.filter((p) => p.in_stock).sort((a, b) => b.featured - a.featured).slice(0, 4);
     $('#popular').innerHTML = popular.length ? `<span>Popular:</span>${popular.map((p) => `<button type="button" data-find="${esc(p.name)}">${esc(p.name)}</button>`).join('')}` : '';
 
@@ -43,7 +43,7 @@
     function render() {
       const q = state.q.trim().toLowerCase();
       const list = products.filter((p) => (!state.type || p.type === state.type) && (!state.category || p.category_slug === state.category)
-        && (!q || `${p.name} ${p.brand} ${p.category_name} ${p.tagline}`.toLowerCase().includes(q)));
+        && (!q || `${p.name} ${p.brand} ${p.category_name} ${p.tagline} ${p.find || ''}`.toLowerCase().includes(q)));
       if (state.sort === 'price_asc') list.sort((a, b) => a.from_price - b.from_price);
       else if (state.sort === 'price_desc') list.sort((a, b) => b.from_price - a.from_price);
       else if (state.sort === 'newest') list.sort((a, b) => b.id - a.id);

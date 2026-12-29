@@ -10,6 +10,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700;800&family=Montserrat:wght@500;600;700&family=Bricolage+Grotesque:opsz,wght@12..96,600..800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/css/style.css">
+  <script src="/js/i18n.js"></script>
   <script>try{var t=JSON.parse(localStorage.getItem('theme'));document.documentElement.setAttribute('data-theme',t||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'))}catch(e){}try{var pl=JSON.parse(localStorage.getItem('palette'));if(pl)document.documentElement.setAttribute('data-palette',pl)}catch(e){}</script>
 </head>
 <body class="auth-page">
@@ -25,6 +26,7 @@
   <div class="auth-main">
     <div class="top">
       <a href="/" class="logo auth-brand-logo" aria-label="SmartTime home"><span class="gn"><i class="gn-mark"></i><span class="gn-word">SmartTime</span></span></a>
+      <div data-lang-slot></div>
       <button class="btn icon-btn ghost" style="border:0" data-theme-icon data-toggle-theme aria-label="Toggle dark mode"></button>
     </div>
     <div class="auth-form auth-card" id="box"><div class="skel" style="height:220px;border-radius:18px"></div></div>

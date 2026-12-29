@@ -101,6 +101,7 @@ async function tx(fn) {
 
 // ---------- schema ----------
 const T = sqlTime.NOW;
+const ADD_WORDS = "ALTER TABLE products ADD COLUMN IF NOT EXISTS words TEXT NOT NULL DEFAULT '{}'";
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS users (
   id SERIAL PRIMARY KEY,
@@ -161,6 +162,8 @@ CREATE TABLE IF NOT EXISTS products (
   created_at TEXT NOT NULL DEFAULT (${T}),
   updated_at TEXT NOT NULL DEFAULT (${T})
 );
+-- The same texts in Sinhala and Tamil: {"si":{"tagline","description","features","requirements_prompt"},"ta":{...}}.
+${ADD_WORDS};
 CREATE INDEX IF NOT EXISTS idx_products_cat ON products(category_id);
 CREATE TABLE IF NOT EXISTS plans (
   id SERIAL PRIMARY KEY,
@@ -385,6 +388,10 @@ function init() {
       } catch (e) {
         // Only fall through to schema creation if the table does not exist yet (42P01); rethrow connection/auth errors.
         if (e.code !== '42P01') throw e;
+      }
+      if (ready) {
+        // Columns added after the online database was made (42703 = the column is not there yet).
+        try { await query('SELECT words FROM products LIMIT 1'); } catch (e) { if (e.code !== '42703') throw e; await query(ADD_WORDS); }
       }
     }
     if (!ready) {

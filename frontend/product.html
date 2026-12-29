@@ -9,6 +9,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700;800&family=Montserrat:wght@500;600;700&family=Bricolage+Grotesque:opsz,wght@12..96,600..800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/css/style.css">
+  <script src="/js/i18n.js"></script>
   <script>try{var t=JSON.parse(localStorage.getItem('theme'));document.documentElement.setAttribute('data-theme',t||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'))}catch(e){}try{var pl=JSON.parse(localStorage.getItem('palette'));if(pl)document.documentElement.setAttribute('data-palette',pl)}catch(e){}</script>
 </head>
 <body class="store-page pdp-page">
@@ -38,7 +39,8 @@
     $('#pdp').innerHTML = `<div class="empty" style="grid-column:1/-1"><div class="ei">${icon('search', 'lg')}</div><b>Product not found</b>It may have been removed.<br><br><a href="/shop" class="btn primary">Browse products</a></div>`;
     return;
   }
-  const p = data.product;
+  const p = TN.inMyLanguage(data.product);
+  data.related = data.related.map(TN.inMyLanguage);
   document.title = `${p.name} | ${settings.store_name}`;
   const isWeb = p.type === 'website';
   const firstOpen = p.plans.find((pl) => pl.available === null || pl.available > 0) || p.plans[0];

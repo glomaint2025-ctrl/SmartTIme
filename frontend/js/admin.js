@@ -751,6 +751,7 @@
   }
 
   const LENGTHS = ['1 Month', '2 Months', '3 Months', '6 Months', '1 Year', '2 Years', 'Lifetime'];
+  const WORD_LANGS = [['si', 'සිංහල', 'Sinhala'], ['ta', 'தமிழ்', 'Tamil']];
   const TYPE_DEFAULTS = {
     software: { delivery_mode: 'auto', delivery_time: 'Right after your payment is confirmed', plans: [['1 Month'], ['1 Year']] },
     website: { delivery_mode: 'manual', delivery_time: '5–7 working days after payment', plans: [['Standard']],
@@ -818,6 +819,21 @@
                 ${field('What you get', `<textarea class="textarea" name="features" maxlength="3000" placeholder="One per line&#10;All Pro effects&#10;Setup help on WhatsApp">${esc(p.features.join('\n'))}</textarea>`, '(one per line, shown with a tick)')}
                 <div class="field"><span>Details table <span class="hint">(e.g. Platform: Windows, Mac)</span></span><div id="specs" class="stack"></div>
                   <button type="button" class="btn sm ghost" id="addSpec" style="width:max-content">${icon('plus', 'sm')}Add detail</button></div>
+              </div>
+            </section>
+            <section class="product-form-card" id="product-words">
+              <header class="product-form-card-head"><span class="product-form-icon">${icon('globe')}</span><div><b>Sinhala and Tamil</b><small>Shown when a customer picks that language. Empty boxes show the English text.</small></div></header>
+              <div class="product-form-fields">
+                <div class="seg" id="wordSeg">${WORD_LANGS.map(([k, own, en], i) => `<label><input type="radio" name="word_lang" value="${k}" ${i ? '' : 'checked'} aria-label="${en}"><span lang="${k}">${own} <small data-word-count="${k}"></small></span></label>`).join('')}</div>
+                ${WORD_LANGS.map(([k, , en], i) => {
+                  const w = (p.words && p.words[k]) || {};
+                  return `<div class="product-form-fields" lang="${k}" data-words="${k}" ${i ? 'hidden' : ''}>
+                    ${field(`Short description in ${en}`, `<input class="input" data-w="tagline" value="${esc(w.tagline || '')}" maxlength="200">`)}
+                    ${field(`Product description in ${en}`, `<textarea class="textarea" data-w="description" maxlength="6000" style="min-height:110px">${esc(w.description || '')}</textarea>`)}
+                    ${field(`What you get in ${en}`, `<textarea class="textarea" data-w="features" maxlength="4000">${esc((w.features || []).join('\n'))}</textarea>`, '(one per line)')}
+                    <div data-word-ask>${field(`Questions at checkout in ${en}`, `<textarea class="textarea" data-w="requirements_prompt" maxlength="800" style="min-height:56px">${esc(w.requirements_prompt || '')}</textarea>`)}</div>
+                  </div>`;
+                }).join('')}
               </div>
             </section>
           </div>
@@ -894,6 +910,7 @@
         d.plans.forEach(([name]) => addPlan({ name, commission_type: 'percent', commission_value: 10 }));
       }
       if (typeof modeHelp === 'function') modeHelp();
+      updateWords();
     };
     catSelect.addEventListener('change', () => {
       if (catSelect.value === '__new__') {
@@ -962,6 +979,22 @@
     f.addEventListener('input', updateProductPreview);
     f.addEventListener('change', updateProductPreview);
     updateProductPreview();
+
+    // --- Sinhala and Tamil: the English text shows faintly in each empty box, so it is clear what to translate
+    const wordBox = (k, name) => $(`[data-words=${k}] [data-w=${name}]`, m.el);
+    function updateWords() {
+      const ask = !!f.requirements_prompt.value.trim();
+      const names = ['tagline', 'description', 'features', ...(ask ? ['requirements_prompt'] : [])].filter((n) => f[n].value.trim());
+      for (const [k] of WORD_LANGS) {
+        $(`[data-words=${k}]`, m.el).hidden = f.word_lang.value !== k;
+        $(`[data-words=${k}] [data-word-ask]`, m.el).hidden = !ask;
+        for (const n of ['tagline', 'description', 'features', 'requirements_prompt']) wordBox(k, n).placeholder = f[n].value.trim();
+        $(`[data-word-count=${k}]`, m.el).textContent = `${names.filter((n) => wordBox(k, n).value.trim()).length}/${names.length}`;
+      }
+    }
+    f.addEventListener('input', updateWords);
+    f.addEventListener('change', updateWords);
+    updateWords();
 
     // --- photos (drag & drop + browse + URL)
     async function uploadImageFiles(fileList) {
@@ -1163,6 +1196,10 @@
         features: f.features.value.split('\n').map((s) => s.trim()).filter(Boolean),
         specs: $$('.spec-row', specBox).map((r) => ({ k: r.querySelector('[data-k]').value.trim(), v: r.querySelector('[data-v]').value.trim() })).filter((s) => s.k && s.v),
         delivery_mode: f.delivery_mode.value, delivery_time: f.delivery_time.value, requirements_prompt: f.requirements_prompt.value,
+        words: Object.fromEntries(WORD_LANGS.map(([k]) => [k, {
+          tagline: wordBox(k, 'tagline').value, description: wordBox(k, 'description').value,
+          features: wordBox(k, 'features').value.split('\n').map((s) => s.trim()).filter(Boolean), requirements_prompt: wordBox(k, 'requirements_prompt').value,
+        }])),
         featured: f.featured.checked, active: !isDraft && f.active.checked,
         plans: $$('.plan-row', planBox).map((r) => {
           const g = (k) => r.querySelector(`[data-f=${k}]`).value;

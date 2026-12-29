@@ -285,7 +285,7 @@ function baseProduct(p) {
     features: pj(p.features, []), specs: pj(p.specs, []), images: pj(p.images, []), video: p.video,
     delivery_mode: p.delivery_mode, delivery_time: p.delivery_time, requirements_prompt: p.requirements_prompt,
     category_id: p.category_id, category_name: p.category_name, category_slug: p.category_slug, category_icon: p.category_icon,
-    featured: !!p.featured,
+    featured: !!p.featured, words: pj(p.words, {}),
   };
 }
 function publicProduct(p, plans, agent, ovs, counts) {
@@ -1073,6 +1073,23 @@ const VIDEO_RE = /^((\/uploads|\/api\/files)\/[\w.-]+\.(mp4|webm)|https:\/\/(www
 const SITE_IMAGE_RE = /^\/img\/products\/[a-z0-9-]+\.(svg|png|jpe?g|webp)$/i;
 const IMAGE_RE = /^((\/uploads|\/api\/files)\/[\w.-]+|https:\/\/[^\s"'<>]+)$/;
 
+// The texts in Sinhala (si) and Tamil (ta). Empty ones are left out, so the store shows the English text for them.
+function productWords(w) {
+  const out = {};
+  for (const [lang, label] of [['si', 'Sinhala'], ['ta', 'Tamil']]) {
+    const x = w[lang] || {};
+    const t = {
+      tagline: str(x.tagline, { max: 200, name: `${label} short description` }),
+      description: str(x.description, { max: 6000, name: `${label} description` }),
+      features: (Array.isArray(x.features) ? x.features : []).slice(0, 20).map((f) => str(f, { max: 200, name: `${label} "What you get" line` })).filter(Boolean),
+      requirements_prompt: str(x.requirements_prompt, { max: 800, name: `${label} questions for the customer` }),
+    };
+    for (const k of Object.keys(t)) if (!t[k].length) delete t[k];
+    if (Object.keys(t).length) out[lang] = t;
+  }
+  return JSON.stringify(out);
+}
+
 function productInput(b) {
   const type = TYPES.includes(b.type) ? b.type : 'software';
   const out = {
@@ -1089,6 +1106,8 @@ function productInput(b) {
     featured: b.featured ? 1 : 0,
     active: b.active === false || b.active === 0 ? 0 : 1,
   };
+  // Not sent (an admin page opened before this existed) = keep what is saved.
+  out.words = b.words && typeof b.words === 'object' ? productWords(b.words) : null;
   if (out.video && !VIDEO_RE.test(out.video)) throw bad('Video must be an uploaded MP4/WebM, a YouTube or Vimeo link, or an https link to an .mp4 file');
   const images = (Array.isArray(b.images) ? b.images : []).map((u) => String(u || '').trim()).filter(Boolean).slice(0, 10);
   for (const u of images) if (!(IMAGE_RE.test(u) || SITE_IMAGE_RE.test(u)) || u.length > 400) throw bad('Each photo must be uploaded or an https:// link');
@@ -1159,9 +1178,9 @@ route('POST', '/api/admin/products', { role: 'admin' }, async ({ body }) => {
   const d = productInput(body);
   return tx(async () => {
     const info = await db.prepare(`INSERT INTO products (name, brand, type, category_id, tagline, description, features, specs, images, video,
-      delivery_mode, delivery_time, requirements_prompt, featured, active) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+      delivery_mode, delivery_time, requirements_prompt, featured, active, words) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
       .run(d.name, d.brand, d.type, d.category_id, d.tagline, d.description, d.features, d.specs, d.images, d.video,
-        d.delivery_mode, d.delivery_time, d.requirements_prompt, d.featured, d.active);
+        d.delivery_mode, d.delivery_time, d.requirements_prompt, d.featured, d.active, d.words || '{}');
     const id = Number(info.lastInsertRowid);
     await savePlans(id, d.plans);
     return { id };
@@ -1173,9 +1192,9 @@ route('PUT', '/api/admin/products/:id', { role: 'admin' }, async ({ body, params
   const id = Number(params.id);
   return tx(async () => {
     const r = await db.prepare(`UPDATE products SET name=?, brand=?, type=?, category_id=?, tagline=?, description=?, features=?, specs=?, images=?,
-      video=?, delivery_mode=?, delivery_time=?, requirements_prompt=?, featured=?, active=?, updated_at=${NOW} WHERE id=?`)
+      video=?, delivery_mode=?, delivery_time=?, requirements_prompt=?, featured=?, active=?, words=COALESCE(?, words), updated_at=${NOW} WHERE id=?`)
       .run(d.name, d.brand, d.type, d.category_id, d.tagline, d.description, d.features, d.specs, d.images, d.video,
-        d.delivery_mode, d.delivery_time, d.requirements_prompt, d.featured, d.active, id);
+        d.delivery_mode, d.delivery_time, d.requirements_prompt, d.featured, d.active, d.words, id);
     if (!r.changes) throw new HttpError(404, 'Product not found');
     await savePlans(id, d.plans);
     return { ok: true };

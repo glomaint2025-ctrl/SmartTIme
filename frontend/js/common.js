@@ -94,6 +94,7 @@
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const $ = (sel, root) => (root || document).querySelector(sel);
   const $$ = (sel, root) => Array.from((root || document).querySelectorAll(sel));
+  const LANG = window.I18N || { date: (d, opts) => d.toLocaleString('en-GB', opts), menu: () => '', row: () => '' }; // i18n.js; the admin panel is English only
   let CURRENCY = 'Rs.';
   const num = (n) => Math.round(Number(n) || 0).toLocaleString('en-US');
   const money = (n) => `${CURRENCY} ${num(n)}`;
@@ -104,7 +105,7 @@
     if (isNaN(d)) return s;
     const opts = { day: 'numeric', month: 'short', year: 'numeric' };
     if (withTime) Object.assign(opts, { hour: 'numeric', minute: '2-digit' });
-    return d.toLocaleString('en-GB', opts);
+    return LANG.date(d, opts);
   }
   function timeAgo(s) {
     const d = new Date(String(s).replace(' ', 'T'));
@@ -361,10 +362,19 @@
     return meP;
   }
   let productsP = null;
+  // A product with the Sinhala or Tamil texts typed in admin; anything not typed stays in English.
+  function inMyLanguage(p) {
+    const w = (p.words && p.words[LANG.lang]) || null;
+    if (!w) return p;
+    const out = { ...p, ...w, find: p.tagline }; // find: the English line, so searching in English still works
+    if (!p.requirements_prompt) out.requirements_prompt = '';
+    return out;
+  }
   function loadProducts(force) {
     if (!productsP || force) {
       const q = refQuery();
       productsP = api('/api/products' + (q ? `?${q}` : '')).then((r) => {
+        r.products = r.products.map(inMyLanguage);
         TN.productMap = new Map(r.products.map((p) => [p.id, p]));
         TN.planMap = new Map();
         for (const p of r.products) for (const pl of p.plans) TN.planMap.set(pl.id, { product: p, plan: pl });
@@ -527,18 +537,17 @@
       <form class="header-search" action="/shop" role="search"><div class="input-group">${icon('search', 'sm')}
         <input class="input" type="search" name="q" placeholder="Search Photoshop, CapCut, websites..." aria-label="Search products"></div></form>
       <div class="header-actions">
-        <a href="/shop?focus=1" class="btn icon-btn ghost mid-search" style="border:0" aria-label="Search">${icon('search')}</a>
-        <button class="btn icon-btn ghost desktop-only" style="border:0" data-theme-icon data-toggle-theme aria-label="Toggle dark mode"></button>
+        <div class="desktop-only">${LANG.menu()}</div>
         <a href="${acct.href}" class="btn sm ghost acct-btn">${icon('user', 'sm')}${acct.label}</a>
         <button class="btn icon-btn ghost cart-btn" style="border:0" data-open-cart aria-label="Open cart">${icon('bag')}<span class="cart-count" data-cart-count hidden>0</span></button>
         <button class="btn icon-btn ghost mobile-only" style="border:0" id="menuBtn" aria-label="Menu" aria-expanded="false" aria-controls="siteMenu">${icon('menu')}</button>
       </div>
     </div>
     <div class="site-menu mobile-only" id="siteMenu" hidden><div class="wrap">
+      ${LANG.row()}
       <form action="/shop" role="search" class="site-menu-search"><div class="input-group">${icon('search', 'sm')}
         <input class="input" type="search" name="q" placeholder="Search products" aria-label="Search products"></div></form>
       <nav aria-label="Menu">${link('/', 'Home', 'home')}${link('/shop', 'Shop', 'shop')}${link('/track', 'My orders', 'track')}${link('/register', 'Become an agent', 'agent')}<a href="${acct.href}">${acct.label}</a></nav>
-      <button type="button" data-toggle-theme>${icon('sun', 'sm')}Light or dark mode</button>
     </div></div></header>`;
   }
   function agentStrip(user) {
@@ -559,7 +568,7 @@
       <div><h4>Shop</h4><a href="/shop">All products</a><a href="/shop?type=software">Software</a><a href="/shop?type=website">Websites</a><a href="/shop?type=digital">Downloads</a></div>
       <div><h4>Help</h4><a href="/track">My orders</a>${s.whatsapp ? `<a href="https://wa.me/${esc(s.whatsapp)}" target="_blank" rel="noopener">WhatsApp us</a>` : ''}<a href="/checkout">Checkout</a></div>
       <div><h4>Agents</h4><a href="/register">Become an agent</a><a href="/login">Agent sign in</a></div>
-    </div><p class="small" style="margin-top:28px">&copy; ${new Date().getFullYear()} ${esc(s.store_name)}. All prices in ${esc(String(s.currency).replace(/\.$/, ''))}.</p></div></footer>`;
+    </div><p class="small foot-end"><button type="button" data-toggle-theme>${icon('sun', 'sm')}Light or dark mode</button><span>&copy; ${new Date().getFullYear()} ${esc(s.store_name)}. All prices in ${esc(String(s.currency).replace(/\.$/, ''))}.</span></p></div></footer>`;
   }
   function cartDrawer() {
     return `<div class="overlay" data-cart-overlay></div>
@@ -750,7 +759,7 @@
       const d = new Date(); d.setDate(d.getDate() - i);
       const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
       const r = by.get(key) || {};
-      out.push({ label: d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }), short: String(d.getDate()), ...map(r) });
+      out.push({ label: LANG.date(d, { day: 'numeric', month: 'short' }), short: String(d.getDate()), ...map(r) });
     }
     return out;
   }
@@ -802,7 +811,7 @@
 
   const TN = {
     icon, esc, $, $$, money, num, initials, fmtDate, timeAgo, store, debounce, api, toast, modal, confirmBox, setBusy, copyText,
-    toggleTheme, applyTheme, applyPalette, getRef, clearRef, refQuery, Cart, loadSettings, loadMe, loadProducts, media, productCard,
+    toggleTheme, applyTheme, applyPalette, getRef, clearRef, refQuery, Cart, loadSettings, loadMe, loadProducts, inMyLanguage, media, productCard,
     skeletonCards, discountPct, stockNote, productUrl, mountStore, openCart, cartLines, cartTotals, barChart, lastNDays,
     statusPill, STATUS_LABEL, DISTRICTS, chatHtml, videoEmbed, maxQty, TYPE_LABEL, TYPE_ICON, rememberOrder, myOrders, resizeImage,
     perMonth, planMonths, isLength,

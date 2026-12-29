@@ -28,6 +28,7 @@
           <div id="topActions" class="row top-actions" style="gap:8px"></div>
           ${bell ? `<div class="pop-wrap"><button class="btn icon-btn ghost bell" id="bellBtn" style="border:0" aria-label="Notifications" aria-haspopup="true" aria-expanded="false">${icon('bell')}<span class="bell-dot" id="bellDot" hidden></span></button>
             <div class="pop right" id="bellPop" hidden></div></div>` : ''}
+          ${window.I18N ? window.I18N.menu() : ''}
           <div class="pop-wrap"><button class="me-chip" id="meBtn" aria-haspopup="true" aria-expanded="false">
               <span class="avatar">${esc(TN.initials(user.name))}</span>
               <span class="me-who desktop-only"><b>${esc(user.name)}</b><small>${esc(roleLabel)}</small></span>${icon('chevronDown', 'sm')}</button>
