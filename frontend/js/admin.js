@@ -534,7 +534,7 @@
               <div class="sum-row total"><span>Your profit</span><span style="color:var(--ok)">${money(o.profit)}</span></div>
             </div>
             ${deliverBox}
-            ${o.notes ? `<div class="notice" style="margin-top:12px">${icon('info', 'sm')}<div class="small"><b>Customer note:</b> ${esc(o.notes)}</div></div>` : ''}
+            ${o.notes ? `<div class="notice" style="margin-top:12px">${icon('info', 'sm')}<div class="small" style="white-space:pre-line;overflow-wrap:anywhere"><b>From the customer</b>\n${esc(o.notes)}</div></div>` : ''}
           </div>
           <div class="stack">
             <div class="card" style="padding:18px"><h3>Assigned to</h3>
@@ -2564,6 +2564,9 @@
       <div class="card" id="admins"><div class="card-title"><h3>Admin accounts</h3><button type="button" class="btn sm brand" id="addAdmin">${icon('plus', 'sm')}Add admin</button></div>
         <p class="small muted" style="margin:0 0 10px">People who can sign in to this admin panel, each with their own email and password.</p>
         <div id="adminList"><div class="skel" style="height:60px"></div></div></div>
+      <form class="card" id="qf"><div class="card-title"><h3>Checkout questions</h3><button type="button" class="btn sm ghost" id="qAdd">${icon('plus', 'sm')}Add question</button></div>
+        <p class="small muted" style="margin:0 0 14px">Customers tap an answer or type their own. You see the answers in the order.</p>
+        <div id="qList"></div><button class="btn primary" style="margin-top:14px">Save questions</button></form>
       <form class="card" id="pw"><h3>Your password</h3><div style="display:grid;gap:12px">
         ${field('Current password', '<input class="input" type="password" name="current" autocomplete="current-password">')}
         ${field('New password', '<input class="input" type="password" name="password" autocomplete="new-password" minlength="8">', '(8+ characters)')}
@@ -2601,6 +2604,31 @@
             <li>Redeploy (Deployments &rarr; &hellip; &rarr; Redeploy). This card then shows <b>On</b>.</li>
           </ol></details>`;
     }).catch(() => { if ($('#smsBody')) $('#smsBody').innerHTML = '<p class="small muted" style="margin:0">Could not load. Refresh the page.</p>'; });
+
+    // Checkout questions. Answers are typed with a comma between them.
+    const qRow = (x) => `<div class="qe">${field('Question', `<input class="input" data-q maxlength="120" value="${esc(x.q)}">`)}
+      ${field('Answers to tap', `<input class="input" data-a maxlength="500" value="${esc(x.answers.join(', '))}" placeholder="Yes, No">`, '(comma between them, or empty)')}
+      <div class="qe-foot"><label class="check"><input type="checkbox" data-must ${x.must ? 'checked' : ''}> Must be answered</label>
+        <button type="button" class="btn sm ghost icon-btn" data-qrm aria-label="Remove question" title="Remove">${icon('trash', 'sm')}</button></div></div>`;
+    const drawQuestions = (list) => { $('#qList').innerHTML = list.map(qRow).join(''); };
+    drawQuestions(JSON.parse(s.questions || '[]'));
+    $('#qAdd').onclick = () => {
+      if ($$('.qe', view).length >= 6) { toast('You can ask at most 6 questions', 'error'); return; }
+      $('#qList').insertAdjacentHTML('beforeend', qRow({ q: '', answers: [], must: false }));
+      $('.qe:last-child [data-q]', view).focus();
+    };
+    $('#qList').addEventListener('click', (e) => { const b = e.target.closest('[data-qrm]'); if (b) b.closest('.qe').remove(); });
+    $('#qf').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const btn = $('#qf > .btn.primary');
+      TN.setBusy(btn, true, 'Saving');
+      try {
+        const list = $$('.qe', view).map((el) => ({ q: $('[data-q]', el).value.trim(), answers: $('[data-a]', el).value.split(',').map((a) => a.trim()).filter(Boolean), must: $('[data-must]', el).checked }));
+        drawQuestions((await api('/api/admin/questions', { method: 'PUT', body: { questions: list } })).questions);
+        toast('Questions saved');
+      } catch (ex) { toast(ex.message, 'error'); }
+      TN.setBusy(btn, false);
+    });
 
     // Admin accounts: list, add, edit (name, email, and a new password for someone else), remove.
     const loadAdmins = async () => {

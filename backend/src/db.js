@@ -531,6 +531,12 @@ const DEFAULT_SETTINGS = {
   address: 'No. 15/1/8, Mathagoda Junction,\nKottawa, Pannipitiya',
   contact_phone: '+94 77 065 4639',
   bank_details: '',
+  // Asked at the checkout. The customer taps one of the answers or types their own; must = they have to answer.
+  questions: JSON.stringify([
+    { q: 'What will you use it for?', answers: ['My own use', 'My business', 'Studies'], must: false },
+    { q: 'When do you need it?', answers: ['As soon as possible', 'This week', 'No hurry'], must: false },
+    { q: 'How should we contact you?', answers: ['WhatsApp', 'Phone call', 'Email'], must: false },
+  ]),
   // Agent teams: share of a seller's commission that goes up the team, and how many sub-agents each level may add.
   team_parent_pct: '20',
   team_grand_pct: '10',
@@ -569,7 +575,7 @@ async function getSettings() {
   if (out.store_name === 'TechNest' || out.store_name === 'Gloma Nest') out.store_name = 'SmartTime';
   // The first version had a shorter company name and no address: a save from then gets the full ones.
   if (out.company === 'Gloma International') { delete out.company; if (!out.address) delete out.address; }
-  for (const k of ['company', 'address', 'contact_phone']) if (out[k] === undefined) out[k] = DEFAULT_SETTINGS[k]; // added later
+  for (const k of ['company', 'address', 'contact_phone', 'questions']) if (out[k] === undefined) out[k] = DEFAULT_SETTINGS[k]; // added later
   // Same for the first tagline, unless the admin typed their own.
   if (out.tagline === 'Software, websites and digital tools. Delivered fast.') out.tagline = DEFAULT_SETTINGS.tagline;
   return out;

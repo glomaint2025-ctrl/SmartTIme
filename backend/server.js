@@ -361,7 +361,7 @@ route('GET', '/api/settings', async () => {
   return {
     store_name: s.store_name, tagline: s.tagline, currency: s.currency,
     whatsapp: s.whatsapp, hotline: s.hotline, bank_details: s.bank_details,
-    palette: PALETTES.includes(s.palette) ? s.palette : 'forest', phone_code: sms.smsStatus().configured,
+    palette: PALETTES.includes(s.palette) ? s.palette : 'forest', phone_code: sms.smsStatus().configured, questions: pj(s.questions, []),
   };
 });
 
@@ -424,6 +424,16 @@ route('POST', '/api/orders', { bodyLimit: 8 * 1024 * 1024 }, async ({ body, user
   };
   if (normPhone(customer.phone).length < 9) throw bad('Please enter a valid phone number');
   if (!isEmail(customer.email)) throw bad('Please enter a valid email. We send your order there.');
+
+  // The answers to the checkout questions are kept with the order as lines of "question: answer".
+  const given = Array.isArray(body.answers) ? body.answers : [];
+  const answers = [];
+  for (const { q, must } of pj((await getSettings()).questions, [])) {
+    const a = str((given.find((x) => x && x.q === q) || {}).a, { max: 200, name: 'Answer' }).replace(/\s+/g, ' ');
+    if (a) answers.push(`${q} ${a}`);
+    else if (must) throw bad('Please answer every question that is not optional');
+  }
+  customer.notes = [...answers, customer.notes].filter(Boolean).join('\n');
 
   if (!Array.isArray(body.items) || body.items.length === 0) throw bad('Choose a product first');
   if (body.items.length > 30) throw bad('Too many items in one order');
@@ -2284,6 +2294,25 @@ route('PUT', '/api/admin/settings', { role: 'admin' }, async ({ body, user, req,
   (k, v) => (/_pct$/.test(k) && v !== '' ? `${v}%` : v));
   if (s.bank_details !== (before.bank_details || '')) await bankChanged(req, user, log, 'the bank details shown to customers', before.bank_details, s.bank_details);
   return { ok: true };
+});
+
+// The questions customers are asked at the checkout (at most 6, each with at most 8 answers to tap).
+route('PUT', '/api/admin/questions', { role: 'admin' }, async ({ body, log }) => {
+  if (!Array.isArray(body.questions) || body.questions.length > 6) throw bad('You can ask at most 6 questions');
+  const line = (v, max, name) => str(v, { max, name }).replace(/\s+/g, ' ');
+  const list = body.questions.map((x) => {
+    const q = line(x && x.q, 120, 'Question');
+    if (!q) throw bad('Write the question, or remove it');
+    const answers = [...new Set((Array.isArray(x.answers) ? x.answers : []).map((a) => line(a, 60, 'Answer')).filter(Boolean))];
+    if (answers.length > 8) throw bad('A question can have at most 8 answers');
+    return { q, answers, must: x.must === true };
+  });
+  if (new Set(list.map((x) => x.q)).size < list.length) throw bad('The same question is there twice');
+  const text = (l) => l.map((x) => x.q).join(' | ') || 'None';
+  const before = pj((await getSettings()).questions, []);
+  await db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run('questions', JSON.stringify(list));
+  await log({ kind: 'settings', what: 'Changed the checkout questions', old: text(before), now: text(list) });
+  return { questions: list };
 });
 
 // ---------------------------------------------------------------- admin: security

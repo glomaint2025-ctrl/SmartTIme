@@ -2481,3 +2481,15 @@ html:is([lang="si"], [lang="ta"]) :is(h1, h2, h3, h4) { line-height: 1.35; }
   .sec-ring { width: 88px; }
   .sec-ring b { font-size: 22px; }
 }
+
+/* Checkout questions: tap an answer or type one */
+.ask { margin-top: 18px; }
+.ask > b { display: block; margin-bottom: 8px; font-size: 14px; font-weight: 600; color: var(--ink-2); }
+.ask-opts { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
+.ask-opts .chip { height: auto; min-height: 44px; padding: 8px 16px; white-space: normal; text-align: left; }
+.ask-opts .chip.active { background: var(--gold); border-color: var(--gold); color: #14213a; }
+
+/* Admin settings: edit the checkout questions */
+.qe { display: grid; gap: 10px; padding: 14px 0; border-top: 1px solid var(--line); }
+.qe:first-child { padding-top: 0; border-top: 0; }
+.qe-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; }

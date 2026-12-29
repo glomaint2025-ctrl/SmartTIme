@@ -29,6 +29,7 @@
   const isAgent = user && user.role === 'agent' && user.status === 'active';
   const saved = isAgent ? {} : TN.store.get('customer', {});
   const ref = TN.getRef();
+  const questions = settings.questions || [];
   let slipData = '';
 
   function emptyView() {
@@ -59,8 +60,10 @@
           ${field('phone', 'WhatsApp number', 'type="tel" inputmode="tel" autocomplete="tel" required placeholder="07X XXX XXXX"')}
         </div>
         <div style="margin-top:14px">${field('email', 'Email', 'type="email" autocomplete="email" required maxlength="120"', '(we send your order here)')}</div>
-        <label class="field" style="margin-top:14px"><span>Notes <span class="hint">(optional)</span></span>
-          <textarea class="textarea" name="notes" maxlength="500" placeholder="Anything we should know?" style="min-height:64px"></textarea></label>
+        ${questions.map((x, i) => `<div class="ask" data-ask="${i}" role="group" aria-labelledby="ask${i}">
+          <b id="ask${i}"><span>${esc(x.q)}</span>${x.must ? '' : ' <span class="hint">(optional)</span>'}</b>
+          ${x.answers.length ? `<div class="ask-opts">${x.answers.map((a, n) => `<button type="button" class="chip" data-ans="${n}" aria-pressed="false">${esc(a)}</button>`).join('')}</div>` : ''}
+          <input class="input" maxlength="200" autocomplete="off" aria-labelledby="ask${i}" placeholder="${x.answers.length ? 'Or type your answer' : 'Type your answer'}"></div>`).join('')}
       </section>
       ${askHtml}
       <section class="step-card">
@@ -136,6 +139,19 @@
 
   const form = $('#form');
   form.addEventListener('input', (e) => { if (e.target.classList) e.target.classList.remove('invalid'); });
+  // Questions: tapping an answer and typing one replace each other. Tapping the chosen answer again takes it back.
+  const choose = (ask, chip) => $$('[data-ans]', ask).forEach((b) => { const on = b === chip; b.classList.toggle('active', on); b.setAttribute('aria-pressed', on); });
+  $$('[data-ask]', form).forEach((ask) => {
+    const box = $('input', ask);
+    ask.addEventListener('click', (e) => {
+      const chip = e.target.closest('[data-ans]');
+      if (!chip) return;
+      choose(ask, chip.classList.contains('active') ? null : chip);
+      box.value = ''; box.classList.remove('invalid');
+    });
+    box.addEventListener('input', () => { if (box.value.trim()) choose(ask, null); });
+  });
+  const answerOf = (ask) => { const x = questions[ask.dataset.ask]; const chip = $('[data-ans].active', ask); return { q: x.q, a: chip ? x.answers[chip.dataset.ans] : $('input', ask).value.trim() }; };
   const refInput = $('#refInput');
   if (refInput) {
     refInput.addEventListener('change', async () => {
@@ -160,12 +176,13 @@
     err.hidden = true;
     $$('.input, .textarea, .select', form).forEach((i) => i.classList.remove('invalid'));
     const fd = new FormData(form);
-    const c = Object.fromEntries(['name', 'phone', 'email', 'notes'].map((k) => [k, String(fd.get(k) || '').trim()]));
+    const c = Object.fromEntries(['name', 'phone', 'email'].map((k) => [k, String(fd.get(k) || '').trim()]));
     const problems = [];
     const mark = (el, msg) => { if (el) el.classList.add('invalid'); problems.push(msg); };
     if (c.name.length < 2) mark(form.name, 'Enter your full name');
     if (c.phone.replace(/\D/g, '').length < 9) mark(form.phone, 'Enter a valid WhatsApp number');
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(c.email)) mark(form.email, 'Enter a valid email');
+    const answers = $$('[data-ask]', form).map((ask) => { const x = answerOf(ask); if (!x.a && questions[ask.dataset.ask].must) mark($('input', ask), 'Please answer every question that is not optional'); return x; });
     const reqs = {};
     $$('[data-req]', form).forEach((t) => { reqs[t.dataset.req] = t.value.trim(); if (t.value.trim().length < 5) mark(t, 'Tell us about your project'); });
     if (refInput && !refInput.value.trim()) mark(refInput, 'Enter the code of your agent');
@@ -183,7 +200,7 @@
     TN.setBusy(btn, true, 'Placing order...');
     try {
       const items = TN.Buying.items().map((i) => ({ ...i, requirements: reqs[i.plan_id] || '' }));
-      const res = await TN.api('/api/orders', { method: 'POST', body: { customer: c, items, slip: slipData || undefined, ref: refInput ? refInput.value.trim() : '', office_id: form.office ? Number(form.office.value) || null : null } });
+      const res = await TN.api('/api/orders', { method: 'POST', body: { customer: c, answers, items, slip: slipData || undefined, ref: refInput ? refInput.value.trim() : '', office_id: form.office ? Number(form.office.value) || null : null } });
       TN.rememberOrder(res.order_no, res.token, res.total);
       TN.Buying.clear();
       location.href = `/order?no=${encodeURIComponent(res.order_no)}&t=${encodeURIComponent(res.token)}&new=1`;
