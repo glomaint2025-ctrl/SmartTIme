@@ -484,14 +484,17 @@
     // Customers never sign in, so there is no "Sign in" here. Agents sign in from the footer or "Become an agent".
     const acct = user && user.role === 'admin' ? { href: '/admin', label: 'Admin' } : user && user.role === 'agent' ? { href: '/agent', label: 'Dashboard' } : null;
     const link = (href, label, key) => `<a href="${href}" class="${active === key || (active === 'product' && key === 'shop') ? 'active' : ''}">${label}</a>`;
+    const links = link('/', 'Home', 'home') + link('/products', 'Products', 'shop') + link('/track', 'My orders', 'track') + link('/register', 'Become an agent', 'agent');
     return `<header class="site-header" id="siteHeader"><div class="wrap">
       <a href="/" class="logo" aria-label="${esc(s.store_name)} home"><span class="gn"><i class="gn-mark"></i><span class="gn-word">SmartTime</span></span></a>
-      <nav class="nav-links" aria-label="Main">${link('/', 'Home', 'home')}${link('/products', 'Products', 'shop')}${link('/track', 'My orders', 'track')}${link('/register', 'Become an agent', 'agent')}</nav>
+      <nav class="nav-links" aria-label="Main">${links}</nav>
       <form class="header-search" action="/products" role="search"><div class="input-group">${icon('search', 'sm')}
         <input class="input" type="search" name="q" placeholder="Search Photoshop, CapCut, websites..." aria-label="Search products"></div></form>
       <div class="header-actions">
         ${LANG.menu()}
-        ${acct ? `<a href="${acct.href}" class="btn sm ghost acct-btn">${icon('user', 'sm')}${acct.label}</a>` : ''}
+        ${acct ? `<a href="${acct.href}" class="btn sm ghost acct-btn">${icon('user', 'sm')}${acct.label}</a>` : '<a href="/register" class="btn sm brand join-btn">Become an agent</a>'}
+        <details class="m-menu"><summary aria-label="Menu">${icon('menu')}${icon('x')}</summary>
+          <div><nav aria-label="Menu">${links}</nav>${LANG.row()}</div></details>
       </div>
     </div></header>`;
   }

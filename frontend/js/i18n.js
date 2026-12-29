@@ -51,6 +51,7 @@
       if (++tries > 40 || !Object.keys(kept.typed).length) clearInterval(timer);
     }, 200);
   }
+  const OPEN = 'details:is(.lang, .m-menu)[open]'; // the language switch and the store's phone menu close by themselves
   document.addEventListener('DOMContentLoaded', putBack);
   document.addEventListener('click', (e) => {
     const b = e.target.closest('[data-set-lang]');
@@ -60,9 +61,9 @@
       location.reload();
       return;
     }
-    document.querySelectorAll('details.lang[open]').forEach((d) => { if (b || !d.contains(e.target)) d.open = false; });
+    document.querySelectorAll(OPEN).forEach((d) => { if (b || !d.contains(e.target) || e.target.closest('a')) d.open = false; });
   });
-  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') document.querySelectorAll('details.lang[open]').forEach((d) => { d.open = false; }); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') document.querySelectorAll(OPEN).forEach((d) => { d.open = false; }); });
   document.addEventListener('DOMContentLoaded', () => document.querySelectorAll('[data-lang-slot]').forEach((el) => { el.innerHTML = window.I18N.menu(); }));
   if (lang === 'en') return;
 
