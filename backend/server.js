@@ -410,7 +410,7 @@ async function newOrderNo() {
   }
 }
 
-route('POST', '/api/orders', { bodyLimit: 8 * 1024 * 1024 }, async ({ body, user }) => {
+route('POST', '/api/orders', { bodyLimit: 8 * 1024 * 1024 }, async ({ body, user, req }) => {
   const c = body.customer || {};
   const customer = {
     name: str(c.name, { min: 2, max: 80, name: 'Name' }),
@@ -480,9 +480,9 @@ route('POST', '/api/orders', { bodyLimit: 8 * 1024 * 1024 }, async ({ body, user
     }
     return { id: orderId, order_no: orderNo, token, total: subtotal };
   });
-  // After the order is saved: email the customer their order link (a failed email does not affect the order).
-  const em = await orderEmail(placed.id, 'placed');
-  return { order_no: placed.order_no, token: placed.token, total: placed.total, emailed: em.sent };
+  // After the order is saved: email and text the customer their order link (a failed one does not affect the order).
+  const [em, sm] = await Promise.all([orderEmail(placed.id, 'placed'), orderSms(placed.id, req)]);
+  return { order_no: placed.order_no, token: placed.token, total: placed.total, emailed: em.sent, texted: sm.sent };
 });
 
 async function orderForCustomer(o) {
@@ -851,6 +851,33 @@ async function orderEmail(orderId, kind) {
   } catch (e) {
     console.error('Order email failed:', e.message);
     return { sent: false, error: 'The email could not be sent' };
+  }
+}
+
+// The SMS a customer gets for a new order: the order number, what to pay and the link to their order page.
+// Anyone can place an order without signing in, so there are limits: a flood of false orders must not use up the SMS money.
+const ORDER_SMS_A_DAY = 200;
+async function orderSms(orderId, req) {
+  try {
+    if (!sms.smsStatus().configured) return { sent: false };
+    const o = await db.prepare('SELECT * FROM orders WHERE id = ?').get(orderId);
+    const mobile = o && lkMobile(o.phone);
+    if (!mobile) return { sent: false };
+    const day = await db.prepare("SELECT COUNT(*) AS n FROM tries WHERE kind = 'order-sms' AND at > ?").get(Date.now() - 86400000);
+    if (Number(day.n) >= ORDER_SMS_A_DAY || !(await sec.countTry('order-sms', clientIp(req), { account: mobile, max: 10, accountMax: 3 }))) {
+      console.error('Order SMS not sent: too many');
+      return { sent: false };
+    }
+    const s = await getSettings();
+    const total = `${s.currency || 'Rs.'} ${Number(o.total || 0).toLocaleString('en-US')}`;
+    const lines = o.slip ? [`Total ${total}. We will check your payment slip soon.`, 'Track it:'] : [`Pay ${total} by bank transfer.`, s.bank_details ? 'Bank details and tracking:' : 'Track it:'];
+    const link = `${mail.siteUrl()}/order?no=${encodeURIComponent(o.order_no)}&t=${o.token}`;
+    const write = (url) => smsLetter([`We received your order ${o.order_no}.`, ...lines, url].join('\n'));
+    const full = await write(link);
+    return await sms.sendSms(mobile, full.length <= 306 ? full : await write(link.replace(/^https?:\/\//, '')));
+  } catch (e) {
+    console.error('Order SMS failed:', e.message);
+    return { sent: false };
   }
 }
 
@@ -1717,7 +1744,7 @@ async function signInSms(u, pw, first) {
   return sms.sendSms(lkMobile(u.phone), full.length <= 306 ? full : await write(signInLink(u, pw).replace(/^https?:\/\//, '')));
 }
 const plainSms = (t) => /^[\n\r\x20-\x5f\x61-\x7e]*$/.test(t);
-// Every SMS to an agent: the store's name, the message, then the company name, address and phone.
+// Every SMS except the phone codes: the store's name, the message, then the company name, address and phone.
 async function smsLetter(text) {
   const store = await storeName();
   const by = (await mail.signedBy()).filter(plainSms);

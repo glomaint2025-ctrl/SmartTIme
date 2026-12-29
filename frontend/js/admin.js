@@ -2544,7 +2544,7 @@
         <div class="grid-2">${field('WhatsApp number', `<input class="input" name="whatsapp" value="${esc(s.whatsapp)}" placeholder="94771234567">`, '(with country code)')}
           ${field('Hotline', `<input class="input" name="hotline" value="${esc(s.hotline)}" placeholder="011 234 5678">`)}</div>
         <div class="card" style="padding:16px"><h3 style="margin-bottom:6px">Name under emails and SMS</h3>
-          <p class="small muted" style="margin:0 0 12px">These lines go at the end of every email and of each SMS to an agent. Leave one empty to leave it out. Write them in English: a line in Sinhala or Tamil is left out of the SMS.</p>
+          <p class="small muted" style="margin:0 0 12px">These lines go at the end of every email and SMS (not the phone codes). Leave one empty to leave it out. Write them in English: a line in Sinhala or Tamil is left out of the SMS.</p>
           <div class="grid-2">${field('Company name', `<input class="input" name="company" value="${esc(s.company)}" maxlength="60">`)}
             ${field('Contact number', `<input class="input" name="contact_phone" value="${esc(s.contact_phone)}" maxlength="30">`)}</div>
           <div style="margin-top:12px">${field('Address', `<textarea class="textarea" name="address" rows="2" maxlength="120" style="min-height:0" placeholder="No. 1, Main Street,&#10;Colombo">${esc(s.address)}</textarea>`)}</div></div>
@@ -2559,7 +2559,7 @@
         <div><button class="btn primary">Save settings</button></div></div></form>
       <div style="display:grid;gap:14px;align-self:start">
       <div class="card" id="mailCard"><div class="card-title"><h3>Email</h3><span id="mailBadge"></span></div><div id="mailBody"><div class="skel" style="height:60px"></div></div></div>
-      <div class="card" id="smsCard"><div class="card-title"><h3>SMS codes</h3><span id="smsBadge"></span></div><div id="smsBody"><div class="skel" style="height:60px"></div></div></div>
+      <div class="card" id="smsCard"><div class="card-title"><h3>SMS</h3><span id="smsBadge"></span></div><div id="smsBody"><div class="skel" style="height:60px"></div></div></div>
       <div class="card" id="admins"><div class="card-title"><h3>Admin accounts</h3><button type="button" class="btn sm brand" id="addAdmin">${icon('plus', 'sm')}Add admin</button></div>
         <p class="small muted" style="margin:0 0 10px">People who can sign in to this admin panel, each with their own email and password.</p>
         <div id="adminList"><div class="skel" style="height:60px"></div></div></div>
@@ -2589,9 +2589,10 @@
       if (!$('#smsBody')) return;
       $('#smsBadge').innerHTML = st.configured ? `<span class="badge ok">${icon('check', 'sm')}On</span>` : '<span class="badge">Off</span>';
       $('#smsBody').innerHTML = st.configured
-        ? `<p class="small" style="margin:0 0 12px">New agents confirm their mobile number with a code. Sent by Dialog as <b>${esc(st.from)}</b>.</p>
+        ? `<p class="small" style="margin:0 0 12px">Sent by Dialog as <b>${esc(st.from)}</b>.</p>
+          <ul class="small muted" style="margin:0 0 12px;padding-left:18px;line-height:1.7"><li>New agents: a code to confirm their mobile number, and their sign-in details when approved</li><li>Customers: order received, with the total and the link to their order</li></ul>
           <p class="small muted" style="margin:0">To text one agent, press <b>Send</b> next to their name in Agents.</p>`
-        : `<p class="small" style="margin:0 0 6px">SMS is off, so new agents are not asked for a phone code.</p>
+        : `<p class="small" style="margin:0 0 6px">SMS is off, so new agents are not asked for a phone code and customers get no order SMS.</p>
           <details class="small"><summary style="cursor:pointer;font-weight:700">How to connect Dialog eSMS</summary>
           <ol style="margin:8px 0 0;padding-left:18px;line-height:1.7">
             <li>Sign in at <b>e-sms.dialog.lk</b>. Copy your URL message key and your registered sender name (mask).</li>
