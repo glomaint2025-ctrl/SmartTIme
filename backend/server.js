@@ -1645,7 +1645,7 @@ route('POST', '/api/admin/agents', { role: 'admin' }, async ({ body, log }) => {
   const phone = str(body.phone, { min: 9, max: 20, name: 'Phone number' });
   const city = str(body.city, { max: 60, name: 'City' });
   if (!isEmail(email)) throw bad('Please enter a valid email');
-  const { pw, invite, tempPw, mustChange } = invitePassword(body);
+  const { pw, invite, bySms, tempPw, mustChange } = invitePassword(body, phone);
   const rate = num(body.commission_rate, { min: 0, max: 100, name: 'Commission %', allowNull: true });
   const parent = body.parent_id ? await agentRow(int(body.parent_id, { min: 1, name: 'Upline agent' })) : null;
   if (body.parent_id && !parent) throw bad('Upline agent not found');
@@ -1653,7 +1653,7 @@ route('POST', '/api/admin/agents', { role: 'admin' }, async ({ body, log }) => {
   if (body.district && !district) throw bad('Please choose a district from the list');
   const id = await createAgent({ name, email, phone, city, district, password: pw, parent, status: 'active', commission_rate: rate, must_change_password: mustChange });
   await log({ kind: 'users', what: `Added the agent ${name}${parent ? `, under ${parent.name}` : ''}`, now: 'Active' });
-  return { id, ...(await inviteResult(id, invite, tempPw)), ...(mustChange ? { temp_password: pw } : {}) };
+  return { id, ...(await inviteResult(id, invite, tempPw)), ...(await approvedSms(id, bySms, pw)), ...(mustChange ? { temp_password: pw } : {}) };
 });
 
 function tempPassword() {
@@ -1662,21 +1662,37 @@ function tempPassword() {
 }
 
 // New accounts: generate a temporary password (or use admin's) and email the sign-in link + temp password.
-function invitePassword(body) {
+// phone is given for agents only: with "Send an SMS too" ticked they get the temporary password on their phone as well.
+function invitePassword(body, phone = '') {
+  const bySms = body.send_sms === true && sms.smsStatus().configured;
+  if (bySms && !lkMobile(phone)) throw bad('This phone number cannot get an SMS. Correct it, or untick the SMS.');
   const st = mail.mailStatus();
   const invite = body.send_invite !== false && st.configured;
   let pw = String(body.password || '');
   let mustChange = false;
   if (!pw) {
-    if (!invite) throw bad(st.configured ? 'Type a password, or tick "Email them a sign-in link & temporary password"' : 'Type a password (sending emails is not set up yet)');
+    if (!invite && !bySms) throw bad(st.configured ? 'Type a password, or tick "Email them a sign-in link & temporary password"' : 'Type a password (sending emails is not set up yet)');
     pw = tempPassword();
     mustChange = true;
   } else if (pw.length < 8) {
     throw bad('Password must be at least 8 characters');
-  } else if (invite) {
+  } else if (invite || bySms) {
     mustChange = true;
   }
-  return { pw, invite, tempPw: invite ? pw : '', mustChange };
+  return { pw, invite, bySms, tempPw: invite ? pw : '', mustChange };
+}
+// The SMS with an agent's sign-in details. It never says the email address, so the password alone is no use to a wrong number.
+async function signInSms(u, pw, first) {
+  const site = mail.siteUrl().replace(/^https?:\/\//, '');
+  const store = await storeName();
+  return sms.sendSms(lkMobile(u.phone), `${first ? `Your ${store} agent account is approved.` : `Your new ${store} sign-in details.`} Sign in with your email: ${site}/login Temporary password: ${pw}${u.agent_code ? ` Agent code: ${u.agent_code}` : ''}`);
+}
+async function approvedSms(id, bySms, pw) {
+  if (!bySms) return {};
+  const u = await db.prepare('SELECT * FROM users WHERE id = ?').get(id);
+  if (!lkMobile(u.phone)) return { sms_error: 'This agent has no Sri Lankan mobile number' };
+  const out = await signInSms(u, pw, true);
+  return out.sent ? { sms_sent: true } : { sms_error: out.error };
 }
 async function inviteResult(id, invite, tempPw = '') {
   if (!invite) return { invited: false };
@@ -1704,9 +1720,9 @@ route('POST', '/api/admin/agents/:id/approve', { role: 'admin' }, async ({ param
   const a = await db.prepare("SELECT * FROM users WHERE id = ? AND role = 'agent'").get(Number(params.id));
   if (!a) throw new HttpError(404, 'Agent not found');
   if (a.status !== 'pending') throw bad('This agent is already approved');
-  const { pw, invite, tempPw } = invitePassword(body);
+  const { pw, invite, bySms, tempPw } = invitePassword(body, a.phone);
   await db.prepare("UPDATE users SET status = 'active', request_note = '', password_hash = ?, must_change_password = 1 WHERE id = ?").run(hashPassword(pw), a.id);
-  const out = await inviteResult(a.id, invite, tempPw);
+  const out = { ...(await inviteResult(a.id, invite, tempPw)), ...(await approvedSms(a.id, bySms, pw)) };
   await log({ kind: 'users', what: `Approved ${a.name}`, old: 'Waiting', now: 'Active' });
   await tellLeader(a, true);
   return { ok: true, ...out };
@@ -1737,6 +1753,26 @@ route('POST', '/api/admin/users/:id/invite', { role: 'admin' }, async ({ params,
   await log({ kind: 'users', code: tempPw ? 'reset' : '', what: tempPw ? `Gave ${u.name} a new temporary password` : `Emailed ${u.name} a set-password link` });
   if (!r.sent) throw bad(r.error || 'The email could not be sent');
   return { ok: true, to: u.email };
+});
+
+// An SMS to one agent, sent by hand: new sign-in details (kind 'signin'), or the admin's own words.
+route('POST', '/api/admin/agents/:id/sms', { role: 'admin' }, async ({ params, body, req, log }) => {
+  if (!sms.smsStatus().configured) throw bad('Sending SMS is not set up yet. See Settings -> SMS codes.');
+  const a = await db.prepare("SELECT * FROM users WHERE id = ? AND role = 'agent'").get(Number(params.id));
+  if (!a) throw new HttpError(404, 'Agent not found');
+  const mobile = lkMobile(a.phone);
+  if (!mobile) throw bad('This agent has no Sri Lankan mobile number. Correct the phone number first.');
+  const signin = body.kind === 'signin';
+  if (signin && a.status !== 'active') throw bad(a.status === 'pending' ? 'Approve this agent first; the sign-in SMS goes out then.' : 'This account is suspended. Set it to Active first.');
+  const text = signin ? '' : str(body.text, { min: 1, max: 480, name: 'Message' });
+  if (!(await sec.countTry('sms-admin', clientIp(req), { account: mobile, max: 100, accountMax: 5 }))) throw new HttpError(429, 'Too many messages. Please wait 15 minutes and try again.');
+  const pw = signin ? tempPassword() : '';
+  // Sent first and saved after, so the old password keeps working when the SMS fails.
+  const out = signin ? await signInSms(a, pw, false) : await sms.sendSms(mobile, text);
+  if (!out.sent) throw bad(out.error);
+  if (signin) await changePassword(a.id, pw, { temporary: true });
+  await log(signin ? { kind: 'users', code: 'reset', what: `Gave ${a.name} a new temporary password by SMS` } : { kind: 'users', what: `Sent an SMS to ${a.name}`, now: text });
+  return { ok: true, to: `0${mobile}` };
 });
 
 // Send sign-in link + temporary password to all active agents (and sub-agents) at once.
@@ -1799,7 +1835,7 @@ route('PUT', '/api/admin/agents/:id', { role: 'admin' }, async ({ body, params, 
   if (a.status === 'pending' && status === 'active') {
     const tempPw = tempPassword();
     await db.prepare("UPDATE users SET request_note = '', password_hash = ?, must_change_password = 1 WHERE id = ?").run(hashPassword(tempPw), id);
-    const out = await inviteResult(id, mail.mailStatus().configured, tempPw);
+    const out = { ...(await inviteResult(id, mail.mailStatus().configured, tempPw)), ...(await approvedSms(id, sms.smsStatus().configured, tempPw)) };
     await tellLeader(a, true);
     return { ok: true, ...out };
   }

@@ -1449,12 +1449,12 @@
       if (!ap && !rj) return;
       const r = list.find((a) => a.id === Number(ap ? ap.dataset.approve : rj.dataset.reject));
       if (!r) return;
-      const mi = await getMail();
+      const [mi, si] = await Promise.all([getMail(), getSms()]);
       if (ap) {
         const m = TN.modal({
           title: `Approve ${r.name}?`,
           body: `<div class="form-grid"><p style="margin:0">${esc(r.name)} (${esc(r.email)}) becomes an active ${esc((LEVEL_NAME[r.level] || 'sub-agent').toLowerCase())} and can start selling.</p>
-            ${inviteFields(mi, 'them')}<div class="form-error" id="aperr" hidden></div></div>`,
+            ${inviteFields(mi, 'them')}${smsCheck(si)}<div class="form-error" id="aperr" hidden></div></div>`,
           foot: '<button type="button" class="btn ghost" data-close>Cancel</button><button type="button" class="btn primary" id="apok">Approve</button>',
         });
         const pw = $('#apw', m.el);
@@ -1463,11 +1463,9 @@
           const btn = ev.currentTarget; const err = $('#aperr', m.el); err.hidden = true;
           TN.setBusy(btn, true, 'Approving');
           try {
-            const body = { password: pw.value, send_invite: $('#inv', m.el) ? $('#inv', m.el).checked : false };
+            const body = { password: pw.value, send_invite: $('#inv', m.el) ? $('#inv', m.el).checked : false, send_sms: $('#bysms', m.el) ? $('#bysms', m.el).checked : false };
             const res = await api(`/api/admin/agents/${r.id}/approve`, { method: 'POST', body });
-            if (res.invited) toast(`${r.name} approved. Welcome email sent to ${r.email}`);
-            else if (res.email_error) toast(`${r.name} approved, but the email failed: ${res.email_error}`, 'error');
-            else toast(`${r.name} approved. Share the password with them. They change it when they first sign in.`);
+            sentToast(`${r.name} approved`, res, r.email);
             m.close(); reload();
           } catch (ex) { err.textContent = ex.message; err.hidden = false; TN.setBusy(btn, false); }
         };
@@ -1619,6 +1617,48 @@
   // Is sending emails set up (Gmail)? Asked once.
   let mailInfo = null;
   const getMail = async () => { if (!mailInfo) { try { mailInfo = await api('/api/admin/mail'); } catch { mailInfo = { configured: false }; } } return mailInfo; };
+  // Is sending SMS set up (Dialog)? Asked once.
+  let smsInfo = null;
+  const getSms = async () => { if (!smsInfo) { try { smsInfo = await api('/api/admin/sms'); } catch { return { configured: false }; } } return smsInfo; };
+  const smsCheck = (si) => (si.configured ? `<label class="check-row"><input type="checkbox" id="bysms" checked><span><b>Send an SMS too</b><br><span class="small muted">The sign-in address, temporary password and agent code go to their phone.</span></span></label>` : '');
+  // After approving or adding an agent: what was sent, and what was not.
+  const sentToast = (start, r, email) => {
+    const sent = [r.invited && `email to ${email}`, r.sms_sent && 'SMS to their phone'].filter(Boolean);
+    const failed = [r.email_error && `The email failed: ${r.email_error}.`, r.sms_error && `The SMS failed: ${r.sms_error}.`].filter(Boolean);
+    toast(`${start}. ${sent.length ? `Sent: ${sent.join(' and ')}.` : failed.length ? '' : 'Share the password with them. They change it when they first sign in.'} ${failed.join(' ')}`.trim(), failed.length ? 'error' : undefined);
+  };
+  // The admin writes an SMS to one agent, or sends new sign-in details.
+  async function smsForm(a) {
+    const si = await getSms();
+    if (!si.configured) { toast('SMS is off. Connect Dialog in Settings, SMS codes.', 'error'); return; }
+    const active = a.status === 'active';
+    const m = TN.modal({
+      title: `SMS to ${a.name}`,
+      body: `<form id="smf" class="form-grid"><p class="small muted" style="margin:0">To <b>${esc(a.phone || 'no number')}</b>, from <b>${esc(si.from)}</b></p>
+        ${field('What to send', `<select class="select" id="smk"><option value="own">My own message</option>${active ? '<option value="signin">Sign-in details with a new temporary password</option>' : ''}</select>`)}
+        <div id="smown">${field('Message', '<textarea class="textarea" id="smt" maxlength="480" rows="4"></textarea>')}<p class="small muted" id="smn" style="margin:6px 0 0"></p></div>
+        <div id="smsign" class="notice" hidden><div class="small">They get the sign-in address, a new temporary password and their agent code. Their old password stops working and they are signed out everywhere.</div></div>
+        <div class="form-error" id="smerr" hidden></div></form>`,
+      foot: '<button type="button" class="btn ghost" data-close>Cancel</button><button type="submit" form="smf" class="btn primary" id="smok">Send SMS</button>',
+    });
+    const kind = $('#smk', m.el); const text = $('#smt', m.el);
+    // Dialog charges for each part: 160 characters in plain English letters, only 70 with Sinhala, Tamil or emoji.
+    const count = () => {
+      const n = text.value.trim().length; const plain = !/[^\n\r\x20-\x5f\x61-\x7e]/.test(text.value);
+      const parts = n <= (plain ? 160 : 70) ? 1 : Math.ceil(n / (plain ? 153 : 67));
+      $('#smn', m.el).textContent = `${n} of 480 characters. Costs ${parts} SMS.${plain ? '' : ' Sinhala, Tamil and special letters use more.'}`;
+    };
+    text.oninput = count; count();
+    kind.onchange = () => { const s = kind.value === 'signin'; $('#smown', m.el).hidden = s; $('#smsign', m.el).hidden = !s; };
+    $('#smf', m.el).onsubmit = async (ev) => {
+      ev.preventDefault();
+      const err = $('#smerr', m.el); const btn = $('#smok', m.el);
+      err.hidden = true;
+      TN.setBusy(btn, true, 'Sending');
+      try { const r = await api(`/api/admin/agents/${a.id}/sms`, { method: 'POST', body: { kind: kind.value, text: text.value } }); toast(`SMS sent to ${r.to}`); m.close(); }
+      catch (ex) { err.textContent = ex.message; err.hidden = false; TN.setBusy(btn, false); }
+    };
+  }
   // The "email them a link" checkbox + password box for a new agent or admin.
   // With email set up, the password can stay empty: they choose their own from the email.
   const inviteFields = (mi, who) => `${mi.configured
@@ -1634,7 +1674,7 @@
   async function addAgent(onDone, all) {
     // Only active agents with free places can take a new sub-agent.
     const uplines = (all || []).filter((a) => a.status === 'active' && a.team_limit > a.team_size);
-    const mi = await getMail();
+    const [mi, si] = await Promise.all([getMail(), getSms()]);
     const m = TN.modal({
       title: 'Add agent',
       body: `<div class="form-grid">
@@ -1643,7 +1683,7 @@
         ${field('Email', '<input class="input" id="ae" type="email" autocomplete="off">', '(they sign in with it)')}
         <div class="grid-2">${field('District', `<select class="select" id="ad">${districtOptions('')}</select>`)}${field('City / town', '<input class="input" id="ac">')}</div>
         ${field('Commission on all items', '<input class="input" id="ar" type="number" min="0" max="100" step="0.5" placeholder="Use plan defaults">', '(%)')}
-        ${inviteFields(mi, 'them')}
+        ${inviteFields(mi, 'them')}${smsCheck(si)}
         <div id="aerr" class="form-error" hidden></div></div>`,
       foot: '<button class="btn ghost" data-close>Cancel</button><button class="btn primary" id="asave">Create agent</button>',
     });
@@ -1660,8 +1700,8 @@
         const email = $('#ae', m.el).value.trim();
         const r = await api('/api/admin/agents', { method: 'POST', body: { name: $('#an', m.el).value, phone: $('#ap', m.el).value, email,
           city: $('#ac', m.el).value, district: $('#ad', m.el).value, password: pw.value, commission_rate: $('#ar', m.el).value, parent_id: $('#apar', m.el).value || null,
-          send_invite: $('#inv', m.el) ? $('#inv', m.el).checked : false } });
-        createdToast('Agent', r, email); m.close(); onDone();
+          send_invite: $('#inv', m.el) ? $('#inv', m.el).checked : false, send_sms: $('#bysms', m.el) ? $('#bysms', m.el).checked : false } });
+        sentToast('Agent created', r, email); m.close(); onDone();
       } catch (ex) { err.textContent = ex.message; err.hidden = false; TN.setBusy(btn, false); }
     };
   }
@@ -1729,6 +1769,7 @@
             <button type="button" class="btn brand" id="editA">${icon('edit', 'sm')}Edit</button>
             <button type="button" class="btn ghost" id="payBtn">${icon('wallet', 'sm')}Record payout</button>
             ${a.status !== 'pending' ? `<button type="button" class="btn ghost" id="msgA">${icon('chat', 'sm')}Message</button>` : ''}
+            <button type="button" class="btn ghost" id="smsA">${icon('phone', 'sm')}Send SMS</button>
           </div>
         </div>
         ${ladder}
@@ -2067,7 +2108,11 @@
         if (f.password.value) body.password = f.password.value;
         const btn = $('#saveA', e.el);
         TN.setBusy(btn, true, 'Saving');
-        try { await api(`/api/admin/agents/${a.id}`, { method: 'PUT', body }); toast('Agent saved'); e.close(); await reopen(); }
+        try {
+          const r = await api(`/api/admin/agents/${a.id}`, { method: 'PUT', body });
+          if (a.status === 'pending' && body.status === 'active') sentToast(`${body.name} approved`, r, body.email); else toast('Agent saved');
+          e.close(); await reopen();
+        }
         catch (ex) { err.textContent = ex.message; err.hidden = false; TN.setBusy(btn, false); }
       };
       f.addEventListener('submit', (ev) => { ev.preventDefault(); save(); });
@@ -2082,6 +2127,7 @@
     $('#editA', m.el).onclick = openEdit;
     $$('[data-edit]', m.el).forEach((b) => { b.onclick = openEdit; });
     $('#payBtn', m.el).onclick = () => payoutForm(a.id, () => { m.close(); });
+    $('#smsA', m.el).onclick = () => smsForm(a);
     if ($('#msgA', m.el)) $('#msgA', m.el).onclick = () => { m.close(); openStoreChat(a.id); };
 
     let rows = [];
