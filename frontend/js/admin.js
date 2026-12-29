@@ -482,8 +482,9 @@
         const r = await api(`/api/admin/orders/${o.id}`, { method: 'PUT', body: { action, ...extra } });
         const msg = action === 'confirm_payment' ? (r.status === 'delivered' ? 'Payment confirmed. Keys sent to the order page.' : 'Payment confirmed. Now deliver the work.')
           : action === 'deliver' ? 'Marked as delivered' : action === 'cancel' ? 'Order cancelled' : 'Saved';
-        if (r.email_error) toast(`${msg} The customer email failed: ${r.email_error}`, 'error');
-        else toast(r.emailed ? `${msg} The customer was emailed.` : msg);
+        const ways = [r.emailed && 'email', r.texted && 'SMS'].filter(Boolean).join(' and ');
+        const failed = [r.email_error && `The customer email failed: ${r.email_error}.`, r.sms_error && `The customer SMS failed: ${r.sms_error}.`].filter(Boolean).join(' ');
+        toast(`${msg}${ways ? ` The customer was told by ${ways}.` : ''} ${failed}`.trim(), failed ? 'error' : undefined);
         if (m) m.close();
         await reload();
         const fresh = data.orders.find((x) => x.id === o.id);
@@ -2590,7 +2591,7 @@
       $('#smsBadge').innerHTML = st.configured ? `<span class="badge ok">${icon('check', 'sm')}On</span>` : '<span class="badge">Off</span>';
       $('#smsBody').innerHTML = st.configured
         ? `<p class="small" style="margin:0 0 12px">Sent by Dialog as <b>${esc(st.from)}</b>.</p>
-          <ul class="small muted" style="margin:0 0 12px;padding-left:18px;line-height:1.7"><li>New agents: a code to confirm their mobile number, and their sign-in details when approved</li><li>Customers: order received, with the total and the link to their order</li></ul>
+          <ul class="small muted" style="margin:0 0 12px;padding-left:18px;line-height:1.7"><li>New agents: a code to confirm their mobile number, and their sign-in details when approved</li><li>Customers: order confirmed, when you confirm the payment, with the link to their order</li></ul>
           <p class="small muted" style="margin:0">To text one agent, press <b>Send</b> next to their name in Agents.</p>`
         : `<p class="small" style="margin:0 0 6px">SMS is off, so new agents are not asked for a phone code and customers get no order SMS.</p>
           <details class="small"><summary style="cursor:pointer;font-weight:700">How to connect Dialog eSMS</summary>

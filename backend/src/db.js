@@ -378,6 +378,30 @@ function poolFor(url) {
     max: Number(process.env.PG_POOL_MAX) || defaultMax, connectionTimeoutMillis: 15000, idleTimeoutMillis: defaultIdle, allowExitOnIdle: true });
 }
 
+// Supabase's session pooler (port 5432) lets in about 15 connections in all, and every running copy of the site on Vercel
+// keeps one, so a busy minute locks everybody out. Its transaction pooler (same address, port 6543) shares them out per
+// query and takes hundreds. Nothing here needs a connection of its own between queries: tx() stays on one until COMMIT.
+function sharedUrl(url) {
+  try {
+    const u = new URL(url);
+    if (!/\.pooler\.supabase\.com$/i.test(u.hostname) || (u.port && u.port !== '5432')) return '';
+    u.port = '6543';
+    return u.toString();
+  } catch { return ''; }
+}
+// The transaction pooler when it answers, otherwise the address as it was given.
+async function hostedPool(url) {
+  const shared = sharedUrl(url);
+  if (shared) {
+    const p = poolFor(shared);
+    try { await p.query('SELECT 1'); return p; } catch (e) {
+      console.error('Transaction pooler not available, using the given address:', e.code || e.message);
+      p.end().catch(() => {});
+    }
+  }
+  return poolFor(url);
+}
+
 async function startLocal() {
   const { PGlite } = require('@electric-sql/pglite');
   const { PGLiteSocketServer } = require('@electric-sql/pglite-socket');
@@ -429,7 +453,7 @@ function init() {
   if (!started) started = (async () => {
     // A host like Vercel has no lasting disk, so the built-in database would lose everything.
     if (process.env.VERCEL && !process.env.DATABASE_URL) throw new Error('No DATABASE_URL: add a Postgres database to this Vercel project');
-    pool = process.env.DATABASE_URL ? poolFor(process.env.DATABASE_URL) : await startLocal();
+    pool = !process.env.DATABASE_URL ? await startLocal() : process.env.VERCEL ? await hostedPool(process.env.DATABASE_URL) : poolFor(process.env.DATABASE_URL);
     let ready = false;
     if (process.env.VERCEL) {
       try {

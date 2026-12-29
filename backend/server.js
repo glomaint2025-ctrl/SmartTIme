@@ -410,7 +410,7 @@ async function newOrderNo() {
   }
 }
 
-route('POST', '/api/orders', { bodyLimit: 8 * 1024 * 1024 }, async ({ body, user, req }) => {
+route('POST', '/api/orders', { bodyLimit: 8 * 1024 * 1024 }, async ({ body, user }) => {
   const c = body.customer || {};
   const customer = {
     name: str(c.name, { min: 2, max: 80, name: 'Name' }),
@@ -480,9 +480,9 @@ route('POST', '/api/orders', { bodyLimit: 8 * 1024 * 1024 }, async ({ body, user
     }
     return { id: orderId, order_no: orderNo, token, total: subtotal };
   });
-  // After the order is saved: email and text the customer their order link (a failed one does not affect the order).
-  const [em, sm] = await Promise.all([orderEmail(placed.id, 'placed'), orderSms(placed.id, req)]);
-  return { order_no: placed.order_no, token: placed.token, total: placed.total, emailed: em.sent, texted: sm.sent };
+  // After the order is saved: email the customer their order link (a failed email does not affect the order).
+  const em = await orderEmail(placed.id, 'placed');
+  return { order_no: placed.order_no, token: placed.token, total: placed.total, emailed: em.sent };
 });
 
 async function orderForCustomer(o) {
@@ -854,30 +854,20 @@ async function orderEmail(orderId, kind) {
   }
 }
 
-// The SMS a customer gets for a new order: the order number, what to pay and the link to their order page.
-// Anyone can place an order without signing in, so there are limits: a flood of false orders must not use up the SMS money.
-const ORDER_SMS_A_DAY = 200;
-async function orderSms(orderId, req) {
+// The SMS a customer gets when an admin confirms the order. Customers have no account: the link opens their order by itself.
+async function orderSms(orderId) {
   try {
-    if (!sms.smsStatus().configured) return { sent: false };
     const o = await db.prepare('SELECT * FROM orders WHERE id = ?').get(orderId);
     const mobile = o && lkMobile(o.phone);
-    if (!mobile) return { sent: false };
-    const day = await db.prepare("SELECT COUNT(*) AS n FROM tries WHERE kind = 'order-sms' AND at > ?").get(Date.now() - 86400000);
-    if (Number(day.n) >= ORDER_SMS_A_DAY || !(await sec.countTry('order-sms', clientIp(req), { account: mobile, max: 10, accountMax: 3 }))) {
-      console.error('Order SMS not sent: too many');
-      return { sent: false };
-    }
-    const s = await getSettings();
-    const total = `${s.currency || 'Rs.'} ${Number(o.total || 0).toLocaleString('en-US')}`;
-    const lines = o.slip ? [`Total ${total}. We will check your payment slip soon.`, 'Track it:'] : [`Pay ${total} by bank transfer.`, s.bank_details ? 'Bank details and tracking:' : 'Track it:'];
+    if (!mobile) return { sent: false, error: 'The customer has no Sri Lankan mobile number' };
+    const total = `${(await getSettings()).currency || 'Rs.'} ${Number(o.total || 0).toLocaleString('en-US')}`;
     const link = `${mail.siteUrl()}/order?no=${encodeURIComponent(o.order_no)}&t=${o.token}`;
-    const write = (url) => smsLetter([`We received your order ${o.order_no}.`, ...lines, url].join('\n'));
+    const write = (url) => smsLetter([`Your order ${o.order_no} is confirmed.`, `Payment received: ${total}`, 'See your order, no sign-in needed:', url].join('\n'));
     const full = await write(link);
     return await sms.sendSms(mobile, full.length <= 306 ? full : await write(link.replace(/^https?:\/\//, '')));
   } catch (e) {
     console.error('Order SMS failed:', e.message);
-    return { sent: false };
+    return { sent: false, error: 'The SMS could not be sent' };
   }
 }
 
@@ -1655,8 +1645,10 @@ route('PUT', '/api/admin/orders/:id', { role: 'admin' }, async ({ body, params, 
   const kind = !out.status || !before || out.status === before.status ? null
     : out.status === 'in_progress' ? 'paid' : out.status === 'delivered' ? 'delivered' : out.status === 'cancelled' ? 'cancelled' : null;
   if (kind) {
-    const em = await orderEmail(Number(params.id), kind);
+    const texts = action === 'confirm_payment' && sms.smsStatus().configured;
+    const [em, sm] = await Promise.all([orderEmail(Number(params.id), kind), texts ? orderSms(Number(params.id)) : null]);
     out.emailed = em.sent;
+    if (sm) { out.texted = sm.sent; if (!sm.sent) out.sms_error = sm.error; }
     if (!em.sent && mail.mailStatus().configured) out.email_error = em.error;
   }
   return out;
