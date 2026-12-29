@@ -1767,40 +1767,35 @@ route('POST', '/api/admin/users/:id/invite', { role: 'admin' }, async ({ params,
   return { ok: true, to: u.email };
 });
 
-// An SMS to one agent, sent by hand: new sign-in details (kind 'signin'), or the admin's own words.
-route('POST', '/api/admin/agents/:id/sms', { role: 'admin' }, async ({ params, body, req, log }) => {
-  if (!sms.smsStatus().configured) throw bad('Sending SMS is not set up yet. See Settings -> SMS codes.');
+// Sent to one agent by hand, by email, SMS or both: new sign-in details (kind 'signin'), or the admin's own words.
+route('POST', '/api/admin/agents/:id/send', { role: 'admin' }, async ({ params, body, req, log }) => {
   const a = await db.prepare("SELECT * FROM users WHERE id = ? AND role = 'agent'").get(Number(params.id));
   if (!a) throw new HttpError(404, 'Agent not found');
+  const byEmail = body.email === true;
+  const bySms = body.sms === true;
+  if (!byEmail && !bySms) throw bad('Choose email, SMS or both');
+  if (byEmail && !mail.mailStatus().configured) throw bad('Sending emails is not set up yet. See Settings -> Email.');
+  if (bySms && !sms.smsStatus().configured) throw bad('Sending SMS is not set up yet. See Settings -> SMS codes.');
   const mobile = lkMobile(a.phone);
-  if (!mobile) throw bad('This agent has no Sri Lankan mobile number. Correct the phone number first.');
+  if (bySms && !mobile) throw bad('This agent has no Sri Lankan mobile number. Correct the phone number, or send an email only.');
   const signin = body.kind === 'signin';
-  if (signin && a.status !== 'active') throw bad(a.status === 'pending' ? 'Approve this agent first; the sign-in SMS goes out then.' : 'This account is suspended. Set it to Active first.');
-  const text = signin ? '' : str(body.text, { min: 1, max: 480, name: 'Message' });
-  if (!(await sec.countTry('sms-admin', clientIp(req), { account: mobile, max: 100, accountMax: 5 }))) throw new HttpError(429, 'Too many messages. Please wait 15 minutes and try again.');
+  if (signin && a.status !== 'active') throw bad(a.status === 'pending' ? 'Approve this agent first; the sign-in details go out then.' : 'This account is suspended. Set it to Active first.');
+  const text = signin ? '' : str(body.text, { min: 1, max: bySms ? 480 : 2000, name: 'Message' });
+  if (!(await sec.countTry('agent-send', clientIp(req), { account: String(a.id), max: 100, accountMax: 5 }))) throw new HttpError(429, 'Too many messages. Please wait 15 minutes and try again.');
   const pw = signin ? tempPassword() : '';
-  // Sent first and saved after, so the old password keeps working when the SMS fails.
-  const out = signin ? await signInSms(a, pw, false) : await sms.sendSms(mobile, text);
-  if (!out.sent) throw bad(out.error);
+  const store = await storeName();
+  // Sent first and saved after, so the old password keeps working when nothing could be sent.
+  const [em, sm] = await Promise.all([
+    !byEmail ? null : signin ? sendInvite(a, pw) : mail.sendMail({ to: a.email, fromName: store, subject: `Message from ${store}`, text,
+      html: mail.layout(store, `Message from ${store}`, mail.p(mail.esc(text).replace(/\n/g, '<br>'))) }),
+    !bySms ? null : signin ? signInSms(a, pw, false) : sms.sendSms(mobile, text),
+  ]);
+  const errors = { ...(em && !em.sent ? { email_error: em.error } : {}), ...(sm && !sm.sent ? { sms_error: sm.error } : {}) };
+  const ways = [em && em.sent && 'email', sm && sm.sent && 'SMS'].filter(Boolean).join(' and ');
+  if (!ways) throw bad(Object.values(errors).join('. '));
   if (signin) await changePassword(a.id, pw, { temporary: true });
-  await log(signin ? { kind: 'users', code: 'reset', what: `Gave ${a.name} a new temporary password by SMS` } : { kind: 'users', what: `Sent an SMS to ${a.name}`, now: text });
-  return { ok: true, to: `0${mobile}` };
-});
-
-// Send sign-in link + temporary password to all active agents (and sub-agents) at once.
-route('POST', '/api/admin/agents/send-invites', { role: 'admin' }, async ({ log }) => {
-  if (!mail.mailStatus().configured) throw bad('Sending emails is not set up yet. See Settings -> Email.');
-  const agents = await db.prepare("SELECT * FROM users WHERE role = 'agent' AND status = 'active' ORDER BY id").all();
-  if (!agents.length) throw bad('There are no active agents to email.');
-  let sent = 0, failed = 0;
-  for (const a of agents) {
-    const tempPw = tempPassword();
-    await changePassword(a.id, tempPw, { temporary: true });
-    const r = await sendInvite(a, tempPw);
-    if (r.sent) sent++; else failed++;
-  }
-  await log({ kind: 'users', what: 'Gave every agent a new temporary password', now: `${sent} emailed${failed ? `, ${failed} failed` : ''}`, level: 'warn' });
-  return { ok: true, total: agents.length, sent, failed };
+  await log(signin ? { kind: 'users', code: 'reset', what: `Gave ${a.name} a new temporary password by ${ways}` } : { kind: 'users', what: `Sent ${a.name} a message by ${ways}`, now: text });
+  return { ok: true, ways, ...errors };
 });
 
 // Bank details changed: written in the log and emailed to the admins (only the last 4 digits of long numbers).
@@ -1879,30 +1874,11 @@ route('POST', '/api/admin/admins', { role: 'admin' }, async ({ body, log }) => {
   return { id, ...(await inviteResult(id, invite)) };
 });
 
-// Email settings: is Gmail connected, and a test email to yourself.
+// Email settings: is Gmail connected?
 route('GET', '/api/admin/mail', { role: 'admin' }, async () => ({ ...mail.mailStatus(), site_url: mail.siteUrl() }));
-route('POST', '/api/admin/mail/test', { role: 'admin' }, async ({ user }) => {
-  if (!mail.mailStatus().configured) throw bad('Sending emails is not set up yet');
-  const store = await storeName();
-  const r = await mail.sendMail({ to: user.email, fromName: store, subject: `Test email from ${store}`,
-    text: `It works! ${store} can send emails.\n\nLinks in emails will open ${mail.siteUrl()}`,
-    html: mail.layout(store, 'It works!', mail.p(`${mail.esc(store)} can send emails.`) + mail.p(`Links in emails will open <b>${mail.esc(mail.siteUrl())}</b>.`)) });
-  if (!r.sent) throw bad(r.error);
-  return { ok: true, to: user.email };
-});
 
-// SMS settings: is Dialog connected, and a test message.
+// SMS settings: is Dialog connected?
 route('GET', '/api/admin/sms', { role: 'admin' }, async () => sms.smsStatus());
-route('POST', '/api/admin/sms/test', { role: 'admin' }, async ({ body, req, log }) => {
-  if (!sms.smsStatus().configured) throw bad('Sending SMS is not set up yet');
-  const mobile = lkMobile(body.phone);
-  if (!mobile) throw bad('Please enter a valid mobile number');
-  if (!(await sec.countTry('sms', clientIp(req), { account: mobile, max: 10, accountMax: 3 }))) throw new HttpError(429, 'Too many messages. Please wait 15 minutes and try again.');
-  const out = await sms.sendSms(mobile, `It works! ${await storeName()} can send SMS.`);
-  if (!out.sent) throw bad(out.error);
-  await log({ kind: 'settings', what: 'Sent a test SMS', now: sec.mask(`0${mobile}`) });
-  return { ok: true };
-});
 
 route('PUT', '/api/admin/admins/:id', { role: 'admin' }, async ({ body, params, user, req, log }) => {
   const id = Number(params.id);

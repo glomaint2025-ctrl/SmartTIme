@@ -1527,17 +1527,17 @@
         if (csvA) csvA.onclick = () => downloadCsv(`agents-${ymd(new Date())}.csv`, ['Name', 'Code', 'Level', 'Leader', 'District', 'City', 'Phone', 'Email', 'Status', 'Joined', 'Orders', 'Sales', 'Earned', 'Paid', 'Balance', 'Team'],
           flat.map((a) => [a.name, a.agent_code, LEVEL_NAME[a.level], a.parent_name || '', a.district, a.city, a.phone, a.email, TN.STATUS_LABEL[a.status] || a.status, a.created_at, a.orders, a.sales, a.stats.earned, a.stats.paid, a.stats.balance, a.team_size || 0]));
         if (!flat.length) { $('#list').innerHTML = `<div class="empty card"><div class="ei">${icon('users', 'lg')}</div><b>No agents match</b>Try removing a filter.</div>`; return; }
-        $('#list').innerHTML = `<div class="table-wrap d-only"><table class="t"><thead><tr><th>Agent</th><th>Level</th><th>Leader</th><th class="num">Sales</th><th class="num">Earned</th><th class="num">Balance</th><th>Joined</th><th>Status</th></tr></thead><tbody>
+        $('#list').innerHTML = `<div class="table-wrap d-only"><table class="t"><thead><tr><th>Agent</th><th>Level</th><th>Leader</th><th class="num">Sales</th><th class="num">Earned</th><th class="num">Balance</th><th>Joined</th><th>Status</th><th></th></tr></thead><tbody>
           ${flat.map((a) => `<tr class="clickable" data-manage="${a.id}"><td><div class="row" style="align-items:flex-start"><div class="avatar lv-${a.level}">${esc(TN.initials(a.name))}</div><div><b>${esc(a.name)}</b>${distTag(a)}
             <div class="small muted">${esc(a.agent_code)} &middot; ${esc(a.phone)}</div></div></div></td>
             <td><span class="kind kind-${a.level} sm">${esc(LEVEL_NAME[a.level])}</span>${a.team_limit ? `<div class="small muted" style="margin-top:4px">team ${a.team_size}/${a.team_limit}</div>` : ''}</td>
             <td class="small">${a.parent_id && byIdA.get(a.parent_id) ? `<button type="button" class="linkish" data-manage="${a.parent_id}">${esc(byIdA.get(a.parent_id).name)}</button>` : '<span class="muted">&mdash;</span>'}</td>
             <td class="num">${money(a.sales)}<div class="small muted">${a.orders} order${a.orders === 1 ? '' : 's'}</div></td>
             <td class="num">${money(a.stats.earned)}</td><td class="num"><b>${money(a.stats.balance)}</b></td>
-            <td class="small">${TN.fmtDate(a.created_at)}</td><td>${TN.statusPill(a.status)}</td></tr>`).join('')}</tbody></table></div>
+            <td class="small">${TN.fmtDate(a.created_at)}</td><td>${TN.statusPill(a.status)}</td><td class="num">${sendBtn(a)}</td></tr>`).join('')}</tbody></table></div>
           <div class="m-list m-only">${flat.map((a) => `<div class="m-item" data-manage="${a.id}" style="cursor:pointer"><div class="avatar lv-${a.level}">${esc(TN.initials(a.name))}</div>
             <div class="grow"><b>${esc(a.name)}</b>${distTag(a)}<small>${esc(LEVEL_NAME[a.level])} &middot; ${esc(a.agent_code)}${a.parent_name ? ` &middot; under ${esc(a.parent_name.split(' ')[0])}` : ''}</small><div style="margin-top:6px">${TN.statusPill(a.status)}</div></div>
-            <div class="end"><b class="tnum">${money(a.sales)}</b><div class="small muted">sales</div></div></div>`).join('')}</div>`;
+            <div class="end"><b class="tnum">${money(a.sales)}</b><div class="small muted" style="margin-bottom:6px">sales</div>${sendBtn(a)}</div></div>`).join('')}</div>`;
         return;
       }
 
@@ -1581,10 +1581,10 @@
           <td class="num">${money(r.stats.earned)}${r.stats.team_earned ? `<div class="small muted">${money(r.stats.team_earned)} from team</div>` : ''}</td>
           <td class="num"><b>${money(r.stats.balance)}</b></td>
           <td>${TN.statusPill(r.status)}</td>
-          <td class="num"><div class="row" style="gap:6px;justify-content:flex-end">${quick(r)}<button class="btn sm ghost" data-manage="${r.id}">Open</button></div></td></tr>`).join('')}</tbody></table></div>
+          <td class="num"><div class="row" style="gap:6px;justify-content:flex-end">${quick(r) || sendBtn(r)}<button class="btn sm ghost" data-manage="${r.id}">Open</button></div></td></tr>`).join('')}</tbody></table></div>
         <div class="m-list m-only">${rows.map(({ r, team, hits }) => `<div class="m-item" data-manage="${r.id}" style="cursor:pointer;flex-wrap:wrap"><div class="avatar lv-1">${esc(TN.initials(r.name))}</div>
           <div class="grow"><b>${esc(r.name)}</b>${distTag(r)}<small>${esc(r.agent_code)} &middot; team ${team.length} &middot; ${r.orders} orders</small><div style="margin-top:6px">${TN.statusPill(r.status)}</div></div>
-          <div class="end"><b class="tnum">${money(r.stats.balance)}</b><div class="small muted">balance</div>${quick(r)}</div>
+          <div class="end"><b class="tnum">${money(r.stats.balance)}</b><div class="small muted" style="margin-bottom:6px">balance</div>${quick(r) || sendBtn(r)}</div>
           ${hits.length ? `<div style="width:100%">${hitChips(hits)}</div>` : ''}</div>`).join('')}</div>`;
     }
     $('#chips').addEventListener('click', (e) => { const c = e.target.closest('[data-f]'); if (c) { filter = c.dataset.f; render(); } });
@@ -1594,10 +1594,13 @@
       const ap = e.target.closest('[data-approve]');
       if (ap) {
         e.stopPropagation();
-        try { await api(`/api/admin/agents/${ap.dataset.approve}`, { method: 'PUT', body: { status: 'active' } }); toast('Agent approved'); await reload(); }
+        const w = list.find((x) => x.id === Number(ap.dataset.approve));
+        try { const res = await api(`/api/admin/agents/${w.id}`, { method: 'PUT', body: { status: 'active' } }); sentToast(`${w.name} approved`, res, w.email); await reload(); }
         catch (ex) { toast(ex.message, 'error'); }
         return;
       }
+      const sd = e.target.closest('[data-send]');
+      if (sd) { sendForm(list.find((x) => x.id === Number(sd.dataset.send))); return; }
       const r = e.target.closest('[data-manage]');
       if (r) manageAgent(list.find((a) => a.id === Number(r.dataset.manage)), reload, list);
     });
@@ -1627,38 +1630,47 @@
     const failed = [r.email_error && `The email failed: ${r.email_error}.`, r.sms_error && `The SMS failed: ${r.sms_error}.`].filter(Boolean);
     toast(`${start}. ${sent.length ? `Sent: ${sent.join(' and ')}.` : failed.length ? '' : 'Share the password with them. They change it when they first sign in.'} ${failed.join(' ')}`.trim(), failed.length ? 'error' : undefined);
   };
-  // The admin writes an SMS to one agent, or sends new sign-in details.
-  async function smsForm(a) {
-    const si = await getSms();
-    if (!si.configured) { toast('SMS is off. Connect Dialog in Settings, SMS codes.', 'error'); return; }
+  // Send one agent their sign-in details or a message, by email, SMS or both.
+  async function sendForm(a) {
+    const [mi, si] = await Promise.all([getMail(), getSms()]);
+    if (!mi.configured && !si.configured) { toast('Email and SMS are both off. Connect them in Settings.', 'error'); return; }
     const active = a.status === 'active';
+    const way = (id, on, title, to, off) => `<label class="check-row"><input type="checkbox" id="${id}" ${on ? 'checked' : 'disabled'}><span style="min-width:0"><b>${title}</b><br><span class="small muted" style="overflow-wrap:anywhere">${on ? esc(to) : off}</span></span></label>`;
     const m = TN.modal({
-      title: `SMS to ${a.name}`,
-      body: `<form id="smf" class="form-grid"><p class="small muted" style="margin:0">To <b>${esc(a.phone || 'no number')}</b>, from <b>${esc(si.from)}</b></p>
-        ${field('What to send', `<select class="select" id="smk"><option value="own">My own message</option>${active ? '<option value="signin">Sign-in details with a new temporary password</option>' : ''}</select>`)}
-        <div id="smown">${field('Message', '<textarea class="textarea" id="smt" maxlength="480" rows="4"></textarea>')}<p class="small muted" id="smn" style="margin:6px 0 0"></p></div>
-        <div id="smsign" class="notice" hidden><div class="small">They get the sign-in address, a new temporary password and their agent code. Their old password stops working and they are signed out everywhere.</div></div>
-        <div class="form-error" id="smerr" hidden></div></form>`,
-      foot: '<button type="button" class="btn ghost" data-close>Cancel</button><button type="submit" form="smf" class="btn primary" id="smok">Send SMS</button>',
+      title: `Send to ${a.name}`,
+      body: `<form id="snf" class="form-grid">
+        ${field('What to send', `<select class="select" id="snk">${active ? '<option value="signin">Sign-in details</option>' : ''}<option value="own">My own message</option></select>`)}
+        <div class="grid-2">${way('sne', mi.configured, 'Email', a.email, 'Off. Connect Gmail in Settings.')}${way('sns', si.configured && !!a.phone, 'SMS', a.phone, si.configured ? 'No phone number' : 'Off. Connect Dialog in Settings.')}</div>
+        <div id="snown">${field('Message', '<textarea class="textarea" id="snt" rows="4"></textarea>')}<p class="small muted" id="snn" style="margin:6px 0 0"></p></div>
+        <div id="snsign" class="notice"><div class="small">They get the sign-in address, a new temporary password and their agent code. Their old password stops working and they are signed out everywhere.</div></div>
+        <div class="form-error" id="snerr" hidden></div></form>`,
+      foot: '<button type="button" class="btn ghost" data-close>Cancel</button><button type="submit" form="snf" class="btn primary" id="snok">Send</button>',
     });
-    const kind = $('#smk', m.el); const text = $('#smt', m.el);
+    const kind = $('#snk', m.el); const text = $('#snt', m.el); const em = $('#sne', m.el); const sm = $('#sns', m.el);
     // Dialog charges for each part: 160 characters in plain English letters, only 70 with Sinhala, Tamil or emoji.
-    const count = () => {
-      const n = text.value.trim().length; const plain = !/[^\n\r\x20-\x5f\x61-\x7e]/.test(text.value);
+    const draw = () => {
+      const own = kind.value === 'own';
+      $('#snown', m.el).hidden = !own; $('#snsign', m.el).hidden = own;
+      const n = text.value.trim().length; const plain = !/[^\n\r\x20-\x5f\x61-\x7e]/.test(text.value); const max = sm.checked ? 480 : 2000;
       const parts = n <= (plain ? 160 : 70) ? 1 : Math.ceil(n / (plain ? 153 : 67));
-      $('#smn', m.el).textContent = `${n} of 480 characters. Costs ${parts} SMS.${plain ? '' : ' Sinhala, Tamil and special letters use more.'}`;
+      $('#snn', m.el).textContent = `${n} of ${max} characters.${sm.checked ? ` Costs ${parts} SMS.${plain ? '' : ' Sinhala, Tamil and special letters use more.'}` : ''}`;
+      $('#snok', m.el).disabled = !em.checked && !sm.checked;
     };
-    text.oninput = count; count();
-    kind.onchange = () => { const s = kind.value === 'signin'; $('#smown', m.el).hidden = s; $('#smsign', m.el).hidden = !s; };
-    $('#smf', m.el).onsubmit = async (ev) => {
+    $('#snf', m.el).addEventListener('input', draw); draw();
+    $('#snf', m.el).onsubmit = async (ev) => {
       ev.preventDefault();
-      const err = $('#smerr', m.el); const btn = $('#smok', m.el);
+      const err = $('#snerr', m.el); const btn = $('#snok', m.el);
       err.hidden = true;
       TN.setBusy(btn, true, 'Sending');
-      try { const r = await api(`/api/admin/agents/${a.id}/sms`, { method: 'POST', body: { kind: kind.value, text: text.value } }); toast(`SMS sent to ${r.to}`); m.close(); }
-      catch (ex) { err.textContent = ex.message; err.hidden = false; TN.setBusy(btn, false); }
+      try {
+        const r = await api(`/api/admin/agents/${a.id}/send`, { method: 'POST', body: { kind: kind.value, text: text.value, email: em.checked, sms: sm.checked } });
+        const failed = [r.email_error && `The email failed: ${r.email_error}.`, r.sms_error && `The SMS failed: ${r.sms_error}.`].filter(Boolean).join(' ');
+        toast(`Sent to ${a.name} by ${r.ways}. ${failed}`.trim(), failed ? 'error' : undefined);
+        m.close();
+      } catch (ex) { err.textContent = ex.message; err.hidden = false; TN.setBusy(btn, false); }
     };
   }
+  const sendBtn = (a) => `<button type="button" class="btn sm ghost" data-send="${a.id}" aria-label="Send to ${esc(a.name)}">${icon('send', 'sm')}Send</button>`;
   // The "email them a link" checkbox + password box for a new agent or admin.
   // With email set up, the password can stay empty: they choose their own from the email.
   const inviteFields = (mi, who) => `${mi.configured
@@ -1769,7 +1781,7 @@
             <button type="button" class="btn brand" id="editA">${icon('edit', 'sm')}Edit</button>
             <button type="button" class="btn ghost" id="payBtn">${icon('wallet', 'sm')}Record payout</button>
             ${a.status !== 'pending' ? `<button type="button" class="btn ghost" id="msgA">${icon('chat', 'sm')}Message</button>` : ''}
-            <button type="button" class="btn ghost" id="smsA">${icon('phone', 'sm')}Send SMS</button>
+            <button type="button" class="btn ghost" id="sendA">${icon('send', 'sm')}Send email or SMS</button>
           </div>
         </div>
         ${ladder}
@@ -2127,7 +2139,7 @@
     $('#editA', m.el).onclick = openEdit;
     $$('[data-edit]', m.el).forEach((b) => { b.onclick = openEdit; });
     $('#payBtn', m.el).onclick = () => payoutForm(a.id, () => { m.close(); });
-    $('#smsA', m.el).onclick = () => smsForm(a);
+    $('#sendA', m.el).onclick = () => sendForm(a);
     if ($('#msgA', m.el)) $('#msgA', m.el).onclick = () => { m.close(); openStoreChat(a.id); };
 
     let rows = [];
@@ -2456,17 +2468,13 @@
         ${field('Current password', '<input class="input" type="password" name="current" autocomplete="current-password">')}
         ${field('New password', '<input class="input" type="password" name="password" autocomplete="new-password" minlength="8">', '(8+ characters)')}
         <div><button class="btn ghost">Update password</button></div></div></form></div></div>`;
-    // Email: is Gmail connected? A test button, or the steps to connect it.
+    // Email: is Gmail connected? If not, the steps to connect it.
     mailInfo = null;
     getMail().then((mi) => {
       $('#mailBadge').innerHTML = mi.configured ? `<span class="badge ok">${icon('check', 'sm')}On</span>` : '<span class="badge">Off</span>';
       const sends = '<ul class="small muted" style="margin:8px 0 12px;padding-left:18px;line-height:1.7"><li>New agents and admins: a welcome email with a link to set their password</li><li>"Forgot password?" on the sign-in page</li><li>Customers: order received, payment confirmed, delivered, cancelled</li></ul>';
       $('#mailBody').innerHTML = mi.configured
-        ? `<p class="small" style="margin:0">Sending from <b>${esc(mi.from)}</b>. Links in emails open <b>${esc(mi.site_url)}</b>.</p>${sends}
-          <div class="row wrap-row" style="gap:8px">
-            <button type="button" class="btn sm ghost" id="mailTest">${icon('mail', 'sm')}Send a test email to me</button>
-            <button type="button" class="btn sm brand" id="mailAllAgents" style="white-space:normal;height:auto;min-height:40px;padding-block:6px">${icon('send', 'sm')}Send sign-in &amp; temp password to all agents</button>
-          </div>`
+        ? `<p class="small" style="margin:0">Sending from <b>${esc(mi.from)}</b>. Links in emails open <b>${esc(mi.site_url)}</b>.</p>${sends}<p class="small muted" style="margin:0">To email one agent, press <b>Send</b> next to their name in Agents.</p>`
         : `<p class="small" style="margin:0 0 6px">Emails are off. Connect a Gmail account to send:</p>${sends}
           <details class="small"><summary style="cursor:pointer;font-weight:700">How to connect Gmail</summary>
           <ol style="margin:8px 0 0;padding-left:18px;line-height:1.7">
@@ -2475,30 +2483,15 @@
             <li>Vercel &rarr; this project &rarr; Settings &rarr; Environment Variables: add <code>GMAIL_USER</code> (your Gmail address) and <code>GMAIL_APP_PASSWORD</code> (the 16 letters).</li>
             <li>Redeploy (Deployments &rarr; &hellip; &rarr; Redeploy). This card then shows <b>On</b>.</li>
           </ol></details>`;
-      if ($('#mailTest')) $('#mailTest').onclick = async (ev) => {
-        const b = ev.currentTarget; TN.setBusy(b, true, 'Sending');
-        try { const r = await api('/api/admin/mail/test', { method: 'POST', body: {} }); toast(`Test email sent to ${r.to}. Check the inbox (and Spam).`); }
-        catch (ex) { toast(ex.message, 'error'); }
-        TN.setBusy(b, false);
-      };
-      if ($('#mailAllAgents')) $('#mailAllAgents').onclick = async (ev) => {
-        if (!(await TN.confirmBox('This will generate a new temporary password for every active agent and sub-agent and email them their sign-in link. They will be asked to change it on their next login.', { title: 'Email all agents?', okText: 'Send to all agents' }))) return;
-        const b = ev.currentTarget; TN.setBusy(b, true, 'Sending...');
-        try {
-          const r = await api('/api/admin/agents/send-invites', { method: 'POST', body: {} });
-          toast(r.failed ? `Sent to ${r.sent} of ${r.total} agents (${r.failed} failed)` : `Sign-in & temporary password emailed to ${r.sent} agent${r.sent === 1 ? '' : 's'}`);
-        } catch (ex) { toast(ex.message, 'error'); }
-        TN.setBusy(b, false);
-      };
     });
 
-    // SMS: is Dialog connected? A test message, or the steps to connect it.
+    // SMS: is Dialog connected? If not, the steps to connect it.
     api('/api/admin/sms').then((st) => {
       if (!$('#smsBody')) return;
       $('#smsBadge').innerHTML = st.configured ? `<span class="badge ok">${icon('check', 'sm')}On</span>` : '<span class="badge">Off</span>';
       $('#smsBody').innerHTML = st.configured
         ? `<p class="small" style="margin:0 0 12px">New agents confirm their mobile number with a code. Sent by Dialog as <b>${esc(st.from)}</b>.</p>
-          <form id="smsTest" class="row wrap-row" style="gap:8px"><input class="input" type="tel" name="phone" required maxlength="20" placeholder="07X XXX XXXX" aria-label="Mobile number for the test" style="flex:1 1 150px"><button class="btn ghost">Send a test SMS</button></form>`
+          <p class="small muted" style="margin:0">To text one agent, press <b>Send</b> next to their name in Agents.</p>`
         : `<p class="small" style="margin:0 0 6px">SMS is off, so new agents are not asked for a phone code.</p>
           <details class="small"><summary style="cursor:pointer;font-weight:700">How to connect Dialog eSMS</summary>
           <ol style="margin:8px 0 0;padding-left:18px;line-height:1.7">
@@ -2506,13 +2499,6 @@
             <li>Vercel &rarr; this project &rarr; Settings &rarr; Environment Variables: add <code>DIALOG_ESMS_KEY</code> (the key) and <code>DIALOG_ESMS_MASK</code> (the sender name, with the same capital letters).</li>
             <li>Redeploy (Deployments &rarr; &hellip; &rarr; Redeploy). This card then shows <b>On</b>.</li>
           </ol></details>`;
-      if ($('#smsTest')) $('#smsTest').onsubmit = async (ev) => {
-        ev.preventDefault();
-        const b = $('#smsTest button'); TN.setBusy(b, true, 'Sending');
-        try { await api('/api/admin/sms/test', { method: 'POST', body: { phone: ev.target.phone.value } }); toast('Test SMS sent. Check the phone.'); }
-        catch (ex) { toast(ex.message, 'error'); }
-        TN.setBusy(b, false);
-      };
     }).catch(() => { if ($('#smsBody')) $('#smsBody').innerHTML = '<p class="small muted" style="margin:0">Could not load. Refresh the page.</p>'; });
 
     // Admin accounts: list, add, edit (name, email, and a new password for someone else), remove.
