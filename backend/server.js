@@ -401,6 +401,10 @@ route('GET', '/api/ref/:code', async ({ params }) => {
   return { name: a.name, code: a.agent_code };
 });
 
+// The people at the office a customer can choose at the checkout: names only, never their email.
+route('GET', '/api/office', async () =>
+  await db.prepare("SELECT id, name FROM users WHERE role = 'admin' AND status = 'active' ORDER BY name").all());
+
 async function newOrderNo() {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
   for (;;) {
@@ -433,10 +437,15 @@ route('POST', '/api/orders', { bodyLimit: 8 * 1024 * 1024 }, async ({ body, user
 
   let agent = null;
   if (user && user.role === 'agent' && user.status === 'active') agent = user;
-  else if (body.ref) {
+  else {
+    if (!str(body.ref, { max: 40, name: 'Agent code' })) throw bad('Enter the code of your agent');
     agent = await getAgentByCode(body.ref);
-    if (!agent) throw bad('That agent code is not valid. Remove it or check with your agent.');
+    if (!agent) throw bad('That agent code is not valid. Please check it with your agent.');
   }
+  // Who at the office takes care of the order. Empty: the customer does not know, so an admin assigns it.
+  const officeId = int(body.office_id, { min: 1, name: 'Office contact', allowNull: true });
+  const office = officeId ? await officeMember(officeId) : null;
+  if (officeId && !office) throw bad('That person is not at our office any more. Please choose again.');
   const ovs = await overridesFor(agent && agent.id);
   const slip = body.slip ? await saveImage(body.slip) : '';
   const ts = await teamSettings();
@@ -462,10 +471,10 @@ route('POST', '/api/orders', { bodyLimit: 8 * 1024 * 1024 }, async ({ body, user
     const orderNo = await newOrderNo();
     const token = crypto.randomBytes(16).toString('hex');
     const info = await db.prepare(`INSERT INTO orders
-      (order_no, token, agent_id, customer_name, phone, email, notes, payment_method, slip, slip_at, subtotal, total, total_cost, total_commission)
-      VALUES (?,?,?,?,?,?,?,'bank',?,?,?,?,?,?)`).run(
+      (order_no, token, agent_id, customer_name, phone, email, notes, payment_method, slip, slip_at, subtotal, total, total_cost, total_commission, assigned_to)
+      VALUES (?,?,?,?,?,?,?,'bank',?,?,?,?,?,?,?)`).run(
       orderNo, token, agent ? agent.id : null, customer.name, customer.phone, customer.email, customer.notes,
-      slip, slip ? localNow() : null, subtotal, subtotal, totalCost, totalComm);
+      slip, slip ? localNow() : null, subtotal, subtotal, totalCost, totalComm, office ? office.id : null);
     const orderId = Number(info.lastInsertRowid);
     const ins = db.prepare(`INSERT INTO order_items (order_id, product_id, plan_id, product_name, plan_name, image, icon, type, delivery_mode,
       qty, unit_price, unit_cost, unit_commission, requirements) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
@@ -480,8 +489,9 @@ route('POST', '/api/orders', { bodyLimit: 8 * 1024 * 1024 }, async ({ body, user
     }
     return { id: orderId, order_no: orderNo, token, total: subtotal };
   });
-  // After the order is saved: email the customer their order link (a failed email does not affect the order).
-  const em = await orderEmail(placed.id, 'placed');
+  // After the order is saved: email the customer their order link, and the person at the office (a failed email does not affect the order).
+  const [em] = await Promise.all([orderEmail(placed.id, 'placed'),
+    office ? assignedEmail({ id: placed.id, order_no: placed.order_no, agent_id: agent.id, customer_name: customer.name, phone: customer.phone }, office, 'Chosen at the checkout') : null]);
   return { order_no: placed.order_no, token: placed.token, total: placed.total, emailed: em.sent };
 });
 
@@ -1574,28 +1584,37 @@ async function assignKeys(orderId) {
   }
 }
 
+const officeMember = (id) => db.prepare("SELECT id, name, email FROM users WHERE id = ? AND role = 'admin' AND status = 'active'").get(id);
+// Tell someone of the store's team that an order is theirs now.
+async function assignedEmail(o, to, by) {
+  try {
+    if (!mail.mailStatus().configured) return { sent: false };
+    const store = await storeName();
+    const agent = o.agent_id ? await db.prepare('SELECT name, agent_code FROM users WHERE id = ?').get(o.agent_id) : null;
+    const items = (await db.prepare('SELECT product_name, plan_name, qty FROM order_items WHERE order_id = ? ORDER BY id').all(o.id)).map((i) => `${i.product_name}, ${i.plan_name} x${i.qty}`).join('; ');
+    const rows = [['Order', o.order_no], ['Product', items], ['Customer', `${o.customer_name}, ${o.phone}`], ['Agent', agent ? `${agent.name} (${agent.agent_code})` : 'Direct'], ['Given by', by]];
+    const link = `${mail.siteUrl()}/admin#orders`;
+    return await mail.sendMail({ to: to.email, fromName: store, subject: `Order ${o.order_no} is assigned to you | ${store}`,
+      text: `Order ${o.order_no} is assigned to you.\n\n${rows.map(([k, v]) => `${k}: ${v}`).join('\n')}\n\n${link}`,
+      html: mail.layout(store, `Order ${o.order_no} is assigned to you`, `<table role="presentation" cellpadding="0" cellspacing="0" style="font-size:14px;margin:0 0 12px">${rows
+        .map(([k, v]) => `<tr><td style="padding:3px 14px 3px 0;color:#6b7280;vertical-align:top">${k}</td><td style="padding:3px 0"><b>${mail.esc(v)}</b></td></tr>`).join('')}</table>` + mail.button(link, 'Open orders')) });
+  } catch (e) {
+    console.error('Assignment email failed:', e.message);
+    return { sent: false, error: 'The email could not be sent' };
+  }
+}
+
 // Give an order to someone of the store's team (an admin account), or to nobody. That person gets an email.
 route('PUT', '/api/admin/orders/:id/assign', { role: 'admin' }, async ({ params, body, user, log }) => {
   const o = await db.prepare('SELECT o.*, t.name AS assigned_name FROM orders o LEFT JOIN users t ON t.id = o.assigned_to WHERE o.id = ?').get(Number(params.id));
   if (!o) throw new HttpError(404, 'Order not found');
   const id = int(body.admin_id, { min: 1, name: 'Team member', allowNull: true });
-  const to = id ? await db.prepare("SELECT id, name, email FROM users WHERE id = ? AND role = 'admin' AND status = 'active'").get(id) : null;
+  const to = id ? await officeMember(id) : null;
   if (id && !to) throw bad('Choose someone from the team');
   if ((o.assigned_to || null) === (to ? to.id : null)) return { ok: true, assigned_name: o.assigned_name || '' };
   await db.prepare(`UPDATE orders SET assigned_to = ?, updated_at = ${NOW} WHERE id = ?`).run(to ? to.id : null, o.id);
   await log({ kind: 'orders', what: `${to ? 'Assigned' : 'Unassigned'} order ${o.order_no}`, old: o.assigned_name || 'Nobody', now: to ? to.name : 'Nobody' });
-  let sent = { sent: false };
-  if (to && to.id !== user.id && mail.mailStatus().configured) {
-    const store = await storeName();
-    const agent = o.agent_id ? await db.prepare('SELECT name, agent_code FROM users WHERE id = ?').get(o.agent_id) : null;
-    const items = (await db.prepare('SELECT product_name, plan_name, qty FROM order_items WHERE order_id = ? ORDER BY id').all(o.id)).map((i) => `${i.product_name}, ${i.plan_name} x${i.qty}`).join('; ');
-    const rows = [['Order', o.order_no], ['Product', items], ['Customer', `${o.customer_name}, ${o.phone}`], ['Agent', agent ? `${agent.name} (${agent.agent_code})` : 'Direct'], ['Given by', user.name]];
-    const link = `${mail.siteUrl()}/admin#orders`;
-    sent = await mail.sendMail({ to: to.email, fromName: store, subject: `Order ${o.order_no} is assigned to you | ${store}`,
-      text: `Order ${o.order_no} is assigned to you.\n\n${rows.map(([k, v]) => `${k}: ${v}`).join('\n')}\n\n${link}`,
-      html: mail.layout(store, `Order ${o.order_no} is assigned to you`, `<table role="presentation" cellpadding="0" cellspacing="0" style="font-size:14px;margin:0 0 12px">${rows
-        .map(([k, v]) => `<tr><td style="padding:3px 14px 3px 0;color:#6b7280;vertical-align:top">${k}</td><td style="padding:3px 0"><b>${mail.esc(v)}</b></td></tr>`).join('')}</table>` + mail.button(link, 'Open orders')) });
-  }
+  const sent = to && to.id !== user.id ? await assignedEmail(o, to, user.name) : { sent: false };
   return { ok: true, assigned_name: to ? to.name : '', emailed: sent.sent, email_error: sent.error || '' };
 });
 route('PUT', '/api/admin/orders/:id', { role: 'admin' }, async ({ body, params, log }) => {

@@ -24,7 +24,7 @@
 (async () => {
   const { esc, icon, $, $$, money } = TN;
   const { settings, user } = await TN.mountStore('');
-  await TN.loadProducts();
+  const [office] = await Promise.all([TN.api('/api/office').catch(() => []), TN.loadProducts()]);
   setTimeout(() => $('#checkoutRoot').classList.remove('enter'), 1500);
   const isAgent = user && user.role === 'agent' && user.status === 'active';
   const saved = isAgent ? {} : TN.store.get('customer', {});
@@ -75,14 +75,21 @@
         </label>
       </section>
       ${isAgent ? '' : `<section class="step-card">
-        <h3><span class="step-num">${3 + n}</span>Your agent <span class="hint muted" style="font-size:13px;font-weight:500">(optional)</span></h3>
-        <p class="muted small" style="margin-top:-8px">Bought through one of our agents? Enter their code so they get credit.</p>
+        <h3><span class="step-num">${3 + n}</span>Your agent</h3>
+        <p class="muted small" style="margin-top:-8px">Enter the code of the agent who told you about us. Ask them if you do not have it.</p>
         <div class="grid-2">
-          <label class="field"><span>Agent code</span><input class="input" name="ref" id="refInput" maxlength="12" autocomplete="off" style="text-transform:uppercase" placeholder="e.g. AB12CD" value="${esc(ref ? ref.code : '')}"></label>
+          <label class="field"><span>Agent code</span><input class="input" name="ref" id="refInput" required maxlength="12" autocomplete="off" style="text-transform:uppercase" placeholder="e.g. AB12CD" value="${esc(ref ? ref.code : '')}"></label>
           <label class="field"><span>Agent name</span><input class="input" id="refName" readonly tabindex="-1" placeholder="Shows when you enter the code" value="${esc(ref ? ref.name : '')}"></label>
         </div>
         <div id="refStatus" class="small" role="status" style="margin-top:8px"></div>
       </section>`}
+      ${office.length ? `<section class="step-card">
+        <h3><span class="step-num">${(isAgent ? 3 : 4) + n}</span>Our office</h3>
+        <label class="field"><span>Who at our office takes care of this order?</span>
+          <select class="select" name="office" required><option value="">Choose a person</option>
+            ${office.map((o) => `<option value="${o.id}">${esc(o.name)}</option>`).join('')}
+            <option value="any">I do not know, the office can choose</option></select></label>
+      </section>` : ''}
     </div>
 
     <aside>
@@ -151,7 +158,7 @@
     e.preventDefault();
     const err = $('#formError');
     err.hidden = true;
-    $$('.input, .textarea', form).forEach((i) => i.classList.remove('invalid'));
+    $$('.input, .textarea, .select', form).forEach((i) => i.classList.remove('invalid'));
     const fd = new FormData(form);
     const c = Object.fromEntries(['name', 'phone', 'email', 'notes'].map((k) => [k, String(fd.get(k) || '').trim()]));
     const problems = [];
@@ -161,6 +168,8 @@
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(c.email)) mark(form.email, 'Enter a valid email');
     const reqs = {};
     $$('[data-req]', form).forEach((t) => { reqs[t.dataset.req] = t.value.trim(); if (t.value.trim().length < 5) mark(t, 'Tell us about your project'); });
+    if (refInput && !refInput.value.trim()) mark(refInput, 'Enter the code of your agent');
+    if (form.office && !form.office.value) mark(form.office, 'Choose who at our office takes care of this order');
     if (problems.length) {
       err.textContent = [...new Set(problems)].join(' · ');
       err.hidden = false;
@@ -174,7 +183,7 @@
     TN.setBusy(btn, true, 'Placing order...');
     try {
       const items = TN.Buying.items().map((i) => ({ ...i, requirements: reqs[i.plan_id] || '' }));
-      const res = await TN.api('/api/orders', { method: 'POST', body: { customer: c, items, slip: slipData || undefined, ref: refInput ? refInput.value.trim() : '' } });
+      const res = await TN.api('/api/orders', { method: 'POST', body: { customer: c, items, slip: slipData || undefined, ref: refInput ? refInput.value.trim() : '', office_id: form.office ? Number(form.office.value) || null : null } });
       TN.rememberOrder(res.order_no, res.token, res.total);
       TN.Buying.clear();
       location.href = `/order?no=${encodeURIComponent(res.order_no)}&t=${encodeURIComponent(res.token)}&new=1`;
