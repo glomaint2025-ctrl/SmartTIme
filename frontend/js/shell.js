@@ -18,7 +18,7 @@
      document.body.innerHTML = `<div class="app${isAdmin ? ' admin-app dashboard-dark' : isAgent ? ' agent-app dashboard-dark' : ''}">
       <div class="main">
         <header class="topbar">
-          <a href="/" class="topbar-logo" aria-label="SmartTime home"><span class="gn"><i class="gn-mark"></i><span class="gn-word">SMART<small>TIME</small></span></span></a>
+          <a href="/" class="topbar-logo" aria-label="SmartTime home"><span class="gn"><i class="gn-mark"></i><span class="gn-word">SmartTime</span></span></a>
           <h1 id="pageTitle"></h1>
           ${search ? `<div class="top-search" id="topSearch">
             <div class="input-group">${icon('search', 'sm')}<input class="input" id="topSearchInput" type="search" placeholder="${esc(search.placeholder || 'Search')}" autocomplete="off" aria-label="Search"></div>

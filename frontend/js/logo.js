@@ -1,33 +1,38 @@
-/* The SmartTime mark as separate pieces that fly together.
+/* The SmartTime mark as separate pieces that fly together: a clock ring in ten parts, and two hands.
+   While pieces are missing the hands run like a clock; at the end they open into the tick of the logo.
    On a page with a form, the more fields are filled in, the more pieces are in place. Without a form (shop) it puts
    itself together once and gives a small jump while someone searches. It rests when off screen, and does not move for
    people who ask their device for less motion. */
 (function () {
   'use strict';
-  // colour, shape, where the piece waits (percent of the logo's size)
-  const PIECES = [
-    ['#e9eff8', 'M370 70L735 70L862 258L562 258L378 530L572 825L445 1005L400 1005L65 518z', -4, 3],
-    ['#ffffff', 'M370 70L735 70L700 133L400 133z', -2, -10],
-    ['#cdd8e8', 'M735 70L862 258L785 240L700 133z', 13, -5],
-    ['#c3cfe1', 'M370 70L400 133L148 518L65 518z', -13, -4],
-    ['#9fb0c9', 'M65 518L148 518L430 945L400 1005z', -13, 9],
-    ['#cd9844', 'M675 385L943 385L1057 550L750 1005L455 1005L590 830L792 545L568 545z', 5, 4],
-    ['#f4c46f', 'M675 385L943 385L918 447L700 447z', 8, -13],
-    ['#e6b15a', 'M943 385L1057 550L980 552L918 447z', 14, -5],
-    ['#a96c20', 'M1057 550L750 1005L718 942L980 552z', 13, 10],
-    ['#8f5714', 'M750 1005L455 1005L520 942L718 942z', 5, 13],
-    ['#b98232', 'M675 385L700 447L645 530L568 545z', -9, -9],
-    ['#9a631b', 'M455 1005L520 942L590 830L572 825L445 1005z', -8, 13],
-  ];
-  const ORDER = [0, 5, 3, 8, 1, 9, 4, 7, 2, 6, 10, 11]; // the two big pieces are always there
+  const RING = 10;
+  const FROM = -10, TO = 292; // degrees, clockwise from 3 o'clock; the tick passes through the opening
+  const point = (deg, r = 37.5) => [50 + r * Math.cos((deg * Math.PI) / 180), 50 + r * Math.sin((deg * Math.PI) / 180)];
+  const at = (deg) => point(deg).map((n) => n.toFixed(2)).join(' ');
+  const inBox = ([x, y]) => `${((x - 5) / 0.9).toFixed(2)}% ${((y - 5) / 0.9).toFixed(2)}%`; // the drawing is 90 wide and starts at 5
+  const PIECES = []; // in the order they fall into place
+  for (let i = 0; i < RING; i++) {
+    const step = (TO - FROM) / RING;
+    const a = FROM + i * step, b = a + step, mid = a + step / 2;
+    const [cx, cy] = point(mid);
+    const end = i === 0 ? a : i === RING - 1 ? b : null; // the two open ends are round
+    PIECES.push({
+      art: `<path d="M${at(a)}A37.5 37.5 0 0 1 ${at(i < RING - 1 ? b + 0.8 : b)}" fill="none" stroke="#fff" stroke-width="11"/>${end === null ? '' : `<circle cx="${point(end)[0]}" cy="${point(end)[1]}" r="5.5" fill="#fff"/>`}`,
+      origin: inBox([cx, cy]), x: (cx - 50) * 0.32, y: (cy - 50) * 0.32, turn: i % 2 ? 13 : -11,
+    });
+  }
+  const hand = (d) => `<path d="${d}" fill="none" stroke="#dca94f" stroke-width="12" stroke-linecap="round"/>`;
+  const ELBOW = inBox([48.5, 62.5]); // where the two hands meet
+  PIECES.push({ art: hand('M48.5 62.5L33 47'), origin: ELBOW, hand: 6, small: 0.75, turn: 150 });
+  PIECES.push({ art: hand('M48.5 62.5L87 20'), origin: ELBOW, hand: 40, small: 0.42, turn: -70 });
 
   // form: true = follow the fields of the forms on the page.
   TN.logoBuild = function logoBuild(box, { form = false } = {}) {
     const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
     box.setAttribute('aria-hidden', 'true');
-    box.innerHTML = `<div class="lb-turn">${PIECES.map(([c, d]) => `<svg viewBox="50 55 1022 965"><path d="${d}" fill="${c}" stroke="${c}" stroke-width="1.5" stroke-linejoin="round"/></svg>`).join('')}</div>`;
+    box.innerHTML = `<div class="lb-turn">${PIECES.map((p) => `<svg viewBox="5 5 90 90" style="transform-origin:${p.origin}">${p.art}</svg>`).join('')}</div>`;
     const turn = box.firstElementChild;
-    const parts = [...turn.children].map((el, i) => ({ el, i, x: PIECES[i][2], y: PIECES[i][3], big: i === 0 || i === 5, at: 0, speed: 0, to: 0 }));
+    const parts = [...turn.children].map((el, i) => ({ ...PIECES[i], el, i, at: 0, speed: 0, to: 0 }));
     let time = 0, last = 0, kick = 0, spin = 0, finished = false;
     let px = 0, py = 0, sx = 0, sy = 0; // pointer, and the same smoothed
 
@@ -38,7 +43,7 @@
         const fields = TN.$$('form input, form select').filter((f) => f.offsetParent);
         if (fields.length) n = 2 + Math.round((fields.filter(filled).length / fields.length) * (PIECES.length - 2));
       }
-      ORDER.forEach((p, i) => { parts[p].to = i < n ? 1 : 0; });
+      parts.forEach((p, i) => { p.to = i < n ? 1 : 0; });
     }
     function draw(dt) {
       time += dt;
@@ -50,9 +55,15 @@
       for (const p of parts) {
         if (still) p.at = p.to;
         else { p.speed += ((p.to - p.at) * 46 - p.speed * 8.5) * dt; p.at += p.speed * dt; }
-        const out = 1 - p.at + kick * 0.16;
+        const out = 1 - p.at;
+        if (p.hand) {
+          if (!p.to && !still) p.turn = ((p.turn + p.hand * dt + 540) % 360) - 180;
+          p.el.style.transform = `translate3d(${1.7 * out}%, ${-13.9 * out}%, ${16 + kick * 30}px) rotate(${p.turn * out}deg) scale(${1 - (1 - p.small) * out})`;
+          continue;
+        }
+        const away = out + kick * 0.22;
         const drift = still ? 0 : Math.sin(time * 0.8 + p.i * 1.7) * (1 - p.to) * 1.6;
-        p.el.style.transform = `translate3d(${p.x * out}%, ${p.y * out + drift}%, ${(p.big ? 0 : 14) + out * (p.i % 3 - 1) * 90}px) rotate(${out * (p.i % 2 ? 13 : -11)}deg)`;
+        p.el.style.transform = `translate3d(${p.x * away}%, ${p.y * away + drift}%, ${away * (p.i % 3 - 1) * 90}px) rotate(${p.turn * away}deg)`;
       }
     }
     count();

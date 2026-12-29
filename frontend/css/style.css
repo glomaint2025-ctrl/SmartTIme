@@ -230,13 +230,11 @@ p { margin: 0 0 1em; }
 .site-header.scrolled { border-bottom-color: var(--line); }
 .site-header .wrap { height: 100%; display: flex; align-items: center; gap: 14px; }
 .logo { display: flex; align-items: center; gap: 10px; font-family: var(--font-display); font-weight: 800; font-size: 19px; letter-spacing: -0.03em; }
-/* Gloma Nest logo: the G mark plus the name. The light mark is for dark backgrounds. */
-:root { --logo-mark: url(/img/gloma-mark.svg); }
-:root[data-theme="dark"], .dashboard-dark, .site-footer, .auth-side { --logo-mark: url(/img/gloma-mark-light.svg); }
-.gn { display: inline-flex; align-items: center; gap: .5em; font: 700 20px/1 'Montserrat', system-ui, sans-serif; letter-spacing: .02em; white-space: nowrap; }
-.gn-mark { flex: none; width: 2em; height: 1.9em; background: var(--logo-mark) center / contain no-repeat; }
-.gn-word { display: grid; gap: .26em; }
-.gn-word small { font-size: .52em; font-weight: 500; letter-spacing: .95em; }
+/* SmartTime logo: a clock whose hands make a tick, plus the name. The light mark is for dark backgrounds. */
+:root { --logo-mark: url(/img/smarttime-mark.svg); }
+:root[data-theme="dark"], .dashboard-dark, .site-footer, .auth-side { --logo-mark: url(/img/smarttime-mark-light.svg); }
+.gn { display: inline-flex; align-items: center; gap: .4em; font: 700 24px/1 'Bricolage Grotesque', system-ui, sans-serif; letter-spacing: -.035em; white-space: nowrap; }
+.gn-mark { flex: none; width: 1.42em; height: 1.42em; background: var(--logo-mark) center / contain no-repeat; }
 .site-header .logo { gap: 0; }
 .nav-links { display: none; gap: 4px; margin-left: 18px; }
 .nav-links a { padding: 8px 14px; border-radius: 999px; font-weight: 600; font-size: 14.5px; color: var(--ink-2); }
@@ -2114,7 +2112,7 @@ td > .split-line { margin-top: 0; }
 /* The header and footer are navy with the light logo, in light and dark mode. */
 .store-page { --header-h: 72px; }
 .store-page .site-footer { --ink: #fff; --ink-2: #dfe8f7; --ink-3: #b9c7de; --surface-2: var(--navy-2); --line: #2a4168; background: var(--navy); }
-.store-page .site-header { --ink: #fff; --ink-2: #dfe8f7; --ink-3: #b9c7de; --surface: #0a1f3a; --surface-2: #17345a; --line: #2a4168; --line-2: #55698c; --logo-mark: url(/img/gloma-mark-light.svg);
+.store-page .site-header { --ink: #fff; --ink-2: #dfe8f7; --ink-3: #b9c7de; --surface: #0a1f3a; --surface-2: #17345a; --line: #2a4168; --line-2: #55698c; --logo-mark: url(/img/smarttime-mark-light.svg);
   color: #fff; color-scheme: dark; background: var(--navy); backdrop-filter: none; -webkit-backdrop-filter: none; border-bottom: 1px solid transparent; view-transition-name: site-header; }
 .store-page .nav-links a.active { background: none; box-shadow: inset 0 -3px var(--gold); border-radius: 0; }
 .store-page .nav-links a { font-size: 16px; white-space: nowrap; }
@@ -2242,12 +2240,12 @@ td > .split-line { margin-top: 0; }
 
 /* The logo that builds itself (js/logo.js): shop, orders, sign-in and Become an agent.
    .lb is a plain navy page, the same in light and dark mode, with the form on the left and the logo on the right. */
-.lb-logo { justify-self: center; width: min(84%, 62svh, 500px); aspect-ratio: 1022 / 965; perspective: 1400px; pointer-events: none; }
+.lb-logo { justify-self: center; width: min(84%, 62svh, 500px); aspect-ratio: 1; perspective: 1400px; pointer-events: none; }
 .lb-turn { position: relative; width: 100%; height: 100%; transform-style: preserve-3d; }
 .lb-turn svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; will-change: transform; }
 html:root body.lb-page { background: var(--navy); }
 .lb { --ink: #fff; --ink-2: #dfe8f7; --ink-3: #b9c7de; --bg: #0a1f3a; --surface: #0a1f3a; --surface-2: #17345a; --surface-3: #21426d; --line: #2f4a72; --line-2: #7f93b3;
-  --brand: #e5b869; --go: #dca94f; --go-ink: #1a1204; --bad: #ff9aa8; --bad-soft: rgba(251, 113, 133, .16); --logo-mark: url(/img/gloma-mark-light.svg);
+  --brand: #e5b869; --go: #dca94f; --go-ink: #1a1204; --bad: #ff9aa8; --bad-soft: rgba(251, 113, 133, .16); --logo-mark: url(/img/smarttime-mark-light.svg);
   color-scheme: dark; overflow: clip; background: var(--navy); color: #fff; }
 .lb-top { display: flex; align-items: center; justify-content: space-between; max-width: var(--wrap); margin: 0 auto; padding: 22px 16px 0; }
 .lb-split { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); align-items: center; gap: clamp(50px, 8vw, 120px); max-width: var(--wrap); min-height: calc(100svh - 80px); margin: 0 auto; padding: 32px 16px 56px; }
@@ -2297,7 +2295,7 @@ html:root body.lb-page { background: var(--navy); }
 @media (max-width: 899px) { .store-page .product-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; } }
 @media (max-width: 620px) {
   .store-page .site-header { height: 64px; }
-  .store-page .site-header .gn { font-size: 18px; }
+  .store-page .site-header .gn { font-size: 22px; }
   .qs-top { padding: 26px 0 30px; }
   .qs-find input { height: 60px; font-size: 18px; }
   .qs-tabs { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 18px 0 30px; }
@@ -2339,5 +2337,6 @@ html:root body.lb-page { background: var(--navy); }
   @keyframes qs-shake { 20%, 60% { transform: translateX(-6px); } 40%, 80% { transform: translateX(6px); } }
 }
 
+@media (max-width: 350px) { .store-page .site-header .gn { font-size: 19px; } }
 /* Phones: only the mark in the dashboard's top bar, so its buttons fit the screen */
 @media (max-width: 520px) { .topbar-logo { width: auto; } .topbar-logo .gn-word { display: none; } }

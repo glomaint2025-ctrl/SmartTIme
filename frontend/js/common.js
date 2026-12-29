@@ -522,7 +522,7 @@
       : user && user.role === 'agent' ? { href: '/agent', label: 'Dashboard' } : { href: '/login', label: 'Sign in' };
     const link = (href, label, key) => `<a href="${href}" class="${active === key || (active === 'product' && key === 'shop') ? 'active' : ''}">${label}</a>`;
     return `<header class="site-header" id="siteHeader"><div class="wrap">
-      <a href="/" class="logo" aria-label="${esc(s.store_name)} home"><span class="gn"><i class="gn-mark"></i><span class="gn-word">SMART<small>TIME</small></span></span></a>
+      <a href="/" class="logo" aria-label="${esc(s.store_name)} home"><span class="gn"><i class="gn-mark"></i><span class="gn-word">SmartTime</span></span></a>
       <nav class="nav-links" aria-label="Main">${link('/', 'Home', 'home')}${link('/shop', 'Shop', 'shop')}${link('/track', 'My orders', 'track')}${link('/register', 'Become an agent', 'agent')}</nav>
       <form class="header-search" action="/shop" role="search"><div class="input-group">${icon('search', 'sm')}
         <input class="input" type="search" name="q" placeholder="Search Photoshop, CapCut, websites..." aria-label="Search products"></div></form>
@@ -546,7 +546,7 @@
   }
   function storeFooter(s) {
     return `<footer class="site-footer" id="site-footer"><div class="wrap"><div class="cols">
-      <div><a href="/" class="logo" aria-label="${esc(s.store_name)} home" style="margin-bottom:12px"><span class="gn"><i class="gn-mark"></i><span class="gn-word">SMART<small>TIME</small></span></span></a>
+      <div><a href="/" class="logo" aria-label="${esc(s.store_name)} home" style="margin-bottom:12px"><span class="gn"><i class="gn-mark"></i><span class="gn-word">SmartTime</span></span></a>
         <p style="max-width:34ch">${esc(s.tagline)}</p>
         ${s.hotline ? `<p>${icon('phoneCall', 'sm')} ${esc(s.hotline)}</p>` : ''}</div>
       <div><h4>Shop</h4><a href="/shop">All products</a><a href="/shop?type=software">Software</a><a href="/shop?type=website">Websites</a><a href="/shop?type=digital">Downloads</a></div>
