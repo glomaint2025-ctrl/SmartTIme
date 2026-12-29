@@ -1182,6 +1182,13 @@ route('PUT', '/api/admin/products/:id', { role: 'admin' }, async ({ body, params
   });
 });
 
+// The "In the shop" switch: shows or hides a product without touching anything else.
+route('PUT', '/api/admin/products/:id/active', { role: 'admin' }, async ({ params, body }) => {
+  if (typeof body.active !== 'boolean') throw bad('Say if the product is shown or hidden');
+  const r = await db.prepare(`UPDATE products SET active=?, updated_at=${NOW} WHERE id=?`).run(body.active ? 1 : 0, Number(params.id));
+  if (!r.changes) throw new HttpError(404, 'Product not found');
+  return { ok: true };
+});
 route('DELETE', '/api/admin/products/:id', { role: 'admin' }, async ({ params }) => {
   const id = Number(params.id);
   if (await db.prepare('SELECT 1 FROM order_items WHERE product_id = ? LIMIT 1').get(id)) {

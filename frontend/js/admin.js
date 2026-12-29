@@ -597,12 +597,13 @@
       } catch (ex) { toast(ex.message || 'Could not load demo products', 'error'); TN.setBusy(demoBtn, false); }
     };
     const cats = await getCats(true);
-    const state = { q: '', type: '', show: '' };
-    view.innerHTML = `<div class="toolbar">
+    const state = { q: '', type: '', show: '', sel: null };
+    const TYPES = [['', 'All'], ['software', 'Software'], ['website', 'Websites'], ['digital', 'Downloads']];
+    view.innerHTML = `<div id="pl"><div class="toolbar">
+        <div class="pl-tabs" id="types" role="group" aria-label="Type"></div>
         <div class="input-group">${icon('search', 'sm')}<input class="input" id="q" type="search" placeholder="Search products" aria-label="Search"></div>
-        <select class="select" id="type" aria-label="Type"><option value="">All types</option><option value="software">Software</option><option value="website">Websites</option><option value="digital">Downloads</option></select>
-        <select class="select" id="show" aria-label="Show"><option value="">All</option><option value="active">Visible</option><option value="hidden">Hidden</option><option value="low">Low on keys</option></select>
-      </div><div id="pfbox"></div><div id="psum"></div><div id="list"></div>`;
+        <select class="select" id="show" aria-label="Show"><option value="">Shown and hidden</option><option value="active">In the shop</option><option value="hidden">Hidden</option><option value="low">Low on keys</option></select>
+      </div><div id="pfbox"></div><div id="psum"></div><div id="list"></div></div>`;
     const lowKeys = (p) => p.delivery_mode === 'auto' && p.plans.some((pl) => pl.active && pl.available !== null && pl.available <= 2);
     // More filters: category, price, stock, featured/video, and sorting.
     const pr = { cat: '', price: '', stock: '', extra: '', sort: '' };
@@ -632,41 +633,95 @@
       { key: 'extra', label: 'Shows', all: 'Anything', options: [['featured', 'Featured on home page'], ['video', 'Has a video'], ['novideo', 'No video'], ['noimage', 'No photos']] },
       { key: 'sort', label: 'Sort by', all: 'Newest first', options: [['sold', 'Best selling'], ['profit', 'Most profit'], ['cheap', 'Price: low to high'], ['dear', 'Price: high to low'], ['name', 'Name A-Z']] },
     ], pr, () => render());
-    const keySummary = (p) => {
-      if (p.delivery_mode !== 'auto') return '<span class="badge">You deliver</span>';
-      const n = p.plans.reduce((s, pl) => s + (pl.available || 0), 0);
-      return `<button class="btn sm ${lowKeys(p) ? 'danger' : 'ghost'}" data-keys="${p.id}">${icon('key', 'sm')}${n} key${n === 1 ? '' : 's'}</button>`;
+    const keyCount = (p) => p.plans.reduce((n, pl) => n + (pl.available || 0), 0);
+    const nKeys = (n) => `${n} key${n === 1 ? '' : 's'}`;
+    // One plan: its price as a bar, split into cost, agent and what is left for the store.
+    const planBlock = (p, pl) => {
+      const part = (cls, n) => (n > 0 ? `<i class="${cls}" style="flex:${n}"></i>` : '');
+      return `<div class="pl-plan ${pl.active ? '' : 'off'}"><div class="pl-plan-top"><b>${esc(pl.name)}${pl.active ? '' : ' <span class="badge">Off</span>'}</b><b>${money(pl.price)}</b></div>
+        <div class="pl-bar" aria-hidden="true">${part('cost', pl.cost_price)}${part('agent', pl.commission)}${part('keep', pl.profit)}</div>
+        <div class="pl-parts"><span class="cost">Your cost <b>${money(pl.cost_price)}</b></span><span class="agent">Agent gets <b>${money(pl.commission)}</b></span>
+          <span class="${pl.profit < 0 ? 'loss' : 'keep'}">${pl.profit < 0 ? 'You lose' : 'You keep'} <b>${money(Math.abs(pl.profit))}</b></span>
+          ${p.delivery_mode === 'auto' && p.plans.length > 1 ? `<span>${nKeys(pl.available || 0)}</span>` : ''}</div></div>`;
+    };
+    const rowHtml = (p) => {
+      const note = !p.active ? '<span class="badge">Hidden</span>' : soldOut(p) ? '<span class="badge bad">No keys</span>' : lowKeys(p) ? '<span class="badge warn">Low keys</span>' : '';
+      return `<button type="button" class="pl-row ${p.active ? '' : 'off'}" data-sel="${p.id}">${TN.media(p)}<span class="pl-row-t"><b>${esc(p.name)}</b><small>${p.plans.length > 1 ? 'from ' : ''}${money(fromPrice(p))}</small></span>${note}</button>`;
+    };
+    const detailHtml = (p) => `<button type="button" class="btn sm ghost pl-back" data-back>${icon('arrowLeft', 'sm')}All products</button>
+      <div class="pl-photo">${TN.media(p)}</div>
+      <div class="pl-body">
+        <div class="pl-top"><div><h2>${esc(p.name)}</h2><p class="muted">${esc([p.category_name || 'No category', p.brand].filter(Boolean).join(', '))}</p></div>
+          <label class="pl-switch"><span>In the shop</span><input type="checkbox" role="switch" data-active="${p.id}" ${p.active ? 'checked' : ''}></label></div>
+        <div class="pl-facts"><span><b>${p.sold}</b> sold</span>${p.images.length ? `<span>${icon('image', 'sm')}${p.images.length} photo${p.images.length === 1 ? '' : 's'}</span>` : `<span>${icon('image', 'sm')}No photos</span>`}${p.video ? `<span>${icon('play', 'sm')}Video</span>` : ''}${p.featured ? `<span>${icon('sparkle', 'sm')}Featured</span>` : ''}</div>
+        <div class="pl-plans">${p.plans.map((pl) => planBlock(p, pl)).join('')}</div>
+        <div class="pl-actions"><button type="button" class="btn brand" data-edit="${p.id}">${icon('edit', 'sm')}Edit product</button>
+          ${p.delivery_mode === 'auto' ? `<button type="button" class="btn ${lowKeys(p) ? 'danger' : 'ghost'}" data-keys="${p.id}">${icon('key', 'sm')}${nKeys(keyCount(p))}</button>` : ''}
+          ${p.active ? `<a class="btn ghost" href="/product?id=${p.id}" target="_blank" rel="noopener">${icon('eye', 'sm')}See in shop</a>` : ''}
+          ${p.delivery_mode === 'auto' ? '' : '<span class="muted">You deliver this one yourself.</span>'}</div>
+      </div>`;
+    const showDetail = () => {
+      const p = list.find((x) => x.id === state.sel);
+      $('#plDetail').innerHTML = detailHtml(p);
+      $$('#list [data-sel]').forEach((b) => { const on = Number(b.dataset.sel) === state.sel; b.classList.toggle('on', on); b.setAttribute('aria-current', String(on)); });
     };
     const render = () => {
       const q = state.q.toLowerCase();
+      $('#types').innerHTML = TYPES.map(([k, l]) => `<button type="button" data-type="${k}" class="${state.type === k ? 'on' : ''}" aria-pressed="${state.type === k}">${l}<small>${list.filter((p) => !k || p.type === k).length}</small></button>`).join('');
       const rows = list.filter((p) => (!state.type || p.type === state.type) && (!q || `${p.name} ${p.brand}`.toLowerCase().includes(q))
         && (state.show !== 'active' || p.active) && (state.show !== 'hidden' || !p.active) && (state.show !== 'low' || lowKeys(p)) && extraOkP(p));
       if (pr.sort && SORTS[pr.sort]) rows.sort(SORTS[pr.sort]);
       const filtered = state.q || state.type || state.show || pfb.active();
       $('#psum').innerHTML = list.length && filtered ? `<div class="fsum"><span><b>${rows.length}</b> of ${list.length} product${list.length === 1 ? '' : 's'}</span>
-        <span>Sold <b>${rows.reduce((s, p) => s + p.sold, 0)}</b></span></div>` : '';
+        <span>Sold <b>${rows.reduce((n, p) => n + p.sold, 0)}</b></span></div>` : '';
       if (!rows.length && list.length) { $('#list').innerHTML = `<div class="empty card"><div class="ei">${icon('tag', 'lg')}</div><b>No products match</b>Try removing a filter.</div>`; return; }
       if (!rows.length) { $('#list').innerHTML = `<div class="empty card"><div class="ei">${icon('tag', 'lg')}</div><b>No products</b><br><button class="btn brand" data-new-product>${icon('plus', 'sm')}Add product</button></div>`; return; }
-      $('#list').innerHTML = `<div class="table-wrap d-only"><table class="t"><thead><tr><th>Product</th><th>Plans: price / agent / you keep</th><th>Delivery</th><th class="num">Sold</th><th></th></tr></thead><tbody>
-        ${rows.map((p) => `<tr class="clickable" data-edit="${p.id}" style="${p.active ? '' : 'opacity:.55'}"><td><div class="prod-cell">${TN.media(p)}<div><b>${esc(p.name)}</b><small>${esc(TN.TYPE_LABEL[p.type])} &middot; ${esc(p.category_name || 'No category')}</small>
-            <div class="row" style="gap:4px;margin-top:3px">${p.video ? `<span class="badge">${icon('play', 'sm')}Video</span>` : ''}${p.images.length ? `<span class="badge">${icon('image', 'sm')}${p.images.length}</span>` : ''}${p.featured ? '<span class="badge brand">Featured</span>' : ''}${p.active ? '' : '<span class="badge">Hidden</span>'}</div></div></div></td>
-          <td class="small">${p.plans.map((pl) => `<div style="${pl.active ? '' : 'opacity:.5'}"><b>${esc(pl.name)}</b>: ${money(pl.price)} <span class="muted">/ ${money(pl.commission)} /</span> <b style="color:${pl.profit >= 0 ? 'var(--ok)' : 'var(--bad)'}">${money(pl.profit)}</b></div>`).join('')}</td>
-          <td>${keySummary(p)}</td>
-          <td class="num">${p.sold}</td>
-          <td class="num"><button class="btn icon-btn sm ghost" data-edit="${p.id}" aria-label="Edit">${icon('edit', 'sm')}</button></td></tr>`).join('')}</tbody></table></div>
-        <div class="m-list m-only">${rows.map((p) => `<div class="m-item" data-edit="${p.id}" style="cursor:pointer;${p.active ? '' : 'opacity:.55'};flex-wrap:wrap">${TN.media(p)}<div class="grow"><b>${esc(p.name)}</b>
-          <small>${p.plans.length} plan${p.plans.length === 1 ? '' : 's'} &middot; from ${money(Math.min(...p.plans.map((x) => x.price)))}</small></div>
-          <div class="end">${keySummary(p)}</div></div>`).join('')}</div>`;
+      if (!rows.some((p) => p.id === state.sel)) { state.sel = rows[0].id; $('#pl').classList.remove('pl-open'); }
+      $('#list').innerHTML = `<div class="pl-split"><div class="pl-list" role="group" aria-label="Products">${rows.map(rowHtml).join('')}</div><section class="pl-detail" id="plDetail" aria-live="polite" tabindex="-1"></section></div>`;
+      showDetail();
     };
-    const reload = async () => { list = await api('/api/admin/products'); render(); };
+    const reload = async () => {
+      const had = new Set(list.map((p) => p.id));
+      list = await api('/api/admin/products');
+      const added = list.find((p) => !had.has(p.id));
+      if (added) state.sel = added.id; // open the product that was just added
+      if (location.hash === '#products' && $('#types')) render();
+    };
     $('#q').addEventListener('input', TN.debounce((e) => { state.q = e.target.value; render(); }, 150));
-    $('#type').addEventListener('change', (e) => { state.type = e.target.value; render(); });
+    $('#types').addEventListener('click', (e) => { const b = e.target.closest('[data-type]'); if (b) { state.type = b.dataset.type; render(); $(`#types [data-type="${state.type}"]`).focus(); } });
     $('#show').addEventListener('change', (e) => { state.show = e.target.value; render(); });
+    const phone = matchMedia('(max-width: 899px)');
+    let listY = 0; // phones: the list and the product take turns, so remember where the list was
     $('#list').addEventListener('click', (e) => {
-      const k = e.target.closest('[data-keys]');
-      if (k) { e.stopPropagation(); keysModal(Number(k.dataset.keys), reload); return; }
-      const r = e.target.closest('[data-edit]');
-      if (r) productForm(list.find((p) => p.id === Number(r.dataset.edit)), reload);
+      const at = (sel) => e.target.closest(sel);
+      if (at('[data-sel]')) {
+        state.sel = Number(at('[data-sel]').dataset.sel);
+        showDetail();
+        if (phone.matches) { listY = scrollY; $('#pl').classList.add('pl-open'); scrollTo(0, 0); $('#plDetail').focus({ preventScroll: true }); }
+      } else if (at('[data-back]')) {
+        $('#pl').classList.remove('pl-open');
+        scrollTo(0, listY);
+        $(`#list [data-sel="${state.sel}"]`).focus({ preventScroll: true });
+      } else if (at('[data-keys]')) keysModal(Number(at('[data-keys]').dataset.keys), reload);
+      else if (at('[data-edit]')) productForm(list.find((p) => p.id === Number(at('[data-edit]').dataset.edit)), reload);
+    });
+    $('#list').addEventListener('change', async (e) => {
+      const id = Number(e.target.dataset.active);
+      if (!id) return;
+      const p = list.find((x) => x.id === id);
+      const active = e.target.checked;
+      e.target.disabled = true;
+      try {
+        await api(`/api/admin/products/${id}/active`, { method: 'PUT', body: { active } });
+        p.active = active;
+        toast(active ? `${p.name} is in the shop` : `${p.name} is hidden from the shop`);
+      } catch (ex) { toast(ex.message, 'error'); }
+      if (!$('#plDetail')) return; // moved to another page meanwhile
+      const row = $(`#list [data-sel="${id}"]`);
+      if (row) row.outerHTML = rowHtml(p);
+      showDetail();
+      const sw = $(`#plDetail [data-active="${id}"]`);
+      if (sw) sw.focus({ preventScroll: true });
     });
     TN.onProductSaved = reload;
     const fromSearch = takeQuery();
