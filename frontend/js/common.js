@@ -527,12 +527,19 @@
       <form class="header-search" action="/shop" role="search"><div class="input-group">${icon('search', 'sm')}
         <input class="input" type="search" name="q" placeholder="Search Photoshop, CapCut, websites..." aria-label="Search products"></div></form>
       <div class="header-actions">
-        <a href="/shop?focus=1" class="btn icon-btn ghost mobile-only" style="border:0" aria-label="Search">${icon('search')}</a>
-        <button class="btn icon-btn ghost" style="border:0" data-theme-icon data-toggle-theme aria-label="Toggle dark mode"></button>
-        <a href="${acct.href}" class="btn sm ghost desktop-only">${icon('user', 'sm')}${acct.label}</a>
+        <a href="/shop?focus=1" class="btn icon-btn ghost mid-search" style="border:0" aria-label="Search">${icon('search')}</a>
+        <button class="btn icon-btn ghost desktop-only" style="border:0" data-theme-icon data-toggle-theme aria-label="Toggle dark mode"></button>
+        <a href="${acct.href}" class="btn sm ghost acct-btn">${icon('user', 'sm')}${acct.label}</a>
         <button class="btn icon-btn ghost cart-btn" style="border:0" data-open-cart aria-label="Open cart">${icon('bag')}<span class="cart-count" data-cart-count hidden>0</span></button>
+        <button class="btn icon-btn ghost mobile-only" style="border:0" id="menuBtn" aria-label="Menu" aria-expanded="false" aria-controls="siteMenu">${icon('menu')}</button>
       </div>
-    </div></header>`;
+    </div>
+    <div class="site-menu mobile-only" id="siteMenu" hidden><div class="wrap">
+      <form action="/shop" role="search" class="site-menu-search"><div class="input-group">${icon('search', 'sm')}
+        <input class="input" type="search" name="q" placeholder="Search products" aria-label="Search products"></div></form>
+      <nav aria-label="Menu">${link('/', 'Home', 'home')}${link('/shop', 'Shop', 'shop')}${link('/track', 'My orders', 'track')}${link('/register', 'Become an agent', 'agent')}<a href="${acct.href}">${acct.label}</a></nav>
+      <button type="button" data-toggle-theme>${icon('sun', 'sm')}Light or dark mode</button>
+    </div></div></header>`;
   }
   function agentStrip(user) {
     if (user && user.role === 'agent' && user.status === 'active') {
@@ -553,15 +560,6 @@
       <div><h4>Help</h4><a href="/track">My orders</a>${s.whatsapp ? `<a href="https://wa.me/${esc(s.whatsapp)}" target="_blank" rel="noopener">WhatsApp us</a>` : ''}<a href="/checkout">Checkout</a></div>
       <div><h4>Agents</h4><a href="/register">Become an agent</a><a href="/login">Agent sign in</a></div>
     </div><p class="small" style="margin-top:28px">&copy; ${new Date().getFullYear()} ${esc(s.store_name)}. All prices in ${esc(String(s.currency).replace(/\.$/, ''))}.</p></div></footer>`;
-  }
-  function bottomNav(active) {
-    const a = (k) => (active === k ? 'active' : '');
-    return `<nav class="bottom-nav" aria-label="Quick">
-      <a href="/" class="${a('home')}">${icon('home')}Home</a>
-      <a href="/shop" class="${a('shop')}">${icon('grid')}Shop</a>
-      <a href="/track" class="${a('track')}">${icon('receipt')}Orders</a>
-      <button data-open-cart>${icon('bag')}Cart<span class="cart-count" data-cart-count hidden>0</span></button>
-    </nav>`;
   }
   function cartDrawer() {
     return `<div class="overlay" data-cart-overlay></div>
@@ -679,11 +677,23 @@
     document.title = document.title.replace('%STORE%', s.store_name);
     const main = document.querySelector('main');
     main.insertAdjacentHTML('beforebegin', agentStrip(user) + storeHeader(active, s, user));
-    main.insertAdjacentHTML('afterend', storeFooter(s) + bottomNav(active) + cartDrawer());
+    main.insertAdjacentHTML('afterend', storeFooter(s) + cartDrawer());
     if (settingsError) toast('Store settings are unavailable. Some store features may not work.', 'error');
     applyTheme(document.documentElement.getAttribute('data-theme'));
     updateCartCount();
     const h = $('#siteHeader');
+    // Phones: the menu under the header has everything the wide header shows.
+    const menu = $('#siteMenu');
+    const menuBtn = $('#menuBtn');
+    const setMenu = (open) => {
+      menu.hidden = !open;
+      menuBtn.setAttribute('aria-expanded', String(open));
+      menuBtn.setAttribute('aria-label', open ? 'Close menu' : 'Menu');
+      menuBtn.innerHTML = icon(open ? 'x' : 'menu');
+    };
+    menuBtn.addEventListener('click', () => setMenu(menu.hidden));
+    document.addEventListener('click', (e) => { if (!menu.hidden && (!e.target.closest('#siteHeader') || e.target.closest('[data-open-cart]'))) setMenu(false); });
+    document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !menu.hidden) { setMenu(false); menuBtn.focus(); } });
     const onScroll = () => h.classList.toggle('scrolled', window.scrollY > 4);
     window.addEventListener('scroll', onScroll, { passive: true });
     onScroll();

@@ -1,5 +1,6 @@
 /* Dashboard shell shared by the agent dashboard and admin panel:
-   light sidebar, top bar (search, notifications, profile menu), mobile tabs, hash routing. */
+   top bar (search, notifications, profile menu), the sections under it, hash routing.
+   On phones the sections and the search are in the menu, and the page title and its buttons are below the top bar. */
 (function () {
   'use strict';
   const { icon, esc, $, $$ } = TN;
@@ -36,15 +37,43 @@
               ${isDashboard ? '' : `<button class="pop-item" data-toggle-theme>${icon('moon', 'sm')}Dark / light mode</button>`}
               <button class="pop-item danger" data-logout>${icon('logout', 'sm')}Sign out</button>
             </div></div>
+          <button class="btn icon-btn ghost" id="navBtn" aria-label="Menu" aria-expanded="false" aria-controls="topNav">${icon('menu')}<span class="dot" id="navDot" hidden></span></button>
         </header>
-        <div class="top-nav-wrap">
+        <div class="top-nav-wrap" id="topNav">
           <nav class="top-nav" aria-label="Dashboard">${nav.map((n) => `<a class="top-nav-link" href="#${n.key}" data-nav="${n.key}">${icon(n.icon, 'sm')}<span>${esc(n.label)}</span><span class="badge" data-badge="${n.key}" hidden></span></a>`).join('')}</nav>
         </div>
+        <div class="page-head" id="pageHead"></div>
         <div class="content" id="view"></div>
       </div>
-      <nav class="app-tabs" aria-label="Sections">${nav.map((n) => `<button data-nav="${n.key}">${icon(n.icon)}${esc(n.short || n.label)}<span class="dotn" data-dot="${n.key}" hidden></span></button>`).join('')}</nav>
     </div>`;
     TN.applyTheme(document.documentElement.getAttribute('data-theme'));
+
+    // ---- phones: move the search into the menu, and the title and its buttons below the top bar
+    const bar = $('.topbar');
+    const navWrap = $('#topNav');
+    const narrow = matchMedia('(max-width: 1023px)');
+    const place = () => {
+      const title = $('#pageTitle'), box = $('#topSearch'), acts = $('#topActions');
+      if (narrow.matches) {
+        $('#pageHead').append(title, acts);
+        if (box) navWrap.prepend(box);
+      } else {
+        bar.querySelector('.topbar-logo').after(title);
+        if (box) title.after(box);
+        (box || bar.querySelector('.spacer')).after(acts);
+      }
+    };
+    const setNav = (open) => {
+      navWrap.classList.toggle('open', open);
+      $('#navBtn').setAttribute('aria-expanded', String(open));
+      $('#navBtn').setAttribute('aria-label', open ? 'Close menu' : 'Menu');
+      $('#navBtn .icon').outerHTML = icon(open ? 'x' : 'menu');
+    };
+    place();
+    narrow.addEventListener('change', () => { setNav(false); place(); });
+    $('#navBtn').addEventListener('click', () => { const open = !navWrap.classList.contains('open'); closePops(); setNav(open); });
+    document.addEventListener('click', (e) => { if (navWrap.classList.contains('open') && (e.target.closest('.top-nav-link') || !e.target.closest('#topNav, #navBtn'))) setNav(false); });
+    document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && navWrap.classList.contains('open')) { setNav(false); $('#navBtn').focus(); } });
 
     // ---- small pop-up menus (profile, notifications, search results)
     const pops = () => $$('.pop');
@@ -102,7 +131,7 @@
         active = results.length ? 0 : -1;
         show();
       }, 160);
-      const pick = (i) => { const r = results[i]; if (!r) return; pop.hidden = true; input.value = ''; input.blur(); r.go(); };
+      const pick = (i) => { const r = results[i]; if (!r) return; pop.hidden = true; setNav(false); input.value = ''; input.blur(); r.go(); };
       input.addEventListener('input', run);
       input.addEventListener('focus', () => { if (input.value.trim()) show(); });
       input.addEventListener('keydown', (e) => {
@@ -145,8 +174,7 @@
       setBadge(key, n) {
         const b = $(`[data-badge="${key}"]`);
         if (b) { b.textContent = n; b.hidden = !n; }
-        const d = $(`[data-dot="${key}"]`);
-        if (d) d.hidden = !n;
+        $('#navDot').hidden = !$$('[data-badge]').some((x) => !x.hidden);
       },
       actions(html) { $('#topActions').innerHTML = html; },
       refresh: route,
