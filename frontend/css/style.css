@@ -2502,3 +2502,15 @@ html:is([lang="si"], [lang="ta"]) :is(h1, h2, h3, h4) { line-height: 1.35; }
 .qe { display: grid; gap: 10px; padding: 14px 0; border-top: 1px solid var(--line); }
 .qe:first-child { padding-top: 0; border-top: 0; }
 .qe-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+
+/* Robot check, agreement and the Terms / Privacy pages */
+.robot { min-height: 65px; margin: 14px 0; }
+.agree { align-items: flex-start; line-height: 1.45; }
+.agree input { flex: none; margin-top: 2px; }
+.agree a, .agree-line a { text-decoration: underline; font-weight: 600; }
+.lb .agree { font-size: 16px; }
+.agree-line { margin: 12px 0 0; text-align: center; }
+.legal { max-width: 72ch; padding-bottom: 60px; font-size: 17px; line-height: 1.7; }
+.legal h2 { margin: 30px 0 8px; font-size: 21px; }
+.legal p { margin: 0 0 10px; }
+.legal ul { margin: 0 0 10px; padding-left: 22px; list-style: disc; }

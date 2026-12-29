@@ -8,6 +8,7 @@ const { saveFile, fileInfo, fileChunk, UPLOAD_DIR, storageWhere } = require('./s
 const { cleanDistrict, districtFromCity } = require('./src/districts');
 const mail = require('./src/mail');
 const sms = require('./src/sms');
+const robot = require('./src/robot');
 const sec = require('./src/security');
 
 const PORT = Number(process.env.PORT) || 3000;
@@ -362,6 +363,7 @@ route('GET', '/api/settings', async () => {
     store_name: s.store_name, tagline: s.tagline, currency: s.currency,
     whatsapp: s.whatsapp, hotline: s.hotline, bank_details: s.bank_details,
     palette: PALETTES.includes(s.palette) ? s.palette : 'forest', phone_code: sms.smsStatus().configured, questions: pj(s.questions, []),
+    company: s.company, address: s.address, contact_phone: s.contact_phone, robot_key: robot.siteKey(),
   };
 });
 
@@ -405,6 +407,9 @@ route('GET', '/api/ref/:code', async ({ params }) => {
 route('GET', '/api/office', async () =>
   await db.prepare("SELECT id, name FROM users WHERE role = 'admin' AND status = 'active' ORDER BY name").all());
 
+const notRobot = async (req, body) => { if (!(await robot.isHuman(body.robot, clientIp(req)))) throw bad('Please confirm that you are not a robot'); };
+const agreed = (body) => { if (body.agree !== true) throw bad('Please agree to the Terms and the Privacy Policy'); };
+
 async function newOrderNo() {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
   for (;;) {
@@ -414,7 +419,7 @@ async function newOrderNo() {
   }
 }
 
-route('POST', '/api/orders', { bodyLimit: 8 * 1024 * 1024 }, async ({ body, user }) => {
+route('POST', '/api/orders', { bodyLimit: 8 * 1024 * 1024 }, async ({ body, user, req }) => {
   const c = body.customer || {};
   const customer = {
     name: str(c.name, { min: 2, max: 80, name: 'Name' }),
@@ -425,6 +430,7 @@ route('POST', '/api/orders', { bodyLimit: 8 * 1024 * 1024 }, async ({ body, user
   if (normPhone(customer.phone).length < 9) throw bad('Please enter a valid phone number');
   if (!isEmail(customer.email)) throw bad('Please enter a valid email. We send your order there.');
 
+  agreed(body);
   // The answers to the checkout questions are kept with the order as lines of "question: answer".
   const given = Array.isArray(body.answers) ? body.answers : [];
   const answers = [];
@@ -456,6 +462,7 @@ route('POST', '/api/orders', { bodyLimit: 8 * 1024 * 1024 }, async ({ body, user
   const officeId = int(body.office_id, { min: 1, name: 'Office contact', allowNull: true });
   const office = officeId ? await officeMember(officeId) : null;
   if (officeId && !office) throw bad('That person is not at our office any more. Please choose again.');
+  if (!user) await notRobot(req, body);
   const ovs = await overridesFor(agent && agent.id);
   const slip = body.slip ? await saveImage(body.slip) : '';
   const ts = await teamSettings();
@@ -481,10 +488,10 @@ route('POST', '/api/orders', { bodyLimit: 8 * 1024 * 1024 }, async ({ body, user
     const orderNo = await newOrderNo();
     const token = crypto.randomBytes(16).toString('hex');
     const info = await db.prepare(`INSERT INTO orders
-      (order_no, token, agent_id, customer_name, phone, email, notes, payment_method, slip, slip_at, subtotal, total, total_cost, total_commission, assigned_to)
-      VALUES (?,?,?,?,?,?,?,'bank',?,?,?,?,?,?,?)`).run(
+      (order_no, token, agent_id, customer_name, phone, email, notes, payment_method, slip, slip_at, subtotal, total, total_cost, total_commission, assigned_to, agreed_at)
+      VALUES (?,?,?,?,?,?,?,'bank',?,?,?,?,?,?,?,?)`).run(
       orderNo, token, agent ? agent.id : null, customer.name, customer.phone, customer.email, customer.notes,
-      slip, slip ? localNow() : null, subtotal, subtotal, totalCost, totalComm, office ? office.id : null);
+      slip, slip ? localNow() : null, subtotal, subtotal, totalCost, totalComm, office ? office.id : null, localNow());
     const orderId = Number(info.lastInsertRowid);
     const ins = db.prepare(`INSERT INTO order_items (order_id, product_id, plan_id, product_name, plan_name, image, icon, type, delivery_mode,
       qty, unit_price, unit_cost, unit_commission, requirements) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
@@ -547,6 +554,7 @@ route('GET', '/api/orders/find', async ({ query }) => {
 
 // ---------------------------------------------------------------- auth API
 route('POST', '/api/auth/login', async ({ body, req }) => {
+  await notRobot(req, body);
   const email = str(body.email, { min: 3, max: 120, name: 'Email' });
   const u = await db.prepare('SELECT * FROM users WHERE lower(email) = lower(?)').get(email);
   const t = await startTry(req, email, u);
@@ -646,6 +654,7 @@ route('POST', '/api/auth/phone-code', async ({ body, req }) => {
   if (!sms.smsStatus().configured) throw new HttpError(503, 'The code could not be sent. Please try again later or contact the store.');
   const mobile = lkMobile(body.phone);
   if (!mobile) throw bad('Please enter a valid mobile number');
+  await notRobot(req, body); // each code costs money
   await sendPhoneCode(req, mobile);
   return { ok: true, phone: `0${mobile}` };
 });
@@ -653,6 +662,8 @@ route('POST', '/api/auth/phone-code', async ({ body, req }) => {
 // With SMS set up, the code from the phone is needed.
 route('POST', '/api/auth/register', async ({ body, req, log }) => {
   const checkPhone = sms.smsStatus().configured;
+  agreed(body);
+  if (!checkPhone) await notRobot(req, body); // with SMS, this was checked before the code was sent
   if (!checkPhone) checkRegistrationThrottle(clientIp(req));
   const name = str(body.name, { min: 2, max: 80, name: 'Name' });
   const email = cleanEmail(body.email);
@@ -671,6 +682,7 @@ route('POST', '/api/auth/register', async ({ body, req, log }) => {
   }
   // No password here: the store's approval emails a temporary one, which is changed at the first sign in.
   const id = await createAgent({ name, email, phone, city, district, password: crypto.randomBytes(24).toString('base64url'), parent: null, status: 'pending' });
+  await db.prepare('UPDATE users SET agreed_at = ? WHERE id = ?').run(localNow(), id);
   await log({ kind: 'users', who: name, what: `${name} asked to become an agent${checkPhone ? ' (phone number checked by SMS)' : ''}`, now: 'Waiting' });
   return { id, status: 'pending' };
 });
@@ -783,6 +795,7 @@ async function sendInvite(u, tempPassword = '') {
 const forgotTries = new Map();
 route('POST', '/api/auth/forgot', async ({ body, req }) => {
   if (!mail.mailStatus().configured) throw new HttpError(503, 'Password reset by email is not set up yet. Please contact the store.');
+  await notRobot(req, body);
   const ip = clientIp(req);
   const rec = forgotTries.get(ip);
   if (rec && rec.count >= 5 && Date.now() - rec.first < 15 * 60 * 1000) throw new HttpError(429, 'Too many requests. Please wait 15 minutes and try again.');
@@ -2456,7 +2469,7 @@ const MIME = {
 };
 const PAGES = { '/': 'index.html', '/products': 'shop/index.html', '/shop': 'shop/index.html', '/product': 'product.html', '/checkout': 'checkout.html', '/order': 'order.html',
   '/track': 'track.html', '/login': 'login.html', '/register': 'register.html', '/agent': 'agent.html', '/admin': 'admin.html',
-  '/reset': 'reset.html' };
+  '/reset': 'reset.html', '/terms': 'legal.html', '/privacy': 'legal.html' };
 
 // Content fingerprint for a file, remembered until the file changes (size or time). Big files (videos) use size + time.
 const etags = new Map();

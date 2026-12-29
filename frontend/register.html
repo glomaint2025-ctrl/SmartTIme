@@ -29,6 +29,7 @@
           <label class="field"><span>Mobile number</span><input class="input" name="phone" type="tel" autocomplete="tel" maxlength="20" required placeholder="07X XXX XXXX"></label>
           <button type="button" class="btn ghost" id="sendBtn" hidden>Send code</button>
         </div>
+        <div id="robot"></div>
         <div id="codeBox" hidden>
           <p class="hint" id="codeText" role="status"></p>
           <label class="field"><span>Code from the SMS</span><input class="input" name="code" id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="7" placeholder="000000"></label>
@@ -39,6 +40,7 @@
           <label class="field"><span>District</span><select class="select" name="district" required><option value="">Choose district</option></select></label>
           <label class="field"><span>City / town</span><input class="input" name="city" autocomplete="address-level2" maxlength="60"></label>
         </div>
+        <div id="agree"></div>
         <div id="err" class="form-error" hidden></div>
         <button class="btn primary lg block" id="submitBtn">Submit application</button>
       </form>
@@ -67,6 +69,10 @@
   // The phone is checked with a code by SMS. (Off until the store connects its SMS account.)
   const needCode = s.phone_code !== false;
   sendBtn.hidden = !needCode;
+  $('#agree').innerHTML = TN.agreeBox();
+  // The robot check is used by "Send code". Without SMS it is used by the form itself, so it goes down there.
+  if (!needCode) $('#agree').before($('#robot'));
+  const robot = await TN.robot($('#robot'));
   const digits = () => form.elements.phone.value.replace(/\D/g, '').slice(-9);
   let sentTo = '';
   let timer = 0;
@@ -83,8 +89,9 @@
     if (!form.elements.phone.reportValidity()) return;
     TN.setBusy(sendBtn, true, 'Sending...');
     let r = null;
-    try { r = await TN.api('/api/auth/phone-code', { method: 'POST', body: { phone: form.elements.phone.value } }); }
+    try { r = await TN.api('/api/auth/phone-code', { method: 'POST', body: { phone: form.elements.phone.value, robot: robot.token() } }); }
     catch (ex) { fail($('#codeErr'), ex); }
+    robot.reset();
     TN.setBusy(sendBtn, false);
     if (!r) return;
     sentTo = to;
@@ -111,15 +118,16 @@
       (sentTo ? code : sendBtn).focus();
       return;
     }
+    if (!form.elements.agree.checked) { fail($('#err'), { message: 'Please agree to the Terms and the Privacy Policy' }); form.elements.agree.focus(); return; }
     const btn = $('#submitBtn');
     TN.setBusy(btn, true, 'Submitting...');
     try {
-      await TN.api('/api/auth/register', { method: 'POST', body: Object.fromEntries(new FormData(form)) });
+      await TN.api('/api/auth/register', { method: 'POST', body: { ...Object.fromEntries(new FormData(form)), agree: true, robot: needCode ? undefined : robot.token() } });
       form.reset();
       form.hidden = true;
       $('#success').hidden = false;
       mark.done();
-    } catch (ex) { fail($('#err'), ex); }
+    } catch (ex) { fail($('#err'), ex); if (!needCode) robot.reset(); }
     TN.setBusy(btn, false);
   });
 })();

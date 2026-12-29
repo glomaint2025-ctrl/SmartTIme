@@ -2561,6 +2561,15 @@
       <div style="display:grid;gap:14px;align-self:start">
       <div class="card" id="mailCard"><div class="card-title"><h3>Email</h3><span id="mailBadge"></span></div><div id="mailBody"><div class="skel" style="height:60px"></div></div></div>
       <div class="card" id="smsCard"><div class="card-title"><h3>SMS</h3><span id="smsBadge"></span></div><div id="smsBody"><div class="skel" style="height:60px"></div></div></div>
+      <div class="card"><div class="card-title"><h3>Robot check</h3>${settings.robot_key ? `<span class="badge ok">${icon('check', 'sm')}On</span>` : '<span class="badge">Off</span>'}</div>
+        <p class="small muted" style="margin:0">${settings.robot_key ? 'People confirm that they are not a robot when they sign in, apply as an agent, forget their password or order.' : 'Stops robots from trying passwords, using up your SMS money and sending false orders.'}</p>
+        ${settings.robot_key ? '' : `<details class="small" style="margin-top:8px"><summary style="cursor:pointer;font-weight:700">How to turn it on (free)</summary>
+          <ol style="margin:8px 0 0;padding-left:18px;line-height:1.7">
+            <li>Make a free account at <b>dash.cloudflare.com</b> and open <b>Turnstile</b>.</li>
+            <li>Add a widget: any name, hostname <b>${esc(location.hostname)}</b>, mode <b>Managed</b>. Copy the Site Key and the Secret Key.</li>
+            <li>Vercel &rarr; this project &rarr; Settings &rarr; Environment Variables: add <code>TURNSTILE_SITE_KEY</code> and <code>TURNSTILE_SECRET_KEY</code>.</li>
+            <li>Redeploy (Deployments &rarr; &hellip; &rarr; Redeploy). This card then shows <b>On</b>. To turn it off, delete the two keys and redeploy.</li>
+          </ol></details>`}</div>
       <div class="card" id="admins"><div class="card-title"><h3>Admin accounts</h3><button type="button" class="btn sm brand" id="addAdmin">${icon('plus', 'sm')}Add admin</button></div>
         <p class="small muted" style="margin:0 0 10px">People who can sign in to this admin panel, each with their own email and password.</p>
         <div id="adminList"><div class="skel" style="height:60px"></div></div></div>

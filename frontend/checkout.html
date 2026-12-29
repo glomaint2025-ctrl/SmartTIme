@@ -100,8 +100,10 @@
         <h3 style="margin-bottom:14px">Order summary</h3>
         <div class="mini-items" id="miniItems"></div>
         <div class="stack" id="sums" style="margin-top:14px"></div>
-        <div id="formError" class="form-error" style="margin-top:14px" hidden></div>
+        <div style="margin-top:16px">${TN.agreeBox()}</div>
         ${isAgent ? '' : `<label class="check" style="margin-top:14px"><input type="checkbox" id="remember" ${saved.name ? 'checked' : ''}> Remember my details on this device</label>`}
+        <div id="robot"></div>
+        <div id="formError" class="form-error" style="margin-top:14px" hidden></div>
         <button class="btn brand lg block" type="submit" id="placeBtn" style="margin-top:16px">Place order</button>
         <div class="row small muted" style="justify-content:center;margin-top:12px;text-align:center">${icon('shield', 'sm')}We deliver once your payment is confirmed</div>
       </div>
@@ -118,6 +120,7 @@
     $('#placeBtn').textContent = `Place order · ${money(t.total)}`;
   }
   renderSummary();
+  const robot = user ? { token: () => '', reset() {} } : await TN.robot($('#robot'));
 
   const cb = $('#copyBank');
   if (cb) cb.onclick = () => TN.copyText(settings.bank_details);
@@ -187,6 +190,7 @@
     $$('[data-req]', form).forEach((t) => { reqs[t.dataset.req] = t.value.trim(); if (t.value.trim().length < 5) mark(t, 'Tell us about your project'); });
     if (refInput && !refInput.value.trim()) mark(refInput, 'Enter the code of your agent');
     if (form.office && !form.office.value) mark(form.office, 'Choose who at our office takes care of this order');
+    if (!form.agree.checked) mark(form.agree, 'Please agree to the Terms and the Privacy Policy');
     if (problems.length) {
       err.textContent = [...new Set(problems)].join(' · ');
       err.hidden = false;
@@ -200,13 +204,14 @@
     TN.setBusy(btn, true, 'Placing order...');
     try {
       const items = TN.Buying.items().map((i) => ({ ...i, requirements: reqs[i.plan_id] || '' }));
-      const res = await TN.api('/api/orders', { method: 'POST', body: { customer: c, answers, items, slip: slipData || undefined, ref: refInput ? refInput.value.trim() : '', office_id: form.office ? Number(form.office.value) || null : null } });
+      const res = await TN.api('/api/orders', { method: 'POST', body: { customer: c, answers, items, agree: true, robot: robot.token(), slip: slipData || undefined, ref: refInput ? refInput.value.trim() : '', office_id: form.office ? Number(form.office.value) || null : null } });
       TN.rememberOrder(res.order_no, res.token, res.total);
       TN.Buying.clear();
       location.href = `/order?no=${encodeURIComponent(res.order_no)}&t=${encodeURIComponent(res.token)}&new=1`;
     } catch (ex) {
       err.textContent = ex.message; err.hidden = false;
       TN.setBusy(btn, false);
+      robot.reset();
       await TN.loadProducts(true); renderSummary();
     }
   });

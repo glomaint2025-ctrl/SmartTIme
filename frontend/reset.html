@@ -53,10 +53,12 @@
       ${note ? `<div class="notice warn" style="margin-bottom:14px">${icon('info')}<div>${note}</div></div>` : ''}
       <form id="f" novalidate>
         <label class="field"><span>Email</span><input class="input" name="email" type="email" autocomplete="username" required></label>
+        <div id="robot"></div>
         <div id="err" class="form-error" hidden></div>
         <button class="btn primary lg block" id="btn">Email me a link</button>
       </form>
       <p style="text-align:center;margin-top:20px"><a href="/login" class="small muted">&larr; Back to sign in</a></p>`;
+    const robotP = TN.robot($('#robot'));
     $('#f').addEventListener('submit', async (e) => {
       e.preventDefault();
       const email = e.target.email.value.trim();
@@ -64,13 +66,13 @@
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { err.textContent = 'Please enter a valid email'; err.hidden = false; return; }
       const btn = $('#btn'); TN.setBusy(btn, true, 'Sending...');
       try {
-        await TN.api('/api/auth/forgot', { method: 'POST', body: { email } });
+        await TN.api('/api/auth/forgot', { method: 'POST', body: { email, robot: (await robotP).token() } });
         box.innerHTML = `<div class="ov-empty" style="flex-direction:column;gap:10px;text-align:center;min-height:200px">${icon('mail', 'lg')}
           <h2 style="margin:0">Check your email</h2>
           <p class="muted" style="margin:0">If <b>${esc(email)}</b> has an account, a link to choose a new password is on its way. It works for 2 hours.</p>
           <p class="small muted" style="margin:0">No email? Check Spam, or try again in a few minutes.</p>
           <a href="/login" class="btn ghost" style="margin-top:8px">Back to sign in</a></div>`;
-      } catch (ex) { err.textContent = ex.message; err.hidden = false; TN.setBusy(btn, false); }
+      } catch (ex) { err.textContent = ex.message; err.hidden = false; TN.setBusy(btn, false); (await robotP).reset(); }
     });
   };
 

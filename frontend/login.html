@@ -35,8 +35,10 @@
         <label class="field"><span>Password</span><div class="pw-wrap"><input class="input" name="password" type="password" autocomplete="current-password" placeholder="Enter your password" required>
           <button type="button" data-pw aria-label="Show password"></button></div></label>
         <div class="auth-meta-row"><a href="/reset" class="small" style="color:var(--brand);font-weight:600">Forgot password?</a></div>
+        <div id="robot"></div>
         <div id="err" class="form-error" hidden></div>
         <button class="btn primary lg block" id="btn">Sign in</button>
+        <p class="small muted agree-line">By signing in you agree to the <a href="/terms" target="_blank">Terms</a> and the <a href="/privacy" target="_blank">Privacy Policy</a>.</p>
       </form>
       <form id="pwChangeForm" hidden novalidate>
         <div class="notice" style="padding:10px 12px"><div class="small">You signed in with a temporary password. Choose a new password (8+ characters) to continue.</div></div>
@@ -100,6 +102,7 @@
   }
 
   const err = $('#err');
+  const robotP = TN.robot($('#robot'));
   let googleClientId = '';
   TN.api('/api/auth/google-config').then((c) => { googleClientId = (c && c.clientId) || ''; }).catch(() => {});
 
@@ -152,7 +155,7 @@
     const btn = $('#btn');
     TN.setBusy(btn, true, 'Signing in...');
     try {
-      const r = await TN.api('/api/auth/login', { method: 'POST', body: { email: f.email.value.trim(), password: f.password.value } });
+      const r = await TN.api('/api/auth/login', { method: 'POST', body: { email: f.email.value.trim(), password: f.password.value, robot: (await robotP).token() } });
       if (r.user && r.user.must_change_password) {
         TN.setBusy(btn, false);
         showTempPwStep(r.user);
@@ -161,6 +164,7 @@
       }
     } catch (ex) {
       err.textContent = ex.message; err.hidden = false; TN.setBusy(btn, false);
+      (await robotP).reset();
     }
   });
 

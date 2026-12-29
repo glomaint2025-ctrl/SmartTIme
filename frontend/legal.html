@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Terms and Privacy | %STORE%</title>
+  <link rel="icon" href="/img/smarttime-icon.png" type="image/png">
+  <link rel="apple-touch-icon" href="/img/smarttime-icon.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700;800&family=Montserrat:wght@500;600;700&family=Bricolage+Grotesque:opsz,wght@12..96,600..800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/css/style.css">
+  <script src="/js/i18n.js"></script>
+  <script>try{var t=JSON.parse(localStorage.getItem('theme'));document.documentElement.setAttribute('data-theme',t||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'))}catch(e){}try{var pl=JSON.parse(localStorage.getItem('palette'));if(pl)document.documentElement.setAttribute('data-palette',pl)}catch(e){}</script>
+</head>
+<body class="store-page">
+<main class="wrap" id="page">
+  <div class="page-title"><h1 id="title">&nbsp;</h1><p class="muted" id="date"></p></div>
+  <article class="legal" id="text"></article>
+</main>
+
+<script src="/js/common.js"></script>
+<script src="/js/legal.js"></script>
+<script>
+(async () => {
+  const { esc, $ } = TN;
+  const doc = TN.LEGAL[location.pathname.startsWith('/privacy') ? 'privacy' : 'terms'][(window.I18N && I18N.lang) || 'en'];
+  document.title = `${doc.title} | %STORE%`;
+  const { settings: s } = await TN.mountStore('');
+  const fill = (t) => esc(t.replace('{company}', s.company || s.store_name).replace('{address}', (s.address || '').replace(/\s*\n\s*/g, ' ')).replace('{phone}', s.contact_phone || s.hotline || ''));
+  $('#title').textContent = doc.title;
+  $('#date').textContent = doc.date;
+  $('#text').innerHTML = doc.parts.map(([title, ...lines]) => `<section><h2>${esc(title)}</h2>${lines.map((l) => (Array.isArray(l) ? `<ul>${l.map((x) => `<li>${fill(x)}</li>`).join('')}</ul>` : `<p>${fill(l)}</p>`)).join('')}</section>`).join('');
+})();
+</script>
+</body>
+</html>

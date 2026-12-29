@@ -514,7 +514,7 @@
         <p style="max-width:34ch">${esc(s.tagline)}</p>
         ${s.hotline ? `<p>${icon('phoneCall', 'sm')} ${esc(s.hotline)}</p>` : ''}</div>
       <div><h4>Products</h4><a href="/products">All products</a><a href="/products?type=software">Software</a><a href="/products?type=website">Websites</a><a href="/products?type=digital">Downloads</a></div>
-      <div><h4>Help</h4><a href="/track">My orders</a>${s.whatsapp ? `<a href="https://wa.me/${esc(s.whatsapp)}" target="_blank" rel="noopener">WhatsApp us</a>` : ''}</div>
+      <div><h4>Help</h4><a href="/track">My orders</a>${s.whatsapp ? `<a href="https://wa.me/${esc(s.whatsapp)}" target="_blank" rel="noopener">WhatsApp us</a>` : ''}<a href="/terms">Terms</a><a href="/privacy">Privacy Policy</a></div>
       <div><h4>Agents</h4><a href="/register">Become an agent</a><a href="/login">Agent sign in</a></div>
     </div><p class="small foot-end"><button type="button" data-toggle-theme>${icon('sun', 'sm')}Light or dark mode</button><span>&copy; ${new Date().getFullYear()} ${esc(s.store_name)}. All prices in ${esc(String(s.currency).replace(/\.$/, ''))}.</span></p></div></footer>`;
   }
@@ -527,6 +527,32 @@
     const map = TN.planMap || new Map();
     return Buying.items().map((i) => { const hit = map.get(i.plan_id); return hit && { p: hit.product, plan: hit.plan, qty: i.qty }; }).filter(Boolean);
   }
+
+  // ---------------------------------------------------------------- "I am not a robot" (Cloudflare Turnstile)
+  // Draws the check in the box and returns { token(), reset() }. Each tick works for one request, so reset() after a failed one.
+  // token() is '' while the store has not set the check up, and throws when the person still has to do it.
+  async function robot(box) {
+    const key = await loadSettings().then((s) => s.robot_key).catch(() => '');
+    if (!key) return { token: () => '', reset() {} };
+    box.classList.add('robot');
+    let id = null;
+    const broken = () => { box.innerHTML = '<p class="form-error">The robot check could not load. Refresh the page or try another browser.</p>'; };
+    const s = document.createElement('script');
+    s.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+    s.onerror = broken;
+    s.onload = () => {
+      if (!window.turnstile) { broken(); return; }
+      const dark = box.closest('.lb') || document.documentElement.getAttribute('data-theme') === 'dark';
+      id = window.turnstile.render(box, { sitekey: key, theme: dark ? 'dark' : 'light', size: box.clientWidth < 300 ? 'compact' : 'flexible' });
+    };
+    document.head.append(s);
+    return {
+      token() { const t = id && window.turnstile.getResponse(id); if (!t) throw new Error('Please confirm that you are not a robot'); return t; },
+      reset() { if (id) window.turnstile.reset(id); },
+    };
+  }
+  // The tick under the sign-up and checkout forms.
+  const agreeBox = () => '<label class="check agree"><input type="checkbox" name="agree"> <span>I agree to the <a href="/terms" target="_blank">Terms</a> and the <a href="/privacy" target="_blank">Privacy Policy</a>.</span></label>';
 
   document.addEventListener('click', (e) => {
     const t = e.target;
@@ -669,7 +695,7 @@
   const TN = {
     icon, esc, $, $$, money, num, initials, fmtDate, timeAgo, store, debounce, api, toast, modal, confirmBox, setBusy, copyText,
     toggleTheme, applyTheme, applyPalette, getRef, clearRef, refQuery, Buying, buyNow, loadSettings, loadMe, loadProducts, loadCategories, inMyLanguage, media, productCard,
-    skeletonCards, discountPct, stockNote, productUrl, mountStore, orderLines, orderTotals, barChart, lastNDays,
+    skeletonCards, discountPct, stockNote, productUrl, mountStore, robot, agreeBox, orderLines, orderTotals, barChart, lastNDays,
     statusPill, STATUS_LABEL, DISTRICTS, chatHtml, videoEmbed, maxQty, TYPE_LABEL, TYPE_ICON, rememberOrder, myOrders, resizeImage,
     perMonth, planMonths, isLength,
     settings: null, user: null, productMap: null, planMap: null,
