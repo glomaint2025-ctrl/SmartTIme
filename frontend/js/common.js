@@ -508,14 +508,24 @@
     }
     return '';
   }
+  // "Contact us" in the footer. Everything comes from Admin -> Settings, and what is empty is left out.
+  function footerContact(s) {
+    const phones = [...new Set([s.contact_phone, s.hotline].filter(Boolean))];
+    const address = String(s.address || '').split('\n').map((x) => x.trim()).filter(Boolean).join(' ');
+    if (!phones.length && !s.whatsapp && !address) return '';
+    return `<div class="f-contact" id="contact"><h4>Contact us</h4>${s.company ? `<p>${esc(s.company)}</p>` : ''}
+        ${phones.map((p) => `<a href="tel:${esc(p.replace(/[^\d+]/g, ''))}">${icon('phoneCall', 'sm')}<span>${esc(p)}</span></a>`).join('')}
+        ${s.whatsapp ? `<a href="https://wa.me/${esc(s.whatsapp)}" target="_blank" rel="noopener">${icon('whatsapp', 'sm')}<span>WhatsApp us</span></a>` : ''}
+        ${address ? `<a href="https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(address)}" target="_blank" rel="noopener">${icon('pin', 'sm')}<span>${esc(address)}</span></a>` : ''}</div>`;
+  }
   function storeFooter(s) {
     return `<footer class="site-footer" id="site-footer"><div class="wrap"><div class="cols">
       <div><a href="/" class="logo" aria-label="${esc(s.store_name)} home" style="margin-bottom:12px"><span class="gn"><i class="gn-mark"></i><span class="gn-word">SmartTime</span></span></a>
-        <p style="max-width:34ch">${esc(s.tagline)}</p>
-        ${s.hotline ? `<p>${icon('phoneCall', 'sm')} ${esc(s.hotline)}</p>` : ''}</div>
+        <p style="max-width:34ch">${esc(s.tagline)}</p></div>
       <div><h4>Products</h4><a href="/products">All products</a><a href="/products?type=software">Software</a><a href="/products?type=website">Websites</a><a href="/products?type=digital">Downloads</a></div>
-      <div><h4>Help</h4><a href="/track">My orders</a>${s.whatsapp ? `<a href="https://wa.me/${esc(s.whatsapp)}" target="_blank" rel="noopener">WhatsApp us</a>` : ''}<a href="/terms">Terms</a><a href="/privacy">Privacy Policy</a></div>
+      <div><h4>Help</h4><a href="/track">My orders</a><a href="/terms">Terms</a><a href="/privacy">Privacy Policy</a></div>
       <div><h4>Agents</h4><a href="/register">Become an agent</a><a href="/login">Agent sign in</a></div>
+      ${footerContact(s)}
     </div><p class="small foot-end"><button type="button" data-toggle-theme>${icon('sun', 'sm')}Light or dark mode</button><span>&copy; ${new Date().getFullYear()} ${esc(s.store_name)}. All prices in ${esc(String(s.currency).replace(/\.$/, ''))}.</span></p></div></footer>`;
   }
   function orderTotals(lines) {

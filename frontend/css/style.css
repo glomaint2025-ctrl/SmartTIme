@@ -442,7 +442,12 @@ p { margin: 0 0 1em; }
 .foot-end { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 20px; margin-top: 28px; }
 .foot-end button { display: inline-flex; order: 1; align-items: center; gap: 8px; min-height: 44px; padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
 .foot-end button:hover { color: var(--ink); }
+.site-footer .f-contact { grid-column: 1 / -1; }
+.site-footer .f-contact p { margin: 0 0 4px; color: var(--ink); }
+.site-footer .f-contact a { display: flex; gap: 10px; align-items: flex-start; }
+.site-footer .f-contact .icon, .site-footer .f-contact svg { flex: none; margin-top: 4px; }
 @media (min-width: 768px) { .site-footer .cols { grid-template-columns: 2fr 1fr 1fr 1fr; } }
+@media (min-width: 1000px) { .site-footer .cols { grid-template-columns: 1.6fr 1fr 1fr 1fr 1.7fr; } .site-footer .f-contact { grid-column: auto; } }
 
 .free-bar { background: var(--surface-2); border-radius: 14px; padding: 12px 14px; font-size: 13.5px; }
 .free-bar .bar { height: 6px; border-radius: 999px; background: var(--surface-3); margin-top: 8px; overflow: hidden; }
