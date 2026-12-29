@@ -55,8 +55,9 @@
       { key: 'messages', label: 'Messages', icon: 'chat' },
       { key: 'payouts', label: 'Payouts', icon: 'wallet', title: 'Agent payouts' },
       { key: 'settings', label: 'Settings', icon: 'settings', title: 'Store settings' },
+      { key: 'security', label: 'Security', icon: 'shield' },
     ],
-    onRoute: (key, view) => ({ overview, orders, products, agents, messages: messagesView, payouts, categories, settings: settingsView }[key](view)),
+    onRoute: (key, view) => ({ overview, orders, products, agents, messages: messagesView, payouts, categories, settings: settingsView, security: (el) => security.view(el) }[key](view)),
   });
 
   async function refreshBadges(range) {
@@ -66,10 +67,13 @@
       shell.setBadge('orders', o.slips_to_check + o.to_deliver);
       shell.setBadge('agents', o.pending_agents);
       api('/api/messages/unread').then((r) => shell.setBadge('messages', r.unread)).catch(() => {});
+      security.badge();
       shell.refreshBell();
       return o;
     } catch { return null; }
   }
+  // The Security page is in admin-security.js. dateSpan and the CSV helper are defined below.
+  const security = TN.security({ shell, dateSpan: (...a) => dateSpan(...a), datePresets: () => DATE_PRESETS, downloadCsv: (...a) => downloadCsv(...a) });
   refreshBadges();
 
   const waPhone = (p) => { let d = String(p || '').replace(/\D/g, ''); if (d.startsWith('0')) d = '94' + d.slice(1); return d; };
@@ -162,7 +166,8 @@
   }
   // Save the rows shown as a CSV file (opens in Excel).
   function downloadCsv(name, header, rows) {
-    const cell = (v) => { const s = v == null ? '' : String(v); return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
+    // Text that starts like a formula (=, +, -, @) gets a ' in front, so Excel shows it and never runs it. Numbers stay numbers.
+    const cell = (v) => { let s = v == null ? '' : String(v); if (/^[=+\-@\t\r]/.test(s) && !/^[+-]?[\d ,.]+$/.test(s)) s = `'${s}`; return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
     const text = '﻿' + [header, ...rows].map((r) => r.map(cell).join(',')).join('\r\n');
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob([text], { type: 'text/csv;charset=utf-8' }));
@@ -2534,7 +2539,7 @@
     $('#pw').addEventListener('submit', async (e) => {
       e.preventDefault();
       const f = e.target;
-      try { await api('/api/account/password', { method: 'PUT', body: { current: f.current.value, password: f.password.value } }); toast('Password updated'); f.reset(); }
+      try { const r = await api('/api/account/password', { method: 'PUT', body: { current: f.current.value, password: f.password.value } }); toast(r.signed_out ? `Password updated. ${r.signed_out} other device${r.signed_out === 1 ? '' : 's'} signed out` : 'Password updated'); f.reset(); security.badge(); }
       catch (ex) { toast(ex.message, 'error'); }
     });
   }

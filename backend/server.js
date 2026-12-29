@@ -7,6 +7,7 @@ const { db, tx, init, sqlTime, hashPassword, verifyPassword, newAgentCode, getSe
 const { saveFile, fileInfo, fileChunk, UPLOAD_DIR, storageWhere } = require('./src/storage');
 const { cleanDistrict, districtFromCity } = require('./src/districts');
 const mail = require('./src/mail');
+const sec = require('./src/security');
 
 const PORT = Number(process.env.PORT) || 3000;
 const PUBLIC_DIR = path.join(ROOT, 'frontend');
@@ -107,8 +108,17 @@ function route(method, pattern, opts, handler) {
 async function getUser(req) {
   const token = parseCookies(req).sid;
   if (!token) return null;
-  return await db.prepare(`SELECT u.* FROM sessions s JOIN users u ON u.id = s.user_id
-                     WHERE s.token = ? AND s.expires_at > ?`).get(token, Date.now()) || null;
+  const u = await db.prepare(`SELECT u.*, s.last_at AS session_last FROM sessions s JOIN users u ON u.id = s.user_id
+                     WHERE s.token = ? AND s.expires_at > ?`).get(token, Date.now());
+  if (!u) return null;
+  // Remember when and where this device was last used (at most every 5 minutes).
+  if (Date.now() - u.session_last > 5 * 60000) {
+    try {
+      await db.prepare('UPDATE sessions SET last_at=?, device=?, ip=?, place=? WHERE token=?').run(Date.now(), sec.deviceName(req), clientIp(req), sec.placeOf(req), token);
+    } catch (e) { console.error(e.message); }
+  }
+  delete u.session_last;
+  return u;
 }
 function publicUser(u) {
   if (!u) return null;
@@ -131,26 +141,71 @@ const COOKIE_SECURE = BEHIND_PROXY || process.env.COOKIE_SECURE === '1';
 function sessionCookie(token, maxAgeSec) {
   return `sid=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAgeSec}${COOKIE_SECURE ? '; Secure' : ''}`;
 }
-async function startSession(u) {
+// Signs the person in on this device, writes it in the audit log, and emails the admins when an admin uses a new device.
+async function startSession(u, req, how = '') {
   const token = crypto.randomBytes(32).toString('hex');
+  let key = parseCookies(req)[sec.DEVICE_COOKIE];
+  if (!sec.deviceId(key)) key = sec.newDeviceKey();
+  const devId = sec.deviceId(key);
+  const known = await sec.knownDevice(u.id, devId);
   await db.prepare('DELETE FROM sessions WHERE expires_at < ?').run(Date.now());
-  await db.prepare('INSERT INTO sessions (token, user_id, expires_at) VALUES (?,?,?)')
-    .run(token, u.id, Date.now() + SESSION_DAYS * 86400000);
-  return { $headers: { 'Set-Cookie': sessionCookie(token, SESSION_DAYS * 86400) }, user: publicUser(u) };
+  await db.prepare('INSERT INTO sessions (token, user_id, expires_at, last_at, device, ip, place) VALUES (?,?,?,?,?,?,?)')
+    .run(token, u.id, Date.now() + SESSION_DAYS * 86400000, Date.now(), sec.deviceName(req), clientIp(req), sec.placeOf(req));
+  await sec.tidyTries();
+  await sec.writeLog(req, clientIp(req), { user: u, kind: 'signin', code: 'signin', device_id: devId, level: !known && u.role === 'admin' ? 'warn' : '',
+    what: `Signed in${how ? ` ${how}` : ''}${known ? '' : ' from a new device'}` });
+  if (!known && u.role === 'admin') {
+    await alertAdmins('alert_device', req, `${u.name} signed in from a new device`, [['Account', `${u.name} (${u.email})`]],
+      'If this was not you or your team, open Security, sign that device out and change the password.');
+  }
+  const device = `${sec.DEVICE_COOKIE}=${key}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${400 * 86400}${COOKIE_SECURE ? '; Secure' : ''}`;
+  return { $headers: { 'Set-Cookie': [sessionCookie(token, SESSION_DAYS * 86400), device] }, user: publicUser(u) };
 }
 
-// Simple in-memory login throttle: 10 failed tries per 15 min per IP.
-const loginFails = new Map();
-function checkThrottle(ip) {
-  const rec = loginFails.get(ip);
-  if (rec && rec.count >= 10 && Date.now() - rec.first < 15 * 60 * 1000) {
-    throw new HttpError(429, 'Too many attempts. Please wait 15 minutes and try again.');
-  }
+// Signs a person out everywhere, or everywhere except the device making this request.
+async function endSessions(userId, keepReq = null) {
+  const keep = keepReq ? parseCookies(keepReq).sid || '' : '';
+  return (await db.prepare('DELETE FROM sessions WHERE user_id = ? AND token <> ?').run(userId, keep)).changes;
 }
-function noteFail(ip) {
-  const rec = loginFails.get(ip);
-  if (!rec || Date.now() - rec.first > 15 * 60 * 1000) loginFails.set(ip, { count: 1, first: Date.now() });
-  else rec.count++;
+// Saves a new password. Every other device of that person is signed out, and old set-password links stop working.
+async function changePassword(userId, pw, { temporary = false, keepReq = null } = {}) {
+  await db.prepare('UPDATE users SET password_hash = ?, must_change_password = ? WHERE id = ?').run(hashPassword(pw), temporary ? 1 : 0, userId);
+  await db.prepare('DELETE FROM password_tokens WHERE user_id = ?').run(userId);
+  return endSessions(userId, keepReq);
+}
+
+// Security emails to the admins. Never throws, so it can't stop the action it reports.
+async function alertAdmins(setting, req, title, rows, advice) {
+  try {
+    if (!mail.mailStatus().configured || (setting && !(await sec.alertOn(setting)))) return;
+    const link = `${mail.siteUrl()}/admin#security`;
+    const all = [...rows, ['When', localNow()], ['Device', sec.deviceName(req)], ['Place', sec.placeOf(req) ? `About ${sec.placeOf(req)}` : ''], ['Internet address', clientIp(req)]].filter(([, v]) => v);
+    await emailAdmins(title, title, `<table role="presentation" cellpadding="0" cellspacing="0" style="font-size:14px;margin:0 0 12px">${all
+      .map(([k, v]) => `<tr><td style="padding:3px 14px 3px 0;color:#6b7280;vertical-align:top">${mail.esc(k)}</td><td style="padding:3px 0"><b>${mail.esc(v)}</b></td></tr>`).join('')}</table>`
+      + mail.p(mail.esc(advice)) + mail.button(link, 'Open Security'),
+    `${title}\n\n${all.map(([k, v]) => `${k}: ${v}`).join('\n')}\n\n${advice}\n${link}`);
+  } catch (e) { console.error('Security email:', e.message); }
+}
+
+// Sign-in limits, over 15 minutes: 10 wrong tries from one address, and 30 for one account from everywhere.
+// The second one does not apply to a device that person has used before, so a stranger can't lock them out.
+const TOO_MANY = 'Too many attempts. Please wait 15 minutes and try again.';
+const accountKey = (email) => sec.hash(`account:${String(email).trim().toLowerCase()}`).slice(0, 32);
+async function startTry(req, email, u) {
+  const known = !!u && await sec.knownDevice(u.id, sec.deviceId(parseCookies(req)[sec.DEVICE_COOKIE]));
+  const t = await sec.countTry('login', clientIp(req), { account: accountKey(email), max: 10, accountMax: known ? 0 : 30 });
+  if (!t) throw new HttpError(429, TOO_MANY);
+  return t;
+}
+async function wrongPassword(req, u, t) {
+  await sec.logWrong(req, clientIp(req), u);
+  if (!(u ? t.account >= 5 : t.ip >= 10)) return;
+  try {
+    if (!(await sec.oncePerHour(u && u.role === 'admin' ? `wrong:${u.id}` : 'wrong:other'))) return;
+  } catch (e) { console.error(e.message); return; }
+  await alertAdmins('alert_tries', req, u ? `Many wrong passwords for ${u.name}` : 'Many wrong passwords on the sign-in page',
+    [['Account', u ? `${u.name} (${u.email})` : 'Emails that have no account'], ['Wrong tries', `${u ? t.account : t.ip} in 15 minutes`]],
+    'Nobody got in with these tries. After 10 wrong passwords that address is blocked for 15 minutes. If the password is easy to guess, change it.');
 }
 const registrationAttempts = new Map();
 function checkRegistrationThrottle(ip) {
@@ -471,18 +526,18 @@ route('GET', '/api/orders/find', async ({ query }) => {
 
 // ---------------------------------------------------------------- auth API
 route('POST', '/api/auth/login', async ({ body, req }) => {
-  const ip = clientIp(req);
-  checkThrottle(ip);
   const email = str(body.email, { min: 3, max: 120, name: 'Email' });
   const u = await db.prepare('SELECT * FROM users WHERE lower(email) = lower(?)').get(email);
+  const t = await startTry(req, email, u);
   if (!u || !verifyPassword(String(body.password || ''), u.password_hash)) {
-    noteFail(ip);
+    await wrongPassword(req, u, t);
     throw new HttpError(401, 'Email or password is incorrect');
   }
+  await sec.dropTry(t.id);
   if (u.status === 'suspended') throw new HttpError(403, 'This account is suspended. Please contact the store.');
   if (u.status === 'pending') throw new HttpError(403, 'This account is waiting for the store to approve it. You will get an email when it is ready.');
-  loginFails.delete(ip);
-  return startSession(u);
+  await sec.clearTries('login', clientIp(req), accountKey(email));
+  return startSession(u, req);
 });
 
 const GOOGLE_CLIENT_ID = String(process.env.GOOGLE_CLIENT_ID || '').trim();
@@ -491,17 +546,22 @@ route('GET', '/api/auth/google-config', async () => ({ clientId: GOOGLE_CLIENT_I
 route('POST', '/api/auth/google', async ({ body, req }) => {
   if (!GOOGLE_CLIENT_ID) throw new HttpError(501, 'Google Sign-In is not configured on this server yet.');
   const ip = clientIp(req);
-  checkThrottle(ip);
+  const t = await sec.countTry('google', ip, { max: 10 });
+  if (!t) throw new HttpError(429, TOO_MANY);
   const accessToken = str(body.access_token || '', { min: 0, max: 2048, name: 'Token' });
   const idToken = str(body.credential || '', { min: 0, max: 4096, name: 'Credential' });
   let email = '';
   let verified = false;
   try {
     if (accessToken) {
-      const r = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+      // The token must have been given to this site. Without this check, any other website that a person signed in to
+      // with Google could use their token to sign in here as them.
+      const c = await fetch(`https://oauth2.googleapis.com/tokeninfo?access_token=${encodeURIComponent(accessToken)}`);
+      const ours = c.ok && (await c.json()).aud === GOOGLE_CLIENT_ID;
+      const r = ours ? await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
         headers: { Authorization: `Bearer ${accessToken}` },
-      });
-      if (r.ok) {
+      }) : null;
+      if (r && r.ok) {
         const info = await r.json();
         email = String(info.email || '');
         verified = info.email_verified === true;
@@ -518,21 +578,19 @@ route('POST', '/api/auth/google', async ({ body, req }) => {
     }
   } catch { /* network error handled below */ }
   if (!email || !verified) {
-    noteFail(ip);
     throw new HttpError(401, 'Could not verify your Google account. Please try again.');
   }
   const u = await db.prepare('SELECT * FROM users WHERE lower(email) = lower(?)').get(email);
   if (!u) {
-    noteFail(ip);
     throw new HttpError(404, 'No account found for this Google email. Apply as an agent or ask the admin to add you.');
   }
   if (u.status === 'suspended') throw new HttpError(403, 'This account is suspended. Please contact the store.');
   if (u.status === 'pending') throw new HttpError(403, 'This account is waiting for the store to approve it. You will get an email when it is ready.');
-  loginFails.delete(ip);
-  return startSession(u);
+  await sec.dropTry(t.id);
+  return startSession(u, req, 'with Google');
 });
 
-route('POST', '/api/auth/register', async ({ body, req }) => {
+route('POST', '/api/auth/register', async ({ body, req, log }) => {
   checkRegistrationThrottle(clientIp(req));
   const name = str(body.name, { min: 2, max: 80, name: 'Name' });
   const email = cleanEmail(body.email);
@@ -545,12 +603,14 @@ route('POST', '/api/auth/register', async ({ body, req }) => {
   if (typeof password !== 'string' || password.length < 8) throw bad('Password must be at least 8 characters');
   if (password.length > 128) throw bad('Password is too long');
   const id = await createAgent({ name, email, phone, city, district, password, parent: null, status: 'pending' });
+  await log({ kind: 'users', who: name, what: `${name} asked to become an agent`, now: 'Waiting' });
   return { id, status: 'pending' };
 });
 
-route('POST', '/api/auth/logout', async ({ req }) => {
+route('POST', '/api/auth/logout', async ({ req, user, log }) => {
   const token = parseCookies(req).sid;
   if (token) await db.prepare('DELETE FROM sessions WHERE token = ?').run(token);
+  if (user) await log({ kind: 'signin', what: 'Signed out' });
   return { $headers: { 'Set-Cookie': sessionCookie('', 0) }, ok: true };
 });
 
@@ -558,19 +618,30 @@ route('GET', '/api/auth/me', async ({ user }) => ({ user: publicUser(user) }));
 
 // Accounts are created only by the admin (Admin -> Agents -> Add agent). There is no public sign-up.
 
-route('PUT', '/api/account/password', { role: 'any' }, async ({ body, user }) => {
-  if (!verifyPassword(String(body.current || ''), user.password_hash)) throw bad('Current password is incorrect');
+const signedOut = (n) => (n ? `${n} other device${n === 1 ? '' : 's'} signed out` : '');
+route('PUT', '/api/account/password', { role: 'any' }, async ({ body, user, req, log }) => {
+  const t = await startTry(req, user.email, user);
+  if (!verifyPassword(String(body.current || ''), user.password_hash)) {
+    await wrongPassword(req, user, t);
+    throw bad('Current password is incorrect');
+  }
+  await sec.dropTry(t.id);
   const pw = String(body.password || '');
   if (pw.length < 8) throw bad('New password must be at least 8 characters');
-  await db.prepare('UPDATE users SET password_hash=?, must_change_password=0 WHERE id=?').run(hashPassword(pw), user.id);
-  return { ok: true };
+  if (pw.length > 200) throw bad('Password is too long');
+  const n = await changePassword(user.id, pw, { keepReq: req });
+  await log({ kind: 'users', code: 'password', what: 'Changed their own password', now: signedOut(n) });
+  return { ok: true, signed_out: n };
 });
 
-route('POST', '/api/account/change-temp-password', { role: 'any' }, async ({ body, user }) => {
+// Only right after signing in with a temporary password. Anyone else needs their current password (above).
+route('POST', '/api/account/change-temp-password', { role: 'any' }, async ({ body, user, req, log }) => {
+  if (!user.must_change_password) throw new HttpError(403, 'Your password is already set. Change it with your current password.');
   const pw = String(body.password || '');
   if (pw.length < 8) throw bad('New password must be at least 8 characters');
   if (pw.length > 128) throw bad('Password is too long');
-  await db.prepare('UPDATE users SET password_hash=?, must_change_password=0 WHERE id=?').run(hashPassword(pw), user.id);
+  const n = await changePassword(user.id, pw, { keepReq: req });
+  await log({ kind: 'users', code: 'password', what: 'Chose a new password in place of the temporary one', now: signedOut(n) });
   const fresh = await db.prepare('SELECT * FROM users WHERE id=?').get(user.id);
   return { ok: true, user: publicUser(fresh) };
 });
@@ -658,18 +729,15 @@ route('GET', '/api/auth/token', async ({ query }) => {
 });
 
 // Choose the password, then sign in straight away.
-route('POST', '/api/auth/set-password', async ({ body }) => {
+route('POST', '/api/auth/set-password', async ({ body, req }) => {
   const f = await findToken(body.t);
   if (!f) throw new HttpError(404, 'This link has expired or was already used. Ask for a new one.');
   const pw = String(body.password || '');
   if (pw.length < 8) throw bad('Password must be at least 8 characters');
   if (pw.length > 200) throw bad('Password is too long');
-  await tx(async () => {
-    await db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hashPassword(pw), f.u.id);
-    await db.prepare('DELETE FROM password_tokens WHERE user_id = ?').run(f.u.id);
-    await db.prepare('DELETE FROM sessions WHERE user_id = ?').run(f.u.id);
-  });
-  return startSession(f.u);
+  await tx(() => changePassword(f.u.id, pw));
+  await sec.writeLog(req, clientIp(req), { user: f.u, kind: 'users', code: 'password', what: 'Chose a new password from an email link' });
+  return startSession({ ...f.u, must_change_password: 0 }, req, 'with an email link');
 });
 
 // ---------------------------------------------------------------- emails: orders
@@ -901,7 +969,7 @@ async function emailAdmins(subject, title, html, text) {
     await mail.sendMail({ to: a.email, fromName: store, subject: `${subject} | ${store}`, text, html: mail.layout(store, title, html) });
   }
 }
-route('POST', '/api/agent/team', { role: 'agent' }, async ({ body, user }) => {
+route('POST', '/api/agent/team', { role: 'agent' }, async ({ body, user, log }) => {
   const name = str(body.name, { min: 2, max: 80, name: 'Name' });
   const email = cleanEmail(body.email);
   const phone = str(body.phone, { min: 9, max: 20, name: 'Mobile number' });
@@ -914,6 +982,7 @@ route('POST', '/api/agent/team', { role: 'agent' }, async ({ body, user }) => {
   // Same checks as the admin's: level, team limit (waiting requests hold a place), unique email.
   const id = await createAgent({ name, email, phone, city, district, password: crypto.randomBytes(24).toString('base64url'), parent: user, status: 'pending' });
   if (note) await db.prepare('UPDATE users SET request_note = ? WHERE id = ?').run(note, id);
+  await log({ kind: 'users', what: `Asked to add ${name} to their team`, now: 'Waiting' });
   const link = `${mail.siteUrl()}/admin#agents`;
   await emailAdmins(`New team member request from ${user.name}`, 'New team member request',
     mail.p(`<b>${mail.esc(user.name)}</b> (${mail.esc(user.agent_code)}) asked to add a team member:`)
@@ -925,9 +994,11 @@ route('POST', '/api/agent/team', { role: 'agent' }, async ({ body, user }) => {
 });
 
 // The agent can take back a request the admin has not approved yet.
-route('DELETE', '/api/agent/team/:id', { role: 'agent' }, async ({ params, user }) => {
+route('DELETE', '/api/agent/team/:id', { role: 'agent' }, async ({ params, user, log }) => {
+  const name = await nameOf('users', Number(params.id));
   const r = await db.prepare("DELETE FROM users WHERE id = ? AND parent_id = ? AND role = 'agent' AND status = 'pending'").run(Number(params.id), user.id);
   if (!r.changes) throw bad('Only requests that are still waiting for approval can be cancelled');
+  await log({ kind: 'users', what: `Took back the request to add ${name}`, old: 'Waiting', now: 'Removed' });
   return { ok: true };
 });
 
@@ -936,6 +1007,22 @@ route('DELETE', '/api/agent/team/:id', { role: 'agent' }, async ({ params, user 
 route('PUT', '/api/agent/profile', { role: 'agent' }, async () => {
   throw new HttpError(403, 'Only the store can change your details. Send them a message to ask for a change.');
 });
+
+// ---------------------------------------------------------------- audit log helpers
+const ACCOUNT_STATUS = { pending: 'Waiting', active: 'Active', suspended: 'Suspended' };
+const ORDER_STATUS = { awaiting_payment: 'Payment to check', paid: 'Paid', in_progress: 'In progress', delivered: 'Delivered', cancelled: 'Cancelled' };
+const rupees = async (n) => (n == null ? '' : `${(await getSettings()).currency || 'Rs.'} ${Number(n).toLocaleString('en-US')}`);
+// One line for each field that changed: labels = { column: 'name shown in the log' }.
+async function logChanges(log, kind, about, labels, before, after, show = (k, v) => v) {
+  for (const [k, label] of Object.entries(labels)) {
+    const a = before[k] == null ? '' : before[k];
+    const b = after[k] == null ? '' : after[k];
+    if (String(a) === String(b)) continue;
+    const [old, now] = [String(show(k, a)), String(show(k, b))];
+    await log({ kind, what: `Changed the ${label}${about ? ` of ${about}` : ''}`, old, now: now || 'Empty' });
+  }
+}
+const nameOf = async (table, id) => ((await db.prepare(`SELECT name FROM ${table} WHERE id = ?`).get(id)) || {}).name || `#${id}`;
 
 // ---------------------------------------------------------------- admin: overview
 // Date range for the dashboard: a SQL condition for this period and for the period before it.
@@ -1168,15 +1255,46 @@ route('GET', '/api/admin/products', { role: 'admin' }, async () => {
   });
 });
 
-route('POST', '/api/admin/products/demo', { role: 'admin' }, async () => {
+// What the audit log compares when a product is saved.
+async function productSnapshot(id) {
+  const p = await db.prepare('SELECT * FROM products WHERE id = ?').get(id);
+  if (!p) return null;
+  return { p, plans: await db.prepare('SELECT * FROM plans WHERE product_id = ? ORDER BY sort, id').all(id) };
+}
+async function logProduct(log, a, b) {
+  if (!a || !b) return;
+  const name = b.p.name;
+  if (a.p.name !== name) await log({ kind: 'products', what: 'Renamed a product', old: a.p.name, now: name });
+  if (a.p.active !== b.p.active) await log({ kind: 'products', what: `${b.p.active ? 'Showed' : 'Hid'} ${name} in the shop`, old: a.p.active ? 'Shown' : 'Hidden', now: b.p.active ? 'Shown' : 'Hidden' });
+  const comm = async (pl) => (pl.commission_type === 'percent' ? `${pl.commission_value}%` : rupees(pl.commission_value));
+  for (const pl of b.plans) {
+    const o = a.plans.find((x) => x.id === pl.id);
+    const about = `${name}, ${pl.name}`;
+    if (!o) { await log({ kind: 'products', what: `Added the plan ${about}`, now: await rupees(pl.price) }); continue; }
+    if (o.name !== pl.name) await log({ kind: 'products', what: `Renamed a plan of ${name}`, old: o.name, now: pl.name });
+    if (o.price !== pl.price) await log({ kind: 'products', what: `Changed the price of ${about}`, old: await rupees(o.price), now: await rupees(pl.price) });
+    if (o.compare_price !== pl.compare_price) await log({ kind: 'products', what: `Changed the old price shown for ${about}`, old: await rupees(o.compare_price), now: await rupees(pl.compare_price) || 'Empty' });
+    if (o.cost_price !== pl.cost_price) await log({ kind: 'products', what: `Changed your cost of ${about}`, old: await rupees(o.cost_price), now: await rupees(pl.cost_price) });
+    if (o.commission_type !== pl.commission_type || o.commission_value !== pl.commission_value) await log({ kind: 'products', what: `Changed the commission of ${about}`, old: await comm(o), now: await comm(pl) });
+    if (o.active !== pl.active) await log({ kind: 'products', what: `${pl.active ? 'Showed' : 'Hid'} the plan ${about}`, old: o.active ? 'Shown' : 'Hidden', now: pl.active ? 'Shown' : 'Hidden' });
+  }
+  for (const o of a.plans) if (!b.plans.some((x) => x.id === o.id)) await log({ kind: 'products', what: `Deleted the plan ${name}, ${o.name}`, old: await rupees(o.price), now: 'Deleted' });
+  const LABELS = { brand: 'brand', type: 'type', category_id: 'category', tagline: 'short line', description: 'description', features: 'features', specs: 'details', images: 'photos',
+    video: 'video', delivery_mode: 'delivery', delivery_time: 'delivery time', requirements_prompt: 'question to the customer', featured: 'featured mark', words: 'Sinhala and Tamil texts' };
+  const other = Object.keys(LABELS).filter((k) => String(a.p[k] ?? '') !== String(b.p[k] ?? ''));
+  if (other.length) await log({ kind: 'products', what: `Changed ${name}`, now: other.map((k) => LABELS[k]).join(', ') });
+}
+
+route('POST', '/api/admin/products/demo', { role: 'admin' }, async ({ log }) => {
   const { PRODUCTS, addProducts } = require('./src/catalog');
   const added = await tx(() => addProducts(db, PRODUCTS));
+  await log({ kind: 'products', what: 'Added the sample products', now: `${added.length} added` });
   return { added, count: added.length };
 });
 
-route('POST', '/api/admin/products', { role: 'admin' }, async ({ body }) => {
+route('POST', '/api/admin/products', { role: 'admin' }, async ({ body, log }) => {
   const d = productInput(body);
-  return tx(async () => {
+  const out = await tx(async () => {
     const info = await db.prepare(`INSERT INTO products (name, brand, type, category_id, tagline, description, features, specs, images, video,
       delivery_mode, delivery_time, requirements_prompt, featured, active, words) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
       .run(d.name, d.brand, d.type, d.category_id, d.tagline, d.description, d.features, d.specs, d.images, d.video,
@@ -1185,36 +1303,44 @@ route('POST', '/api/admin/products', { role: 'admin' }, async ({ body }) => {
     await savePlans(id, d.plans);
     return { id };
   });
+  await log({ kind: 'products', what: `Added the product ${d.name}`, now: d.active ? 'Shown' : 'Hidden' });
+  return out;
 });
 
-route('PUT', '/api/admin/products/:id', { role: 'admin' }, async ({ body, params }) => {
+route('PUT', '/api/admin/products/:id', { role: 'admin' }, async ({ body, params, log }) => {
   const d = productInput(body);
   const id = Number(params.id);
-  return tx(async () => {
+  const before = await productSnapshot(id);
+  await tx(async () => {
     const r = await db.prepare(`UPDATE products SET name=?, brand=?, type=?, category_id=?, tagline=?, description=?, features=?, specs=?, images=?,
       video=?, delivery_mode=?, delivery_time=?, requirements_prompt=?, featured=?, active=?, words=COALESCE(?, words), updated_at=${NOW} WHERE id=?`)
       .run(d.name, d.brand, d.type, d.category_id, d.tagline, d.description, d.features, d.specs, d.images, d.video,
         d.delivery_mode, d.delivery_time, d.requirements_prompt, d.featured, d.active, d.words, id);
     if (!r.changes) throw new HttpError(404, 'Product not found');
     await savePlans(id, d.plans);
-    return { ok: true };
   });
+  await logProduct(log, before, await productSnapshot(id));
+  return { ok: true };
 });
 
 // The "In the shop" switch: shows or hides a product without touching anything else.
-route('PUT', '/api/admin/products/:id/active', { role: 'admin' }, async ({ params, body }) => {
+route('PUT', '/api/admin/products/:id/active', { role: 'admin' }, async ({ params, body, log }) => {
   if (typeof body.active !== 'boolean') throw bad('Say if the product is shown or hidden');
   const r = await db.prepare(`UPDATE products SET active=?, updated_at=${NOW} WHERE id=?`).run(body.active ? 1 : 0, Number(params.id));
   if (!r.changes) throw new HttpError(404, 'Product not found');
+  await log({ kind: 'products', what: `${body.active ? 'Showed' : 'Hid'} ${await nameOf('products', Number(params.id))} in the shop`, now: body.active ? 'Shown' : 'Hidden' });
   return { ok: true };
 });
-route('DELETE', '/api/admin/products/:id', { role: 'admin' }, async ({ params }) => {
+route('DELETE', '/api/admin/products/:id', { role: 'admin' }, async ({ params, log }) => {
   const id = Number(params.id);
+  const name = await nameOf('products', id);
   if (await db.prepare('SELECT 1 FROM order_items WHERE product_id = ? LIMIT 1').get(id)) {
     await db.prepare('UPDATE products SET active = 0 WHERE id = ?').run(id);
+    await log({ kind: 'products', what: `Hid ${name} in the shop (it has orders, so it can't be deleted)`, now: 'Hidden' });
     return { ok: true, hidden: true };
   }
-  await db.prepare('DELETE FROM products WHERE id = ?').run(id);
+  const gone = await db.prepare('DELETE FROM products WHERE id = ?').run(id);
+  if (gone.changes) await log({ kind: 'products', what: `Deleted the product ${name}`, now: 'Deleted', level: 'warn' });
   return { ok: true };
 });
 
@@ -1235,7 +1361,7 @@ route('GET', '/api/admin/products/:id/keys', { role: 'admin' }, async ({ params 
   return { product: p, plans: stats, any_plan_free: keys.filter((k) => k.plan_id == null && !k.assigned_at).length, keys };
 });
 
-route('POST', '/api/admin/products/:id/keys', { role: 'admin', bodyLimit: 512 * 1024 }, async ({ params, body }) => {
+route('POST', '/api/admin/products/:id/keys', { role: 'admin', bodyLimit: 512 * 1024 }, async ({ params, body, log }) => {
   const pid = Number(params.id);
   if (!await db.prepare('SELECT 1 FROM products WHERE id=?').get(pid)) throw new HttpError(404, 'Product not found');
   const planId = body.plan_id ? int(body.plan_id, { min: 1, name: 'Plan' }) : null;
@@ -1252,12 +1378,15 @@ route('POST', '/api/admin/products/:id/keys', { role: 'admin', bodyLimit: 512 * 
         .run(...part.flatMap((l) => [pid, planId, l]));
     }
   });
+  await log({ kind: 'products', what: `Added keys to ${await nameOf('products', pid)}`, now: `${lines.length} added` });
   return { added: lines.length };
 });
 
-route('DELETE', '/api/admin/keys/:id', { role: 'admin' }, async ({ params }) => {
+route('DELETE', '/api/admin/keys/:id', { role: 'admin' }, async ({ params, log }) => {
+  const of = await db.prepare('SELECT p.name FROM license_keys k JOIN products p ON p.id = k.product_id WHERE k.id = ?').get(Number(params.id));
   const r = await db.prepare('DELETE FROM license_keys WHERE id = ? AND order_item_id IS NULL').run(Number(params.id));
   if (!r.changes) throw bad('This key was already given to a customer, so it cannot be deleted');
+  await log({ kind: 'products', what: `Deleted a key of ${of ? of.name : 'a product'}`, now: 'Deleted' });
   return { ok: true };
 });
 
@@ -1283,24 +1412,30 @@ function slugify(s) { return s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace
 route('GET', '/api/admin/categories', { role: 'admin' }, async () =>
   await db.prepare(`SELECT c.*, (SELECT COUNT(*) FROM products p WHERE p.category_id = c.id) AS count FROM categories c ORDER BY sort, name`).all());
 
-route('POST', '/api/admin/categories', { role: 'admin' }, async ({ body }) => {
+route('POST', '/api/admin/categories', { role: 'admin' }, async ({ body, log }) => {
   const name = str(body.name, { min: 2, max: 40, name: 'Name' });
   const icon = ICONS.includes(body.icon) ? body.icon : 'box';
   let slug = slugify(name);
   if (await db.prepare('SELECT 1 FROM categories WHERE slug=?').get(slug)) slug += '-' + crypto.randomBytes(2).toString('hex');
   const sort = (await db.prepare('SELECT COALESCE(MAX(sort),0)+1 n FROM categories').get()).n;
-  return { id: Number((await db.prepare('INSERT INTO categories (name, slug, icon, sort) VALUES (?,?,?,?)').run(name, slug, icon, sort)).lastInsertRowid) };
+  const id = Number((await db.prepare('INSERT INTO categories (name, slug, icon, sort) VALUES (?,?,?,?)').run(name, slug, icon, sort)).lastInsertRowid);
+  await log({ kind: 'products', what: `Added the category ${name}` });
+  return { id };
 });
 
-route('PUT', '/api/admin/categories/:id', { role: 'admin' }, async ({ body, params }) => {
+route('PUT', '/api/admin/categories/:id', { role: 'admin' }, async ({ body, params, log }) => {
   const name = str(body.name, { min: 2, max: 40, name: 'Name' });
   const icon = ICONS.includes(body.icon) ? body.icon : 'box';
+  const old = await nameOf('categories', Number(params.id));
   await db.prepare('UPDATE categories SET name=?, icon=? WHERE id=?').run(name, icon, Number(params.id));
+  await log({ kind: 'products', what: 'Changed a category', old: old === name ? '' : old, now: name });
   return { ok: true };
 });
 
-route('DELETE', '/api/admin/categories/:id', { role: 'admin' }, async ({ params }) => {
-  await db.prepare('DELETE FROM categories WHERE id=?').run(Number(params.id));
+route('DELETE', '/api/admin/categories/:id', { role: 'admin' }, async ({ params, log }) => {
+  const name = await nameOf('categories', Number(params.id));
+  const gone = await db.prepare('DELETE FROM categories WHERE id=?').run(Number(params.id));
+  if (gone.changes) await log({ kind: 'products', what: `Deleted the category ${name}`, now: 'Deleted' });
   return { ok: true };
 });
 
@@ -1361,9 +1496,9 @@ async function assignKeys(orderId) {
   }
 }
 
-route('PUT', '/api/admin/orders/:id', { role: 'admin' }, async ({ body, params }) => {
+route('PUT', '/api/admin/orders/:id', { role: 'admin' }, async ({ body, params, log }) => {
   const action = String(body.action || '');
-  const before = await db.prepare('SELECT status FROM orders WHERE id = ?').get(Number(params.id));
+  const before = await db.prepare('SELECT status, order_no FROM orders WHERE id = ?').get(Number(params.id));
   const out = await tx(async () => {
     const o = await db.prepare('SELECT * FROM orders WHERE id = ?').get(Number(params.id));
     if (!o) throw new HttpError(404, 'Order not found');
@@ -1400,6 +1535,10 @@ route('PUT', '/api/admin/orders/:id', { role: 'admin' }, async ({ body, params }
     }
     throw bad('Unknown action');
   });
+  if (before && (out.status ? out.status !== before.status : action === 'note')) {
+    await log({ kind: 'orders', what: action === 'note' ? `Changed the delivery message of order ${before.order_no}` : `Changed order ${before.order_no}`,
+      old: out.status ? ORDER_STATUS[before.status] : '', now: out.status ? ORDER_STATUS[out.status] : '', level: out.status === 'cancelled' ? 'warn' : '' });
+  } else if (before && action === 'deliver') await log({ kind: 'orders', what: `Changed the delivery message of order ${before.order_no}` });
   // Tell the customer when the order moves on (only on a real change, not when a note is edited).
   const kind = !out.status || !before || out.status === before.status ? null
     : out.status === 'in_progress' ? 'paid' : out.status === 'delivered' ? 'delivered' : out.status === 'cancelled' ? 'cancelled' : null;
@@ -1440,7 +1579,7 @@ route('GET', '/api/admin/agents', { role: 'admin' }, async () => {
   });
 });
 
-route('POST', '/api/admin/agents', { role: 'admin' }, async ({ body }) => {
+route('POST', '/api/admin/agents', { role: 'admin' }, async ({ body, log }) => {
   const name = str(body.name, { min: 2, max: 80, name: 'Name' });
   const email = str(body.email, { min: 3, max: 120, name: 'Email' }).toLowerCase();
   const phone = str(body.phone, { min: 9, max: 20, name: 'Phone number' });
@@ -1453,6 +1592,7 @@ route('POST', '/api/admin/agents', { role: 'admin' }, async ({ body }) => {
   const district = cleanDistrict(body.district);
   if (body.district && !district) throw bad('Please choose a district from the list');
   const id = await createAgent({ name, email, phone, city, district, password: pw, parent, status: 'active', commission_rate: rate, must_change_password: mustChange });
+  await log({ kind: 'users', what: `Added the agent ${name}${parent ? `, under ${parent.name}` : ''}`, now: 'Active' });
   return { id, ...(await inviteResult(id, invite, tempPw)), ...(mustChange ? { temp_password: pw } : {}) };
 });
 
@@ -1500,7 +1640,7 @@ async function tellLeader(member, approved, reason = '') {
     text: approved ? `Hi ${leader.name},\n\nThe store approved ${member.name} as your team member. They got an email to set their password and sign in.`
       : `Hi ${leader.name},\n\nThe store did not approve your request to add ${member.name}.${reason ? `\nReason: ${reason}` : ''}` });
 }
-route('POST', '/api/admin/agents/:id/approve', { role: 'admin' }, async ({ params, body }) => {
+route('POST', '/api/admin/agents/:id/approve', { role: 'admin' }, async ({ params, body, log }) => {
   const a = await db.prepare("SELECT * FROM users WHERE id = ? AND role = 'agent'").get(Number(params.id));
   if (!a) throw new HttpError(404, 'Agent not found');
   if (a.status !== 'pending') throw bad('This agent is already approved');
@@ -1513,21 +1653,23 @@ route('POST', '/api/admin/agents/:id/approve', { role: 'admin' }, async ({ param
     await db.prepare("UPDATE users SET status = 'active', request_note = '', password_hash = ?, must_change_password = ? WHERE id = ?").run(hashPassword(pw), mustChange ? 1 : 0, a.id);
     out = await inviteResult(a.id, invite, tempPw);
   }
+  await log({ kind: 'users', what: `Approved ${a.name}`, old: 'Waiting', now: 'Active' });
   await tellLeader(a, true);
   return { ok: true, ...out };
 });
-route('POST', '/api/admin/agents/:id/reject', { role: 'admin' }, async ({ params, body }) => {
+route('POST', '/api/admin/agents/:id/reject', { role: 'admin' }, async ({ params, body, log }) => {
   const a = await db.prepare("SELECT * FROM users WHERE id = ? AND role = 'agent'").get(Number(params.id));
   if (!a) throw new HttpError(404, 'Agent not found');
   if (a.status !== 'pending') throw bad('Only requests waiting for approval can be rejected. Suspend an active agent instead.');
   const reason = str(body.reason, { max: 300, name: 'Reason' });
   await db.prepare("DELETE FROM users WHERE id = ? AND status = 'pending'").run(a.id);
+  await log({ kind: 'users', what: `Rejected ${a.name}`, old: 'Waiting', now: 'Rejected' });
   await tellLeader(a, false, reason);
   return { ok: true };
 });
 
 // Send the set-password email again (an agent or admin lost it, or the link expired).
-route('POST', '/api/admin/users/:id/invite', { role: 'admin' }, async ({ params, body }) => {
+route('POST', '/api/admin/users/:id/invite', { role: 'admin' }, async ({ params, body, user, req, log }) => {
   if (!mail.mailStatus().configured) throw bad('Sending emails is not set up yet. See Settings -> Email.');
   const u = await db.prepare('SELECT * FROM users WHERE id = ?').get(Number(params.id));
   if (!u) throw new HttpError(404, 'Account not found');
@@ -1535,29 +1677,38 @@ route('POST', '/api/admin/users/:id/invite', { role: 'admin' }, async ({ params,
   let tempPw = '';
   if (body && body.temp) {
     tempPw = tempPassword();
-    await db.prepare('UPDATE users SET password_hash = ?, must_change_password = 1 WHERE id = ?').run(hashPassword(tempPw), u.id);
+    await changePassword(u.id, tempPw, { temporary: true, keepReq: u.id === user.id ? req : null });
   }
   const r = await sendInvite(u, tempPw);
+  await log({ kind: 'users', code: tempPw ? 'reset' : '', what: tempPw ? `Gave ${u.name} a new temporary password` : `Emailed ${u.name} a set-password link` });
   if (!r.sent) throw bad(r.error || 'The email could not be sent');
   return { ok: true, to: u.email };
 });
 
 // Send sign-in link + temporary password to all active agents (and sub-agents) at once.
-route('POST', '/api/admin/agents/send-invites', { role: 'admin' }, async () => {
+route('POST', '/api/admin/agents/send-invites', { role: 'admin' }, async ({ log }) => {
   if (!mail.mailStatus().configured) throw bad('Sending emails is not set up yet. See Settings -> Email.');
   const agents = await db.prepare("SELECT * FROM users WHERE role = 'agent' AND status = 'active' ORDER BY id").all();
   if (!agents.length) throw bad('There are no active agents to email.');
   let sent = 0, failed = 0;
   for (const a of agents) {
     const tempPw = tempPassword();
-    await db.prepare('UPDATE users SET password_hash = ?, must_change_password = 1 WHERE id = ?').run(hashPassword(tempPw), a.id);
+    await changePassword(a.id, tempPw, { temporary: true });
     const r = await sendInvite(a, tempPw);
     if (r.sent) sent++; else failed++;
   }
+  await log({ kind: 'users', what: 'Gave every agent a new temporary password', now: `${sent} emailed${failed ? `, ${failed} failed` : ''}`, level: 'warn' });
   return { ok: true, total: agents.length, sent, failed };
 });
 
-route('PUT', '/api/admin/agents/:id', { role: 'admin' }, async ({ body, params }) => {
+// Bank details changed: written in the log and emailed to the admins (only the last 4 digits of long numbers).
+async function bankChanged(req, user, log, what, before, after) {
+  const old = sec.mask(before);
+  const now = `${sec.mask(after) || 'Empty'}${old === sec.mask(after) ? ' (the hidden digits changed)' : ''}`;
+  await log({ kind: 'settings', code: 'bank', what: `Changed ${what}`, old, now, level: 'warn' });
+  await alertAdmins('alert_money', req, `${user.name} changed ${what}`, [['Before', old || 'Empty'], ['After', now]], 'If this was not you or your team, open Security, sign that device out and put the right details back.');
+}
+route('PUT', '/api/admin/agents/:id', { role: 'admin' }, async ({ body, params, user, req, log }) => {
   const id = Number(params.id);
   const a = await db.prepare("SELECT * FROM users WHERE id=? AND role='agent'").get(id);
   if (!a) throw new HttpError(404, 'Agent not found');
@@ -1578,10 +1729,17 @@ route('PUT', '/api/admin/agents/:id', { role: 'admin' }, async ({ body, params }
   const email = body.email !== undefined ? cleanEmail(body.email) : a.email;
   await emailFree(email, id);
   await db.prepare('UPDATE users SET status=?, name=?, email=?, phone=?, city=?, district=?, commission_rate=?, bank_details=? WHERE id=?').run(status, name, email, phone, city, district, rate, bank, id);
+  if (status !== a.status) {
+    await log({ kind: 'users', what: `${status === 'suspended' ? 'Suspended' : a.status === 'pending' ? 'Approved' : status === 'active' ? 'Allowed again:' : 'Changed the status of'} ${name}`,
+      old: ACCOUNT_STATUS[a.status], now: ACCOUNT_STATUS[status], level: status === 'suspended' ? 'warn' : '' });
+  }
+  await logChanges(log, 'users', name, { name: 'name', email: 'email', phone: 'phone', city: 'city', district: 'district', commission_rate: 'commission' }, a,
+    { name, email, phone, city, district, commission_rate: rate }, (k, v) => (k === 'commission_rate' ? (v === '' ? 'Plan default' : `${v}%`) : v));
+  if (bank !== (a.bank_details || '')) await bankChanged(req, user, log, `the bank details of ${name}`, a.bank_details, bank);
   if (status === 'suspended') await db.prepare('DELETE FROM sessions WHERE user_id=?').run(id);
   if (body.password) {
-    await db.prepare('UPDATE users SET password_hash=? WHERE id=?').run(hashPassword(String(body.password)), id);
-    await db.prepare('DELETE FROM sessions WHERE user_id=?').run(id);
+    await changePassword(id, String(body.password));
+    await log({ kind: 'users', code: 'reset', what: `Set a new password for ${name}`, level: 'warn' });
   }
   // Setting a waiting request to Active here counts as approving it: welcome email (if email is on) and tell the leader.
   if (a.status === 'pending' && status === 'active') {
@@ -1608,13 +1766,14 @@ async function emailFree(email, exceptId = 0) {
 route('GET', '/api/admin/admins', { role: 'admin' }, async ({ user }) =>
   (await db.prepare("SELECT id, name, email, created_at FROM users WHERE role = 'admin' ORDER BY id").all()).map((a) => ({ ...a, me: a.id === user.id })));
 
-route('POST', '/api/admin/admins', { role: 'admin' }, async ({ body }) => {
+route('POST', '/api/admin/admins', { role: 'admin' }, async ({ body, log }) => {
   const name = str(body.name, { min: 2, max: 80, name: 'Name' });
   const email = cleanEmail(body.email);
   const { pw, invite } = invitePassword(body);
   await emailFree(email);
   const info = await db.prepare("INSERT INTO users (role, name, email, password_hash, status) VALUES ('admin', ?, ?, ?, 'active')").run(name, email, hashPassword(pw));
   const id = Number(info.lastInsertRowid);
+  await log({ kind: 'users', what: `Added the admin ${name}`, now: email, level: 'warn' });
   return { id, ...(await inviteResult(id, invite)) };
 });
 
@@ -1630,7 +1789,7 @@ route('POST', '/api/admin/mail/test', { role: 'admin' }, async ({ user }) => {
   return { ok: true, to: user.email };
 });
 
-route('PUT', '/api/admin/admins/:id', { role: 'admin' }, async ({ body, params, user }) => {
+route('PUT', '/api/admin/admins/:id', { role: 'admin' }, async ({ body, params, user, req, log }) => {
   const id = Number(params.id);
   const a = await db.prepare("SELECT * FROM users WHERE id = ? AND role = 'admin'").get(id);
   if (!a) throw new HttpError(404, 'Admin not found');
@@ -1638,32 +1797,37 @@ route('PUT', '/api/admin/admins/:id', { role: 'admin' }, async ({ body, params, 
   const email = body.email !== undefined ? cleanEmail(body.email) : a.email;
   await emailFree(email, id);
   await db.prepare('UPDATE users SET name = ?, email = ? WHERE id = ?').run(name, email, id);
+  await logChanges(log, 'users', name, { name: 'name', email: 'email' }, a, { name, email });
   // A new password for another admin (your own is changed with your current password, below).
   if (body.password && id !== user.id) {
     if (String(body.password).length < 8) throw bad('Password must be at least 8 characters');
-    await db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hashPassword(String(body.password)), id);
-    await db.prepare('DELETE FROM sessions WHERE user_id = ?').run(id);
+    await changePassword(id, String(body.password));
+    await log({ kind: 'users', code: 'reset', what: `Set a new password for the admin ${name}`, level: 'warn' });
   }
   return { ok: true };
 });
 
-route('DELETE', '/api/admin/admins/:id', { role: 'admin' }, async ({ params, user }) => {
+route('DELETE', '/api/admin/admins/:id', { role: 'admin' }, async ({ params, user, log }) => {
   const id = Number(params.id);
   if (id === user.id) throw bad('You cannot remove your own account. Ask another admin to do it.');
-  return tx(async () => {
+  const name = await nameOf('users', id);
+  await tx(async () => {
     if (!(await db.prepare("SELECT 1 FROM users WHERE id = ? AND role = 'admin'").get(id))) throw new HttpError(404, 'Admin not found');
     await db.prepare("DELETE FROM users WHERE id = ? AND role = 'admin'").run(id);
-    return { ok: true };
   });
+  await log({ kind: 'users', what: `Removed the admin ${name}`, now: 'Removed', level: 'warn' });
+  return { ok: true };
 });
 
-route('DELETE', '/api/admin/agents/:id', { role: 'admin' }, async ({ params }) => {
+route('DELETE', '/api/admin/agents/:id', { role: 'admin' }, async ({ params, log }) => {
   const id = Number(params.id);
   if (await db.prepare('SELECT 1 FROM orders WHERE agent_id=? LIMIT 1').get(id) || await db.prepare('SELECT 1 FROM order_commissions WHERE agent_id=? LIMIT 1').get(id)) {
     throw bad('This agent has orders or team earnings. Suspend the agent instead so their history stays correct.');
   }
   if (await teamCount(id)) throw bad('This agent has sub-agents. Suspend the agent instead.');
-  await db.prepare("DELETE FROM users WHERE id=? AND role='agent'").run(id);
+  const name = await nameOf('users', id);
+  const gone = await db.prepare("DELETE FROM users WHERE id=? AND role='agent'").run(id);
+  if (gone.changes) await log({ kind: 'users', what: `Deleted the agent ${name}`, now: 'Deleted', level: 'warn' });
   return { ok: true };
 });
 
@@ -1686,7 +1850,7 @@ route('GET', '/api/admin/agents/:id/plans', { role: 'admin' }, async ({ params }
   });
 });
 
-route('PUT', '/api/admin/agents/:id/plans/:pid', { role: 'admin' }, async ({ body, params }) => {
+route('PUT', '/api/admin/agents/:id/plans/:pid', { role: 'admin' }, async ({ body, params, log }) => {
   const agentId = Number(params.id);
   const planId = Number(params.pid);
   const agent = await db.prepare("SELECT * FROM users WHERE id=? AND role='agent'").get(agentId);
@@ -1697,8 +1861,12 @@ route('PUT', '/api/admin/agents/:id/plans/:pid', { role: 'admin' }, async ({ bod
   const ctype = body.commission_type === 'fixed' ? 'fixed' : body.commission_type === 'percent' ? 'percent' : null;
   let cval = ctype ? num(body.commission_value, { min: 0, max: ctype === 'percent' ? 100 : 1e9, name: 'Commission' }) : null;
   if (ctype === 'fixed') cval = Math.round(cval);
+  const rule = async (o) => (o ? [o.price == null ? '' : await rupees(o.price), o.commission_type === 'percent' ? `${o.commission_value}% commission` : o.commission_type ? `${await rupees(o.commission_value)} commission` : ''].filter(Boolean).join(', ') : 'Normal price');
+  const about = `the special price of ${agent.name} for ${await nameOf('products', plan.product_id)}, ${plan.name}`;
+  const oldRule = await db.prepare('SELECT * FROM agent_overrides WHERE agent_id=? AND plan_id=?').get(agentId, planId);
   if (price == null && !ctype) {
     await db.prepare('DELETE FROM agent_overrides WHERE agent_id=? AND plan_id=?').run(agentId, planId);
+    if (oldRule) await log({ kind: 'users', what: `Removed ${about}`, old: await rule(oldRule), now: 'Normal price' });
     return { ok: true, removed: true };
   }
   // A rule that loses money on every sale needs a clear "yes" from the admin (allow_loss).
@@ -1712,11 +1880,17 @@ route('PUT', '/api/admin/agents/:id/plans/:pid', { role: 'admin' }, async ({ bod
   await db.prepare(`INSERT INTO agent_overrides (agent_id, plan_id, price, commission_type, commission_value) VALUES (?,?,?,?,?)
      ON CONFLICT(agent_id, plan_id) DO UPDATE SET price=excluded.price, commission_type=excluded.commission_type, commission_value=excluded.commission_value`)
     .run(agentId, planId, price, ctype, cval);
+  const newRule = { price, commission_type: ctype, commission_value: cval };
+  if ((await rule(oldRule)) !== (await rule(newRule))) await log({ kind: 'users', what: `Changed ${about}`, old: await rule(oldRule), now: await rule(newRule) });
   return { ok: true };
 });
 
-route('DELETE', '/api/admin/agents/:id/plans/:pid', { role: 'admin' }, async ({ params }) => {
-  await db.prepare('DELETE FROM agent_overrides WHERE agent_id=? AND plan_id=?').run(Number(params.id), Number(params.pid));
+route('DELETE', '/api/admin/agents/:id/plans/:pid', { role: 'admin' }, async ({ params, log }) => {
+  const gone = await db.prepare('DELETE FROM agent_overrides WHERE agent_id=? AND plan_id=?').run(Number(params.id), Number(params.pid));
+  if (gone.changes) {
+    const pl = await db.prepare('SELECT pl.name, p.name AS product FROM plans pl JOIN products p ON p.id = pl.product_id WHERE pl.id = ?').get(Number(params.pid));
+    await log({ kind: 'users', what: `Removed the special price of ${await nameOf('users', Number(params.id))} for ${pl.product}, ${pl.name}`, now: 'Normal price' });
+  }
   return { ok: true };
 });
 
@@ -1724,7 +1898,7 @@ route('DELETE', '/api/admin/agents/:id/plans/:pid', { role: 'admin' }, async ({ 
 route('GET', '/api/admin/payouts', { role: 'admin' }, async () =>
   await db.prepare(`SELECT p.*, u.name AS agent_name, u.agent_code FROM payouts p JOIN users u ON u.id = p.agent_id ORDER BY p.id DESC LIMIT 500`).all());
 
-route('POST', '/api/admin/payouts', { role: 'admin' }, async ({ body }) => {
+route('POST', '/api/admin/payouts', { role: 'admin' }, async ({ body, user, req, log }) => {
   const agentId = int(body.agent_id, { min: 1, name: 'Agent' });
   if (!await db.prepare("SELECT 1 FROM users WHERE id=? AND role='agent'").get(agentId)) throw bad('Agent not found');
   const amount = int(body.amount, { min: 1, name: 'Amount' });
@@ -1733,7 +1907,7 @@ route('POST', '/api/admin/payouts', { role: 'admin' }, async ({ body }) => {
   const currency = (await getSettings()).currency;
   // Only pay what the agent has earned from delivered orders, so a typo cannot overpay.
   // Checked and saved in one transaction, so two payouts at the same moment cannot both pass.
-  return tx(async () => {
+  const out = await tx(async () => {
     const { balance } = await agentStats(agentId);
     if (amount > balance) {
       throw bad(balance > 0 ? `This agent's balance is ${currency} ${balance.toLocaleString('en-US')}. You can pay at most that.`
@@ -1742,10 +1916,20 @@ route('POST', '/api/admin/payouts', { role: 'admin' }, async ({ body }) => {
     const info = await db.prepare('INSERT INTO payouts (agent_id, amount, method, note) VALUES (?,?,?,?)').run(agentId, amount, method, note);
     return { id: Number(info.lastInsertRowid) };
   });
+  const agentName = await nameOf('users', agentId);
+  const paid = await rupees(amount);
+  await log({ kind: 'payouts', what: `Recorded a payout to ${agentName}`, now: paid });
+  await alertAdmins('alert_money', req, `${user.name} recorded a payout to ${agentName}`, [['Amount', paid], ['Method', method]], 'If this was not you or your team, open Security and check who did it.');
+  return out;
 });
 
-route('DELETE', '/api/admin/payouts/:id', { role: 'admin' }, async ({ params }) => {
-  await db.prepare('DELETE FROM payouts WHERE id=?').run(Number(params.id));
+route('DELETE', '/api/admin/payouts/:id', { role: 'admin' }, async ({ params, user, req, log }) => {
+  const p = await db.prepare('SELECT p.amount, u.name FROM payouts p JOIN users u ON u.id = p.agent_id WHERE p.id = ?').get(Number(params.id));
+  const gone = await db.prepare('DELETE FROM payouts WHERE id=?').run(Number(params.id));
+  if (p && gone.changes) {
+    await log({ kind: 'payouts', what: `Deleted a payout to ${p.name}`, old: await rupees(p.amount), now: 'Deleted', level: 'warn' });
+    await alertAdmins('alert_money', req, `${user.name} deleted a payout to ${p.name}`, [['Amount', await rupees(p.amount)]], 'If this was not you or your team, open Security and check who did it.');
+  }
   return { ok: true };
 });
 
@@ -1921,7 +2105,7 @@ route('POST', '/api/admin/messages/:id', { role: 'admin' }, async ({ user, param
 
 // ---------------------------------------------------------------- admin: settings
 route('GET', '/api/admin/settings', { role: 'admin' }, async () => (await getSettings()));
-route('PUT', '/api/admin/settings', { role: 'admin' }, async ({ body }) => {
+route('PUT', '/api/admin/settings', { role: 'admin' }, async ({ body, user, req, log }) => {
   const s = {
     store_name: str(body.store_name, { min: 2, max: 40, name: 'Store name' }),
     tagline: str(body.tagline, { max: 100, name: 'Tagline' }),
@@ -1936,8 +2120,146 @@ route('PUT', '/api/admin/settings', { role: 'admin' }, async ({ body }) => {
     team_limit_l2: String(int(body.team_limit_l2 ?? 5, { min: 0, max: 1000, name: 'Sub-agents per sub-agent' })),
   };
   if (Number(s.team_parent_pct) + Number(s.team_grand_pct) > 90) throw bad('The two team shares together can be at most 90%, so the seller always keeps some commission');
+  const before = await getSettings();
   const up = db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value');
   await tx(async () => { for (const [k, v] of Object.entries(s)) await up.run(k, v); });
+  await logChanges(log, 'settings', '', { store_name: 'store name', tagline: 'tagline', currency: 'currency', whatsapp: 'WhatsApp number', hotline: 'hotline', palette: 'colour theme',
+    team_parent_pct: "team leader's share", team_grand_pct: "top leader's share", team_limit_l1: 'sub-agent limit of main agents', team_limit_l2: 'sub-agent limit of sub-agents' }, before, s,
+  (k, v) => (/_pct$/.test(k) && v !== '' ? `${v}%` : v));
+  if (s.bank_details !== (before.bank_details || '')) await bankChanged(req, user, log, 'the bank details shown to customers', before.bank_details, s.bank_details);
+  return { ok: true };
+});
+
+// ---------------------------------------------------------------- admin: security
+// The audit log can only be read here: there is no route that changes or deletes a line.
+const LOG_KINDS = ['signin', 'orders', 'products', 'payouts', 'users', 'settings'];
+const ALERTS = { alert_device: 'An admin signs in from a new device', alert_tries: 'There are many wrong passwords', alert_money: 'Bank details or payouts change' };
+const LOG_COLUMNS = 'id, at, user_id, who, kind, what, old_value, new_value, n, level, device, ip, place';
+const roleOf = (u) => (u.role === 'admin' ? 'Admin' : u.level === 1 ? 'Main agent' : u.level === 2 ? 'Sub agent' : `Level ${u.level} agent`);
+const isDay = (v) => /^\d{4}-\d{2}-\d{2}$/.test(v || '');
+
+async function liveSessions(req, userId = 0) {
+  const mine = parseCookies(req).sid;
+  return (await db.prepare(`SELECT s.token, s.user_id, s.last_at, s.device, s.place, s.ip, u.name, u.role, u.level FROM sessions s JOIN users u ON u.id = s.user_id
+    WHERE s.expires_at > ?${userId ? ' AND s.user_id = ?' : ''} ORDER BY (s.token = ?) DESC, s.last_at DESC`).all(...[Date.now(), ...(userId ? [userId] : []), mine]))
+    .map(({ token, ...x }) => ({ id: sec.sessionId(token), user_id: x.user_id, name: x.name, role: roleOf(x), device: x.device, place: x.place, ip: x.ip, last_at: x.last_at, me: token === mine }));
+}
+
+route('GET', '/api/admin/security/overview', { role: 'admin' }, async ({ user }) => {
+  const [s, pw, suspended, wrong, latest, first] = await Promise.all([
+    getSettings(),
+    db.prepare("SELECT at FROM audit_log WHERE user_id = ? AND code = 'password' ORDER BY id DESC LIMIT 1").get(user.id),
+    db.prepare(`SELECT COUNT(*) AS n, (SELECT COUNT(*) FROM sessions s JOIN users x ON x.id = s.user_id WHERE x.status = 'suspended' AND s.expires_at > ?) AS signed_in
+      FROM users WHERE status = 'suspended'`).get(Date.now()),
+    db.prepare(`SELECT id, at, what, n, place FROM audit_log WHERE kind = 'signin' AND code LIKE 'wrong:%' AND ms > ? AND substr(at, 1, 10) = ${TODAY} ORDER BY n DESC, id DESC LIMIT 200`).all(Date.now() - 86400000),
+    db.prepare(`SELECT ${LOG_COLUMNS} FROM audit_log WHERE kind <> 'signin' ORDER BY id DESC LIMIT 5`).all(),
+    db.prepare('SELECT at FROM audit_log ORDER BY id LIMIT 1').get(),
+  ]);
+  const many = wrong.filter((w) => w.n >= 5);
+  return {
+    password_at: pw ? pw.at : '', mail_on: mail.mailStatus().configured, alerts_on: Object.keys(ALERTS).filter((k) => s[k] !== '0').length, alerts: Object.keys(ALERTS).length,
+    suspended: suspended.n, suspended_signed_in: suspended.signed_in, wrong_today: wrong.reduce((t, w) => t + w.n, 0), worst: many[0] || null, latest, since: first ? first.at : '',
+  };
+});
+
+route('GET', '/api/admin/security/users', { role: 'admin' }, async ({ user }) => {
+  const [users, last, dev] = await Promise.all([
+    db.prepare("SELECT id, name, email, role, level, status, agent_code FROM users ORDER BY CASE role WHEN 'admin' THEN 0 ELSE 1 END, name").all(),
+    db.prepare("SELECT DISTINCT ON (user_id) user_id, at FROM audit_log WHERE code = 'signin' AND user_id IS NOT NULL ORDER BY user_id, id DESC").all(),
+    db.prepare('SELECT user_id, COUNT(*) AS n FROM sessions WHERE expires_at > ? GROUP BY user_id').all(Date.now()),
+  ]);
+  const lastBy = new Map(last.map((x) => [x.user_id, x.at]));
+  const devBy = new Map(dev.map((x) => [x.user_id, x.n]));
+  return users.map((u) => ({ id: u.id, name: u.name, email: u.email, code: u.agent_code || '', role: roleOf(u), status: u.status, last: lastBy.get(u.id) || '', devices: devBy.get(u.id) || 0, me: u.id === user.id }));
+});
+
+route('GET', '/api/admin/security/users/:id', { role: 'admin' }, async ({ params, req, user }) => {
+  const u = await db.prepare('SELECT * FROM users WHERE id = ?').get(Number(params.id));
+  if (!u) throw new HttpError(404, 'User not found');
+  const last = await db.prepare("SELECT at, place, device FROM audit_log WHERE user_id = ? AND code = 'signin' ORDER BY id DESC LIMIT 1").get(u.id);
+  return { id: u.id, name: u.name, email: u.email, role: roleOf(u), admin: u.role === 'admin', status: u.status, me: u.id === user.id, last: last || null,
+    devices: await liveSessions(req, u.id), log: await db.prepare(`SELECT ${LOG_COLUMNS} FROM audit_log WHERE user_id = ? ORDER BY id DESC LIMIT 8`).all(u.id), mail_on: mail.mailStatus().configured };
+});
+
+route('POST', '/api/admin/security/users/:id/sign-out', { role: 'admin' }, async ({ params, req, user, log }) => {
+  const u = await db.prepare('SELECT id, name FROM users WHERE id = ?').get(Number(params.id));
+  if (!u) throw new HttpError(404, 'User not found');
+  const n = await endSessions(u.id, u.id === user.id ? req : null);
+  await log({ kind: 'users', what: u.id === user.id ? 'Signed out their own other devices' : `Signed out ${u.name} everywhere`, now: `${n} device${n === 1 ? '' : 's'}` });
+  return { signed_out: n };
+});
+
+// Emails the person a link to choose a new password. Once it is sent, the old password and every device stop working.
+route('POST', '/api/admin/security/users/:id/new-password', { role: 'admin' }, async ({ params, user, log }) => {
+  const u = await db.prepare('SELECT * FROM users WHERE id = ?').get(Number(params.id));
+  if (!u) throw new HttpError(404, 'User not found');
+  if (u.id === user.id) throw bad('Change your own password in Settings.');
+  if (u.status !== 'active') throw bad('Only active users can get a new password.');
+  if (!mail.mailStatus().configured) throw bad('Emails are off, so the link can\'t be sent. Connect Gmail in Settings, or type a new password for them in Agents.');
+  const store = await storeName();
+  const link = await newPasswordLink(u, 'reset');
+  const r = await mail.sendMail({
+    to: u.email, fromName: store, subject: `Choose a new ${store} password`,
+    text: `Hi ${u.name},\n\n${store} asked you to choose a new password. Your old password no longer works.\nChoose it here (the link works for ${TOKEN_HOURS.reset} hours, once):\n${link}\n\nIf the link has expired, use "Forgot password?" on the sign-in page.`,
+    html: mail.layout(store, 'Choose a new password', mail.p(`Hi ${mail.esc(u.name.split(' ')[0])}, ${mail.esc(store)} asked you to choose a new password. Your old password no longer works.`)
+      + mail.button(link, 'Choose a new password') + mail.p(`The link works once, for ${TOKEN_HOURS.reset} hours. If it has expired, use "Forgot password?" on the sign-in page.`)),
+  });
+  if (!r.sent) throw bad(`${r.error}. Their password was not changed.`);
+  // The link just sent must stay valid, so this does not use changePassword().
+  await db.prepare('UPDATE users SET password_hash = ?, must_change_password = 0 WHERE id = ?').run(hashPassword(crypto.randomBytes(32).toString('hex')), u.id);
+  const n = await endSessions(u.id);
+  await log({ kind: 'users', code: 'reset', what: `Asked ${u.name} for a new password`, now: `${n} device${n === 1 ? '' : 's'} signed out` });
+  return { ok: true, to: u.email };
+});
+
+// ?q= &who=<user id or "none"> &kind= &from= &to= (YYYY-MM-DD) &before=<id> &all=1 (for the download, at most 5000 lines)
+route('GET', '/api/admin/security/log', { role: 'admin' }, async ({ query }) => {
+  const conds = []; const vals = [];
+  const add = (sql, ...v) => { conds.push(sql); vals.push(...v); };
+  const q = String(query.get('q') || '').trim().slice(0, 80);
+  if (q) {
+    const like = `%${q.replace(/[\\%_]/g, '\\$&')}%`;
+    add('(what ILIKE ? OR who ILIKE ? OR old_value ILIKE ? OR new_value ILIKE ? OR place ILIKE ? OR ip ILIKE ?)', like, like, like, like, like, like);
+  }
+  const who = query.get('who');
+  if (who === 'none') add("user_id IS NULL AND who = 'Not signed in'"); else if (/^\d{1,9}$/.test(who || '')) add('user_id = ?', Number(who));
+  if (LOG_KINDS.includes(query.get('kind'))) add('kind = ?', query.get('kind'));
+  if (isDay(query.get('from'))) add('at >= ?', query.get('from'));
+  if (isDay(query.get('to'))) add('at <= ?', `${query.get('to')} 99`);
+  if (/^\d{1,9}$/.test(query.get('before') || '')) add('id < ?', Number(query.get('before')));
+  const size = query.get('all') === '1' ? 5000 : 50;
+  const rows = await db.prepare(`SELECT ${LOG_COLUMNS} FROM audit_log ${conds.length ? `WHERE ${conds.join(' AND ')}` : ''} ORDER BY id DESC LIMIT ${size + 1}`).all(...vals);
+  return { rows: rows.slice(0, size), more: rows.length > size };
+});
+
+route('GET', '/api/admin/security/devices', { role: 'admin' }, async ({ req }) => liveSessions(req));
+route('DELETE', '/api/admin/security/devices/:id', { role: 'admin' }, async ({ params, req, log }) => {
+  const mine = parseCookies(req).sid;
+  const s = (await db.prepare('SELECT s.token, s.device, u.name FROM sessions s JOIN users u ON u.id = s.user_id').all()).find((x) => sec.sessionId(x.token) === params.id);
+  if (!s) throw new HttpError(404, 'This device is already signed out');
+  if (s.token === mine) throw bad('This is the device you are using now. Use Sign out in the menu.');
+  await db.prepare('DELETE FROM sessions WHERE token = ?').run(s.token);
+  await log({ kind: 'users', what: `Signed out a device of ${s.name}`, now: s.device });
+  return { ok: true };
+});
+route('POST', '/api/admin/security/devices/sign-out-others', { role: 'admin' }, async ({ req, log }) => {
+  const n = (await db.prepare('DELETE FROM sessions WHERE token <> ?').run(parseCookies(req).sid || '')).changes;
+  await log({ kind: 'users', what: 'Signed out every other device, of all users', now: `${n} device${n === 1 ? '' : 's'}`, level: 'warn' });
+  return { signed_out: n };
+});
+
+route('GET', '/api/admin/security/alerts', { role: 'admin' }, async () => {
+  const s = await getSettings();
+  return { mail_on: mail.mailStatus().configured, alerts: Object.entries(ALERTS).map(([key, label]) => ({ key, label, on: s[key] !== '0' })) };
+});
+route('PUT', '/api/admin/security/alerts', { role: 'admin' }, async ({ body, req, user, log }) => {
+  if (!Object.hasOwn(ALERTS, body.key) || typeof body.on !== 'boolean') throw bad('Choose which email to turn on or off');
+  const was = (await getSettings())[body.key] !== '0';
+  if (was === body.on) return { ok: true };
+  await db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(body.key, body.on ? '1' : '0');
+  await log({ kind: 'settings', what: `Turned ${body.on ? 'on' : 'off'} the email "${ALERTS[body.key]}"`, old: was ? 'On' : 'Off', now: body.on ? 'On' : 'Off', level: body.on ? '' : 'warn' });
+  // Always sent, so nobody can switch the alerts off quietly.
+  if (!body.on) await alertAdmins('', req, `${user.name} turned off a security email`, [['Email', ALERTS[body.key]]], 'If this was not you or your team, open Security and turn it on again.');
   return { ok: true };
 });
 
@@ -2094,7 +2416,9 @@ async function handler(req, res) {
       }
     }
 
-    const out = await r.handler({ req, res, params, query: url.searchParams, body, rawBody, user });
+    // log({ kind, what, old, now }) adds a line to the audit log for the signed-in person.
+    const log = (e) => sec.writeLog(req, clientIp(req), { user, ...e });
+    const out = await r.handler({ req, res, params, query: url.searchParams, body, rawBody, user, log });
     let headers = {};
     if (out && out.$headers) { headers = out.$headers; delete out.$headers; }
     sendJson(res, 200, out === undefined ? { ok: true } : out, headers);

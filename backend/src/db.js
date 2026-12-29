@@ -39,7 +39,7 @@ const als = new AsyncLocalStorage();
 // "?" placeholders -> $1, $2, ... (the shop's SQL never uses a literal "?").
 const toPg = (sql) => { let i = 0; return sql.replace(/\?/g, () => `$${++i}`); };
 // Tables with an id column: INSERTs return it as lastInsertRowid.
-const ID_TABLES = new Set(['users', 'categories', 'products', 'plans', 'license_keys', 'orders', 'order_items', 'payouts', 'order_commissions', 'conversations', 'messages']);
+const ID_TABLES = new Set(['users', 'categories', 'products', 'plans', 'license_keys', 'orders', 'order_items', 'payouts', 'order_commissions', 'conversations', 'messages', 'tries']);
 
 const isTransientPoolErr = (e) => !!e && (
   e.code === '53300' || e.code === 'ECONNRESET' || e.code === 'ETIMEDOUT'
@@ -102,6 +102,44 @@ async function tx(fn) {
 // ---------- schema ----------
 const T = sqlTime.NOW;
 const ADD_WORDS = "ALTER TABLE products ADD COLUMN IF NOT EXISTS words TEXT NOT NULL DEFAULT '{}'";
+// Security: who is signed in (device, place, last use), the audit log, and counted tries (wrong passwords and so on).
+// Row Level Security is switched on here too, so Supabase's public API can never read these tables.
+const ADD_SECURITY = `
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS last_at BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS device TEXT NOT NULL DEFAULT '';
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS ip TEXT NOT NULL DEFAULT '';
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS place TEXT NOT NULL DEFAULT '';
+CREATE TABLE IF NOT EXISTS tries (
+  id SERIAL PRIMARY KEY,
+  kind TEXT NOT NULL,
+  ip TEXT NOT NULL,
+  account TEXT NOT NULL DEFAULT '',
+  at BIGINT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_tries ON tries(kind, at);
+ALTER TABLE tries ENABLE ROW LEVEL SECURITY;
+CREATE TABLE IF NOT EXISTS audit_log (
+  id SERIAL PRIMARY KEY,
+  at TEXT NOT NULL DEFAULT (${T}),
+  ms BIGINT NOT NULL,
+  user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  who TEXT NOT NULL DEFAULT '',
+  kind TEXT NOT NULL,
+  code TEXT NOT NULL DEFAULT '',
+  what TEXT NOT NULL,
+  old_value TEXT NOT NULL DEFAULT '',
+  new_value TEXT NOT NULL DEFAULT '',
+  n INTEGER NOT NULL DEFAULT 1,
+  level TEXT NOT NULL DEFAULT '',
+  device TEXT NOT NULL DEFAULT '',
+  ip TEXT NOT NULL DEFAULT '',
+  place TEXT NOT NULL DEFAULT '',
+  device_id TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_audit_user ON audit_log(user_id, id);
+CREATE INDEX IF NOT EXISTS idx_audit_code ON audit_log(code, ms);
+ALTER TABLE audit_log ENABLE ROW LEVEL SECURITY;
+`;
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS users (
   id SERIAL PRIMARY KEY,
@@ -307,8 +345,8 @@ CREATE TABLE IF NOT EXISTS files (
   created_at TEXT NOT NULL DEFAULT (${T})
 );
 ALTER TABLE files ALTER COLUMN data SET STORAGE EXTERNAL;
-`;
-const TABLES = ['users', 'sessions', 'categories', 'products', 'plans', 'agent_overrides', 'orders', 'order_items', 'license_keys', 'payouts', 'settings', 'order_commissions', 'files', 'password_tokens', 'conversations', 'messages', 'message_reads'];
+${ADD_SECURITY}`;
+const TABLES = ['users', 'sessions', 'categories', 'products', 'plans', 'agent_overrides', 'orders', 'order_items', 'license_keys', 'payouts', 'settings', 'order_commissions', 'files', 'password_tokens', 'conversations', 'messages', 'message_reads', 'tries', 'audit_log'];
 
 // ---------- start / stop ----------
 function poolFor(url) {
@@ -392,6 +430,8 @@ function init() {
       if (ready) {
         // Columns added after the online database was made (42703 = the column is not there yet).
         try { await query('SELECT words FROM products LIMIT 1'); } catch (e) { if (e.code !== '42703') throw e; await query(ADD_WORDS); }
+        // Tables added later (42P01 = not there yet). The lock lets one copy of the site do it at a time.
+        try { await query('SELECT 1 FROM audit_log LIMIT 1'); } catch (e) { if (e.code !== '42P01') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_SECURITY}`); }
       }
     }
     if (!ready) {
@@ -456,6 +496,10 @@ const DEFAULT_SETTINGS = {
   team_limit_l2: '5',
   // Colour theme for the whole site: forest (the default, Gloma navy and gold), indigo, ocean, sunset, berry or royal.
   palette: 'forest',
+  // Emails to the admins: a new device signed in, wrong passwords for an admin, bank details or payouts changed.
+  alert_device: '1',
+  alert_tries: '1',
+  alert_money: '1',
 };
 
 // Agents saved before districts existed: fill the district in from their city when it is clear (e.g. Negombo -> Gampaha).
