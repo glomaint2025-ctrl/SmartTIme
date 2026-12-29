@@ -2089,7 +2089,7 @@ td > .split-line { margin-top: 0; }
 .tunnel .media:not(.gen) { background: #12305a; } /* while the photo loads */
 .tunnel .media img { padding: 0; object-fit: cover; }
 .tn-mid { position: relative; display: grid; place-content: center; justify-items: center; padding: 20px; text-align: center; pointer-events: none; }
-.tn-mid::before { content: ''; position: absolute; left: 50%; top: 50%; width: min(900px, 170vw); height: 640px; translate: -50% -50%; background: radial-gradient(closest-side, rgba(12, 35, 66, .96) 40%, rgba(12, 35, 66, 0)); }
+.tn-mid::before { content: ''; position: absolute; left: 50%; top: 50%; width: min(1060px, 210vw); height: 680px; translate: -50% -50%; background: radial-gradient(closest-side, rgba(10, 31, 58, .88) 45%, rgba(10, 31, 58, .66) 68%, rgba(10, 31, 58, 0)); }
 .tn-mid > * { position: relative; }
 .tn-mid :is(form, button) { pointer-events: auto; }
 .tn-mid h1 { max-width: 8.5em; margin: 0; font-size: clamp(42px, 6.2vw, 84px); line-height: .98; }
@@ -2100,16 +2100,9 @@ td > .split-line { margin-top: 0; }
 .tn-find .qs-find input, .tn-find .qs-find input:focus { height: 52px; padding: 0 8px 0 54px; border: 0; border-radius: 999px; outline: 0; font-size: 18px; }
 .tn-find .btn { height: 52px; padding: 0 26px; --b-bg: var(--gold); --b-ink: var(--gold-ink); color: var(--gold-ink); }
 .tn-mid .qs-popular { justify-content: center; }
-<<<<<<< HEAD
 .tn-mid .qs-popular button { background: rgba(10, 31, 58, .9); }
 
 .qs-top { position: relative; overflow: hidden; padding: 48px 0 52px; background: var(--band); color: #fff; }
->>>>>>> Stashed changes
-=======
-.tn-mid .qs-popular button { background: rgba(10, 31, 58, .8); }
-
-.qs-top { position: relative; overflow: hidden; padding: 48px 0 52px; background: var(--band); color: #fff; }
->>>>>>> 9d930fe50ff7cd39479459dd354ca54a5523bb72
 .qs-top .wrap { position: relative; }
 .qs-top .wrap::after { content: ''; position: absolute; top: 50%; right: 40px; width: 230px; aspect-ratio: 1022 / 965; background: url(/img/gloma-mark-light.svg) center / contain no-repeat; translate: 0 -50%; }
 @media (max-width: 1199px) { .qs-top .wrap::after { display: none; } }
