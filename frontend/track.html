@@ -10,13 +10,15 @@
   <link rel="stylesheet" href="/css/style.css">
   <script>try{var t=JSON.parse(localStorage.getItem('theme'));document.documentElement.setAttribute('data-theme',t||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'))}catch(e){}try{var pl=JSON.parse(localStorage.getItem('palette'));if(pl)document.documentElement.setAttribute('data-palette',pl)}catch(e){}</script>
 </head>
-<body class="store-page track-page">
-<main class="wrap" style="max-width:760px">
-  <div class="page-title"><h1>My orders</h1><p class="muted">See your keys, download links and order status.</p></div>
-  <div id="mine" style="margin-top:18px"></div>
-  <form class="card" id="form" style="margin-top:14px">
+<body class="store-page track-page lb-page">
+<main class="lb"><div class="lb-split">
+ <div>
+  <h1>My orders</h1>
+  <p class="lb-sub">See your keys, download links and order status.</p>
+  <div id="mine"></div>
+  <form class="card" id="form">
     <h3>Find an order</h3>
-    <p class="muted small" style="margin-top:-6px">Ordered on another phone? Enter the order number and the WhatsApp number you used.</p>
+    <p class="muted">Ordered on another phone? Enter the order number and the WhatsApp number you used.</p>
     <div class="grid-2">
       <label class="field"><span>Order number</span><input class="input" name="no" required placeholder="TN-XXXXXX" style="text-transform:uppercase"></label>
       <label class="field"><span>WhatsApp number</span><input class="input" name="phone" type="tel" inputmode="tel" required placeholder="07X XXX XXXX"></label>
@@ -24,12 +26,16 @@
     <div id="err" class="form-error" style="margin-top:14px" hidden></div>
     <button class="btn primary" style="margin-top:16px" id="btn">Open order</button>
   </form>
-</main>
+ </div>
+ <div class="lb-logo" id="mark"></div>
+</div></main>
 
 <script src="/js/common.js"></script>
+<script src="/js/logo.js"></script>
 <script>
 (async () => {
   const { esc, icon, $, money } = TN;
+  TN.logoBuild($('#mark'), { form: true });
   await TN.mountStore('track');
   const form = $('#form');
   const qs = new URLSearchParams(location.search);

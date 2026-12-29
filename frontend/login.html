@@ -11,25 +11,16 @@
   <script src="https://accounts.google.com/gsi/client" async defer></script>
   <script>try{var t=JSON.parse(localStorage.getItem('theme'));document.documentElement.setAttribute('data-theme',t||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'))}catch(e){}try{var pl=JSON.parse(localStorage.getItem('palette'));if(pl)document.documentElement.setAttribute('data-palette',pl)}catch(e){}</script>
 </head>
-<body class="auth-page">
-<div class="auth-wrap">
-  <aside class="auth-side">
+<body class="auth-page lb-page">
+<div class="lb">
+  <header class="lb-top">
     <a href="/" class="logo auth-brand-logo" aria-label="SmartTime home"><span class="gn"><i class="gn-mark"></i><span class="gn-word">SMART<small>TIME</small></span></span></a>
-    <div class="auth-side-body">
-      <span class="auth-kicker"><span class="auth-kicker-dot"></span>Agent &amp; Admin Portal</span>
-      <h2>Your sales. Your commission. One dashboard.</h2>
-      <div class="auth-perks" id="perks"></div>
-    </div>
-    <p class="small auth-side-foot">Fast, secure access for SmartTime admins and approved agents.</p>
-  </aside>
-  <div class="auth-main">
-    <div class="top">
-      <a href="/" class="logo auth-brand-logo" aria-label="SmartTime home"><span class="gn"><i class="gn-mark"></i><span class="gn-word">SMART<small>TIME</small></span></span></a>
-      <button class="btn icon-btn ghost" style="border:0" data-theme-icon data-toggle-theme aria-label="Toggle dark mode"></button>
-    </div>
-    <div class="auth-form auth-card">
+    <a class="btn ghost" href="/">Back to store</a>
+  </header>
+  <main class="lb-split">
+    <div class="auth-form">
       <h1>Welcome back</h1>
-      <p class="muted">Sign in to your agent or admin account.</p>
+      <p class="muted">Sign in to your account.</p>
       <button type="button" class="btn-google" id="googleBtn">
         <svg viewBox="0 0 24 24" width="19" height="19" aria-hidden="true"><path fill="#4285F4" d="M23.5 12.3c0-.8-.1-1.6-.2-2.3H12v4.5h6.5c-.3 1.5-1.1 2.8-2.4 3.6v3h3.9c2.3-2.1 3.5-5.2 3.5-8.8z"/><path fill="#34A853" d="M12 24c3.2 0 6-1.1 8-3l-3.9-3c-1.1.7-2.5 1.2-4.1 1.2-3.1 0-5.8-2.1-6.8-5H1.2v3.1C3.2 21.3 7.3 24 12 24z"/><path fill="#FBBC05" d="M5.2 14.2c-.2-.7-.4-1.5-.4-2.2s.1-1.5.4-2.2V6.7H1.2C.4 8.3 0 10.1 0 12s.4 3.7 1.2 5.3l4-3.1z"/><path fill="#EA4335" d="M12 4.8c1.8 0 3.4.6 4.6 1.8l3.5-3.5C18 1.1 15.2 0 12 0 7.3 0 3.2 2.7 1.2 6.7l4 3.1c1-2.9 3.7-5 6.8-5z"/></svg>
         <span>Continue with Google</span>
@@ -53,17 +44,17 @@
         <button class="btn primary lg block" id="pwBtn">Save password &amp; continue</button>
       </form>
       <p class="muted auth-foot-links">Want to sell with us? <a href="/register" style="color:var(--brand);font-weight:700">Become an agent</a></p>
-      <p style="text-align:center;margin:8px 0 0"><a href="/" class="small muted">&larr; Back to store</a></p>
     </div>
-  </div>
+    <div class="lb-logo" id="mark"></div>
+  </main>
 </div>
 <script src="/js/common.js"></script>
+<script src="/js/logo.js"></script>
 <script>
 (async () => {
   const { icon, $, $$ } = TN;
   TN.applyTheme(document.documentElement.getAttribute('data-theme'));
-  $('#perks').innerHTML = [['tag', 'See your price and commission per item'], ['chart', 'Track sales and earnings in real time'], ['wallet', 'Know exactly what you have been paid']]
-    .map(([i, t]) => `<div>${icon(i)}${t}</div>`).join('');
+  TN.logoBuild($('#mark'), { form: true });
   $$('[data-pw]').forEach((b) => { b.innerHTML = icon('eye', 'sm'); b.onclick = () => { const i = b.previousElementSibling; const show = i.type === 'password'; i.type = show ? 'text' : 'password'; b.innerHTML = icon(show ? 'eyeOff' : 'eye', 'sm'); }; });
   TN.loadSettings().then((s) => { document.title = `Sign in | ${s.store_name}`; });
 
