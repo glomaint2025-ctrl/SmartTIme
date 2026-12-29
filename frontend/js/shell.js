@@ -93,20 +93,55 @@
     });
 
     // ---- notifications
+    // "New" is what came after this person last opened the bell on this device.
+    const seenKey = `bell-seen-${user.id}`;
+    let bellData = { todo: [], feed: [] };
+    let bellSeen = TN.store.get(seenKey, '');
+    let bellTurn = 0;
+    const parts = (list) => list.map((x) => `<span>${esc(x)}</span>`).join(' · ');
+    const bellRow = (n, i, list) => `<a class="pop-item notif ${n.t && n.t > bellSeen ? 'new' : ''}" href="${esc(n.href)}" data-list="${list}" data-i="${i}"><span class="n-ic tone-${esc(n.tone || 'brand')}">${icon(n.icon, 'sm')}</span>
+      <span class="n-text"><b>${esc(n.label)}</b>${n.sub && n.sub.length ? `<small>${parts([].concat(n.sub))}</small>` : ''}</span>${n.t ? `<small class="n-time">${esc(TN.timeAgo(n.t))}</small>` : ''}</a>`;
+    function drawBell() {
+      const { todo, feed } = bellData;
+      const fresh = feed.filter((n) => n.t > bellSeen).length;
+      $('#bellDot').hidden = !fresh;
+      $('#bellDot').textContent = fresh > 9 ? '9+' : fresh;
+      $('#bellBtn').setAttribute('aria-label', fresh ? `Notifications, ${fresh} new` : 'Notifications');
+      $('#bellPop').innerHTML = `<div class="pop-head"><b>Notifications</b><small>${parts([fresh && `${fresh} new`, todo.length && `${todo.length} waiting for you`].filter(Boolean)) || 'You are all caught up'}</small></div>
+        ${todo.length ? `<div class="pop-group">Waiting for you</div>${todo.map((n, i) => bellRow(n, i, 'todo')).join('')}` : ''}
+        ${feed.length ? `<div class="pop-group">Last 7 days</div>${feed.map((n, i) => bellRow(n, i, 'feed')).join('')}` : ''}
+        ${todo.length || feed.length ? '' : `<div class="pop-empty">${icon('check')}<span>Nothing in the last 7 days.</span></div>`}`;
+    }
     async function loadBell() {
       if (!bell) return;
-      let items = [];
-      try { items = await bell(); } catch { /* ignore */ }
-      $('#bellDot').hidden = !items.length;
-      $('#bellPop').innerHTML = `<div class="pop-head"><b>Notifications</b><small>${items.length ? `${items.length} thing${items.length === 1 ? '' : 's'} need you` : 'You are all caught up'}</small></div>
-        ${items.length ? items.map((n) => `<a class="pop-item notif" href="${esc(n.href)}"><span class="n-ic tone-${esc(n.tone || 'brand')}">${icon(n.icon, 'sm')}</span>
-          <span><b>${esc(n.label)}</b><small>${esc(n.sub || '')}</small></span></a>`).join('')
-          : `<div class="pop-empty">${icon('check')}<span>Nothing waiting.</span></div>`}`;
+      const turn = ++bellTurn;
+      let data;
+      try { data = await bell(); } catch { return; } // keep what is there, and try again later
+      if (turn !== bellTurn) return;
+      bellData = data;
+      if ($('#bellPop').hidden) drawBell(); // an open list does not move under the finger
     }
     if (bell) {
-      $('#bellBtn').addEventListener('click', (e) => { e.stopPropagation(); toggle($('#bellBtn'), $('#bellPop')); });
-      $('#bellPop').addEventListener('click', (e) => { if (e.target.closest('a')) closePops(); });
-      loadBell();
+      $('#bellBtn').addEventListener('click', (e) => {
+        e.stopPropagation();
+        drawBell(); // with the new ones marked
+        toggle($('#bellBtn'), $('#bellPop'));
+        if ($('#bellPop').hidden) return;
+        $('#bellPop').scrollTop = 0;
+        if (bellData.feed.length && bellData.feed[0].t > bellSeen) { bellSeen = bellData.feed[0].t; TN.store.set(seenKey, bellSeen); }
+        $('#bellDot').hidden = true;
+      });
+      $('#bellPop').addEventListener('click', (e) => {
+        const a = e.target.closest('a');
+        if (!a) return;
+        closePops();
+        const n = bellData[a.dataset.list][a.dataset.i];
+        if (n && n.go) { e.preventDefault(); n.go(); }
+      });
+      setTimeout(loadBell); // after the page has the shell, because bell() also sets the menu numbers
+      // New ones come in by themselves while the page is on screen.
+      setInterval(() => { if (!document.hidden) loadBell(); }, 45000);
+      document.addEventListener('visibilitychange', () => { if (!document.hidden) loadBell(); });
     }
 
     // ---- search

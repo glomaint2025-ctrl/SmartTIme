@@ -30,15 +30,28 @@
     ];
   }
 
-  let lastOverview = null;
+  // The bell: what is waiting now, then everything from the last 7 days. The menu numbers come from the same answer.
+  const BELL = { order: ['receipt', 'brand', 'orders'], slip: ['bank', 'warn', 'orders'], paid: ['wallet', 'ok', 'orders'], delivered: ['check', 'ok', 'orders'],
+    agent: ['users', 'info', 'agents'], message: ['chat', 'info', 'messages'], payout: ['wallet', 'accent', 'payouts'], security: ['shield', 'warn', 'security'] };
   async function bellItems() {
-    const o = lastOverview || await api('/api/admin/overview');
-    const items = [];
-    if (o.slips_to_check) items.push({ icon: 'bank', tone: 'warn', label: `${o.slips_to_check} payment slip${o.slips_to_check === 1 ? '' : 's'} to check`, sub: 'Confirm the money is in your bank', href: '#orders' });
-    if (o.to_deliver) items.push({ icon: 'code', tone: 'info', label: `${o.to_deliver} order${o.to_deliver === 1 ? '' : 's'} to deliver`, sub: 'Paid, waiting for the website or files', href: '#orders' });
-    if (o.pending_agents) items.push({ icon: 'users', tone: 'brand', label: `${o.pending_agents} agent${o.pending_agents === 1 ? '' : 's'} to approve`, sub: 'New sign-ups waiting', href: '#agents' });
-    if (o.low_keys.length) items.push({ icon: 'key', tone: 'bad', label: 'Running low on keys', sub: o.low_keys.slice(0, 3).map((k) => `${k.name} (${k.keys})`).join(', '), href: '#products' });
-    return items;
+    const { wait: w, feed } = await api('/api/admin/notifications');
+    shell.setBadge('orders', w.slips + w.deliver);
+    shell.setBadge('agents', w.agents);
+    shell.setBadge('messages', w.unread);
+    const many = (n, one, more) => `${n} ${n === 1 ? one : more}`;
+    const todo = [];
+    if (w.slips) todo.push({ icon: 'bank', tone: 'warn', label: `${many(w.slips, 'payment slip', 'payment slips')} to check`, sub: 'Confirm the money is in your bank', href: '#orders' });
+    if (w.deliver) todo.push({ icon: 'code', tone: 'info', label: `${many(w.deliver, 'order', 'orders')} to deliver`, sub: 'Paid, waiting for the website or files', href: '#orders' });
+    if (w.agents) todo.push({ icon: 'users', tone: 'brand', label: `${many(w.agents, 'agent', 'agents')} to approve`, sub: 'New sign-ups waiting', href: '#agents' });
+    if (w.unread) todo.push({ icon: 'chat', tone: 'info', label: many(w.unread, 'unread message', 'unread messages'), sub: 'From your agents', href: '#messages' });
+    if (w.low_keys.length) todo.push({ icon: 'key', tone: 'bad', label: 'Running low on keys', sub: w.low_keys.slice(0, 3).map((k) => `${k.name} (${k.keys})`).join(', '), href: '#products' });
+    if (w.unpaid) todo.push({ icon: 'clock', tone: 'brand', label: `${many(w.unpaid, 'order', 'orders')} without a payment slip`, sub: 'Waiting for the customer to pay', href: '#orders' });
+    return { todo, feed: feed.map((x) => {
+      const [ic, tone, page] = BELL[x.kind];
+      return { icon: ic, tone: x.bad ? 'bad' : tone, label: x.what, t: x.t, href: `#${page}`,
+        sub: [x.who, x.amount && money(x.amount), x.note, x.agent && `agent ${x.agent}`, x.office && `for ${x.office}`, x.place].filter(Boolean).join(' · '),
+        go: x.order ? () => goSearch('orders', x.order) : x.agent_code ? () => goSearch('agents', x.agent_code) : null };
+    }) };
   }
 
   const promo = `<div class="pi">${icon('store')}</div><b>Your store</b><p>See what customers see, and share your link.</p><a href="/" target="_blank" rel="noopener" class="btn sm brand block">View store</a>`;
@@ -63,10 +76,6 @@
   async function refreshBadges(range) {
     try {
       const o = await api(`/api/admin/overview${range ? `?range=${encodeURIComponent(range)}` : ''}`);
-      lastOverview = o;
-      shell.setBadge('orders', o.slips_to_check + o.to_deliver);
-      shell.setBadge('agents', o.pending_agents);
-      api('/api/messages/unread').then((r) => shell.setBadge('messages', r.unread)).catch(() => {});
       security.badge();
       shell.refreshBell();
       return o;

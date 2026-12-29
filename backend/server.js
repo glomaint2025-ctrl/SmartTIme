@@ -1067,6 +1067,46 @@ route('GET', '/api/agent/orders', { role: 'agent' }, async ({ user }) => {
   return orders.map((o) => ({ ...o, phone: o.role === 'seller' ? o.phone : '', items: by.get(o.id) || [], split: splits.get(o.id) || [] }));
 });
 
+// The agent's bell: only what this agent can already see on their own pages. The texts are made in agent.js, so they can be translated.
+route('GET', '/api/agent/notifications', { role: 'agent' }, async ({ user }) => {
+  const all = (sql, ...a) => db.prepare(sql).all(...a);
+  const since = daysAgo(7);
+  const STEPS = ['delivered_at', 'paid_at', 'slip_at', 'created_at'];
+  const [unpaid, orders, chats, payouts, team, logs] = await Promise.all([
+    db.prepare("SELECT COUNT(*) n FROM orders WHERE agent_id = ? AND status = 'awaiting_payment' AND slip = ''").get(user.id),
+    all(`SELECT o.order_no, o.customer_name, o.status, o.created_at, o.slip_at, o.paid_at, o.delivered_at, o.updated_at,
+        COALESCE(oc.amount, 0) share, o.agent_id = ? AS mine, s.name seller
+       FROM orders o LEFT JOIN order_commissions oc ON oc.order_id = o.id AND oc.agent_id = ? LEFT JOIN users s ON s.id = o.agent_id
+       WHERE (o.agent_id = ? OR oc.id IS NOT NULL) AND (${STEPS.map((c) => `o.${c} >= ${since}`).join(' OR ')} OR (o.status = 'cancelled' AND o.updated_at >= ${since}))
+       ORDER BY o.updated_at DESC LIMIT 60`, user.id, user.id, user.id),
+    all('SELECT id FROM conversations WHERE a_id = ? OR b_id = ?', user.id, user.id),
+    all(`SELECT amount, method, created_at t FROM payouts WHERE agent_id = ? AND created_at >= ${since} ORDER BY id DESC LIMIT 40`, user.id),
+    all(`SELECT u.name, u.status, u.created_at t, p.id <> ? AS deeper, p.name parent FROM users u JOIN users p ON p.id = u.parent_id
+       WHERE u.role = 'agent' AND (p.id = ? OR p.parent_id = ?) AND u.created_at >= ${since} ORDER BY u.id DESC LIMIT 40`, user.id, user.id, user.id),
+    // Sign-ins from a new device, and 5 or more wrong passwords.
+    all(`SELECT code, n, place, at t FROM audit_log WHERE at >= ${since} AND ((user_id = ? AND code = 'signin' AND what LIKE '%new device%') OR (code = ? AND level = 'bad'))
+       ORDER BY id DESC LIMIT 20`, user.id, `wrong:${user.id}`),
+  ]);
+  const ids = chats.map((c) => c.id);
+  const [unread, messages, store] = await Promise.all([unreadFor(user.id, ids),
+    // One line for each chat: the newest message somebody else sent.
+    ids.length ? all(`SELECT DISTINCT ON (m.conversation_id) u.name, u.role, m.created_at t FROM messages m JOIN users u ON u.id = m.sender_id
+      WHERE m.conversation_id = ANY(?) AND m.sender_id <> ? AND m.created_at >= ${since} ORDER BY m.conversation_id, m.id DESC`, ids, user.id) : [], storeName()]);
+  const from = (await db.prepare(`SELECT ${since} d`).get()).d;
+  const feed = [];
+  for (const o of orders) {
+    const x = { order: o.order_no, who: o.customer_name, share: o.share, seller: o.mine ? '' : o.seller || '' };
+    if (o.status === 'cancelled') feed.push({ kind: 'cancelled', ...x, share: 0, t: o.updated_at });
+    for (const c of STEPS) if (o[c] && o[c] >= from) feed.push({ kind: { delivered_at: 'delivered', paid_at: 'paid', slip_at: 'slip', created_at: 'order' }[c], ...x, t: o[c] });
+  }
+  feed.push(...messages.map((m) => ({ kind: 'message', who: m.role === 'admin' ? store : m.name, t: m.t })),
+    ...payouts.map((p) => ({ kind: 'payout', amount: p.amount, method: p.method, t: p.t })),
+    ...team.map((m) => ({ kind: 'team', who: m.name, parent: m.deeper ? m.parent : '', pending: m.status === 'pending', t: m.t })),
+    ...logs.map((l) => ({ kind: l.code === 'signin' ? 'device' : 'wrong', n: l.n, place: l.place, t: l.t })));
+  feed.sort((a, b) => String(b.t).localeCompare(String(a.t)));
+  return { wait: { unread: [...unread.values()].reduce((s, n) => s + n, 0), unpaid: unpaid.n }, feed: feed.slice(0, 40) };
+});
+
 route('GET', '/api/agent/payouts', { role: 'agent' }, async ({ user }) =>
   await db.prepare('SELECT id, amount, method, note, created_at FROM payouts WHERE agent_id = ? ORDER BY id DESC').all(user.id));
 
@@ -1152,6 +1192,47 @@ function rangeSql(range, col = 'o.created_at') {
     prev: `${day} > ${daysAgo(2 * n)} AND ${day} <= ${daysAgo(n)}` };
 }
 
+// Plans that send keys by themselves and have 2 keys or fewer left.
+const AUTO_PLANS = `SELECT pl.id, pl.name AS plan, p.id AS pid, p.name FROM plans pl JOIN products p ON p.id = pl.product_id
+  WHERE p.active=1 AND pl.active=1 AND p.delivery_mode='auto'`;
+function keysRunningOut(plans, counts) {
+  return plans.map((r) => ({ product_id: r.pid, name: `${r.name} (${r.plan})`, keys: (counts.plan.get(r.id) || 0) + (counts.anyPlan.get(r.pid) || 0) }))
+    .filter((r) => r.keys <= 2);
+}
+
+// The bell: what is waiting for the office now, and everything that happened in the last 7 days (newest first).
+route('GET', '/api/admin/notifications', { role: 'admin' }, async ({ user }) => {
+  const all = (sql, ...a) => db.prepare(sql).all(...a);
+  const since = daysAgo(7);
+  const order = (at) => all(`SELECT o.order_no, o.customer_name, o.total, o.${at} t, a.name agent, s.name office FROM orders o
+    LEFT JOIN users a ON a.id = o.agent_id LEFT JOIN users s ON s.id = o.assigned_to WHERE o.${at} >= ${since} ORDER BY o.${at} DESC LIMIT 40`);
+  const [wait, plans, counts, chats, placed, slips, paid, delivered, agents, messages, payouts, logs] = await Promise.all([
+    db.prepare(`SELECT (SELECT COUNT(*) FROM orders WHERE status='awaiting_payment' AND slip != '') slips,
+      (SELECT COUNT(*) FROM orders WHERE status='awaiting_payment' AND slip = '') unpaid,
+      (SELECT COUNT(*) FROM orders WHERE status IN ('paid','in_progress')) deliver,
+      (SELECT COUNT(*) FROM users WHERE role='agent' AND status='pending') agents`).get(),
+    all(AUTO_PLANS), keyCounts(), all("SELECT id FROM conversations WHERE kind = 'store'"),
+    order('created_at'), order('slip_at'), order('paid_at'), order('delivered_at'),
+    all(`SELECT u.name, u.agent_code, u.created_at t, p.name parent FROM users u LEFT JOIN users p ON p.id = u.parent_id
+      WHERE u.role='agent' AND u.created_at >= ${since} ORDER BY u.id DESC LIMIT 40`),
+    // One line for each chat: the newest message an agent sent to the store.
+    all(`SELECT DISTINCT ON (m.conversation_id) u.name, m.created_at t FROM messages m JOIN conversations c ON c.id = m.conversation_id AND c.kind = 'store'
+      JOIN users u ON u.id = m.sender_id AND u.role = 'agent' WHERE m.created_at >= ${since} ORDER BY m.conversation_id, m.id DESC`),
+    all(`SELECT u.name, p.amount, p.created_at t FROM payouts p JOIN users u ON u.id = p.agent_id WHERE p.created_at >= ${since} ORDER BY p.id DESC LIMIT 40`),
+    all(`SELECT who, what, n, level, code, place, at t FROM audit_log WHERE level <> '' AND at >= ${since} ORDER BY id DESC LIMIT 40`),
+  ]);
+  const unread = [...(await unreadFor(user.id, chats.map((c) => c.id))).values()].reduce((s, n) => s + n, 0);
+  const list = (rows, kind, what) => rows.map((r) => ({ kind, what: `${what} ${r.order_no}`, who: r.customer_name, amount: r.total, agent: r.agent || '', office: r.office || '', order: r.order_no, t: r.t }));
+  const feed = [
+    ...list(placed, 'order', 'New order'), ...list(slips, 'slip', 'Payment slip for'), ...list(paid, 'paid', 'Payment confirmed for'), ...list(delivered, 'delivered', 'Delivered'),
+    ...agents.map((r) => ({ kind: 'agent', what: 'New agent sign-up', who: r.name, note: r.parent ? `under ${r.parent}` : '', agent_code: r.agent_code || '', t: r.t })),
+    ...messages.map((r) => ({ kind: 'message', what: `Message from ${r.name}`, t: r.t })),
+    ...payouts.map((r) => ({ kind: 'payout', what: 'Commission paid', who: r.name, amount: r.amount, t: r.t })),
+    ...logs.map((r) => ({ kind: 'security', what: r.what, note: r.code.startsWith('wrong:') ? `${r.n} tries` : `by ${r.who}`, place: r.place, bad: r.level === 'bad', t: r.t })),
+  ].sort((a, b) => String(b.t).localeCompare(String(a.t))).slice(0, 40);
+  return { wait: { ...wait, unread, low_keys: keysRunningOut(plans, counts).slice(0, 8) }, feed };
+});
+
 route('GET', '/api/admin/overview', { role: 'admin' }, async ({ query }) => {
   const one = (sql) => db.prepare(sql).get();
   const all = (sql) => db.prepare(sql).all();
@@ -1189,8 +1270,7 @@ route('GET', '/api/admin/overview', { role: 'admin' }, async ({ query }) => {
          COALESCE(SUM(o.total_commission),0) comm FROM users u JOIN orders o ON o.agent_id = u.id AND o.status != 'cancelled'
          WHERE u.role='agent' GROUP BY u.id ORDER BY sales DESC LIMIT 5`),
     keyCounts(),
-    all(`SELECT pl.id, pl.name AS plan, p.id AS pid, p.name FROM plans pl JOIN products p ON p.id = pl.product_id
-         WHERE p.active=1 AND pl.active=1 AND p.delivery_mode='auto'`),
+    all(AUTO_PLANS),
     kpiSql(R.cur),
     kpiSql(R.prev),
     one(`SELECT COUNT(*) n FROM users o WHERE role='agent' AND ${R.cur}`),
@@ -1223,11 +1303,7 @@ route('GET', '/api/admin/overview', { role: 'admin' }, async ({ query }) => {
     all('SELECT u.name, p.amount, p.created_at t FROM payouts p JOIN users u ON u.id = p.agent_id ORDER BY p.id DESC LIMIT 8'),
   ]);
 
-  const lowKeys = [];
-  for (const r of autoPlans) {
-    const n = (counts.plan.get(r.id) || 0) + (counts.anyPlan.get(r.pid) || 0);
-    if (n <= 2) lowKeys.push({ product_id: r.pid, name: `${r.name} (${r.plan})`, keys: n });
-  }
+  const lowKeys = keysRunningOut(autoPlans, counts);
   const byStatus = {};
   for (const r of statusRows) byStatus[r.status] = r.n;
   const ev = [

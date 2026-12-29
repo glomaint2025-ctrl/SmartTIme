@@ -40,12 +40,36 @@
   if (canHaveTeam) nav.push({ key: 'team', label: 'My team', short: 'Team', icon: 'users' });
   nav.push({ key: 'payouts', label: 'Payouts', icon: 'wallet' }, { key: 'profile', label: 'Profile', icon: 'user' });
 
+  // The bell. Each part of a line is a text of its own, so it can be translated.
+  let showOrder = ''; // the order to show when the orders page opens
+  const BELL = {
+    order: ['receipt', 'brand', 'orders', (x) => `New order ${x.order}`], slip: ['bank', 'warn', 'orders', (x) => `Payment slip sent for ${x.order}`],
+    paid: ['wallet', 'ok', 'orders', (x) => `Payment confirmed for ${x.order}`], delivered: ['check', 'ok', 'orders', (x) => `Order ${x.order} is delivered`],
+    cancelled: ['x', 'bad', 'orders', (x) => `Order ${x.order} is cancelled`], message: ['chat', 'info', 'messages', (x) => `Message from ${x.who}`],
+    payout: ['wallet', 'accent', 'payouts', () => 'We paid your commission'], team: ['users', 'info', canHaveTeam ? 'team' : 'overview', () => 'New person in your team'],
+    device: ['shield', 'warn', 'profile', () => 'Your account was opened on a new device'], wrong: ['shield', 'bad', 'profile', () => 'Many wrong passwords for your account'],
+  };
+  async function bellItems() {
+    const { wait: w, feed } = await api('/api/agent/notifications');
+    shell.setBadge('messages', w.unread);
+    const todo = [];
+    if (w.unread) todo.push({ icon: 'chat', tone: 'info', label: w.unread === 1 ? '1 unread message' : `${w.unread} unread messages`, href: '#messages' });
+    if (w.unpaid) todo.push({ icon: 'clock', tone: 'warn', label: w.unpaid === 1 ? '1 order without a payment slip' : `${w.unpaid} orders without a payment slip`, sub: 'Remind your customer to pay', href: '#orders' });
+    return { todo, feed: feed.map((x) => {
+      const [ic, tone, page, text] = BELL[x.kind];
+      return { icon: ic, tone, t: x.t, href: `#${page}`, label: text(x),
+        sub: [x.kind !== 'message' && x.who, x.share && `Your share ${money(x.share)}`, x.seller && `Sold by ${x.seller}`, x.amount && money(x.amount), x.method,
+          x.parent && `under ${x.parent}`, x.pending && 'Waiting for approval', x.kind === 'wrong' && `${x.n} tries`, x.place].filter(Boolean),
+        go: x.order ? () => { showOrder = x.order; if (location.hash === '#orders') shell.refresh(); else location.hash = 'orders'; } : null };
+    }) };
+  }
+
   const shell = TN.shell({
     user, settings, roleLabel: `${LEVEL_NAME[user.level || 1]} · ${user.agent_code}`, subtitle: 'Agent dashboard',
     promo: canHaveTeam
       ? `<div class="pi">${icon('users')}</div><b>Your team</b><p>Earn a share of every sale your sub-agents make.</p><a href="#team" class="btn sm brand block">My team</a>`
       : `<div class="pi">${icon('link')}</div><b>Share and earn</b><p>Send product links with videos to your customers.</p><a href="#products" class="btn sm brand block">Products</a>`,
-    nav,
+    nav, bell: bellItems,
     onRoute: (key, view) => ({ overview, products, orders, messages, team, payouts, profile }[key](view)),
   });
 
@@ -232,19 +256,23 @@
         return;
       }
       $('#list').innerHTML = `<div class="table-wrap d-only"><table class="t"><thead><tr><th>Order</th><th>Customer</th><th>Items</th><th class="num">Order value</th><th>Commission shared</th><th class="num">Your share</th><th>Status</th></tr></thead><tbody>
-        ${rows.map((o) => `<tr><td><b style="white-space:nowrap">${esc(o.order_no)}</b><div class="small muted">${TN.fmtDate(o.created_at)}</div></td>
+        ${rows.map((o) => `<tr data-no="${esc(o.order_no)}"><td><b style="white-space:nowrap">${esc(o.order_no)}</b><div class="small muted">${TN.fmtDate(o.created_at)}</div></td>
           <td>${esc(o.customer_name)}<div class="small muted">${o.role === 'seller' ? esc(o.phone) : `Sold by ${esc(o.seller_name || 'your team')}`}</div></td>
           <td class="small">${o.items.map((i) => `${esc(i.product_name)} <span class="muted">${esc(i.plan_name)}${i.qty > 1 ? ` &times;${i.qty}` : ''}</span>`).join('<br>')}</td>
           <td class="num">${money(o.subtotal)}<div class="small muted">commission ${money(o.total_commission)}</div></td>
           <td>${splitLine(o) || '<span class="small muted">All yours</span>'}</td>
           <td class="num"><span class="comm"><b style="${o.status === 'cancelled' ? 'color:var(--ink-3);text-decoration:line-through' : ''}">${money(o.my_share)}</b>${commissionState(o.status)}</span></td>
           <td><div class="stack" style="gap:4px">${TN.statusPill(o.status)}${fromLabel(o)}</div></td></tr>`).join('')}</tbody></table></div>
-        <div class="m-list m-only">${rows.map((o) => `<div class="m-item"><div class="grow"><b>${esc(o.customer_name)}</b>
+        <div class="m-list m-only">${rows.map((o) => `<div class="m-item" data-no="${esc(o.order_no)}"><div class="grow"><b>${esc(o.customer_name)}</b>
           <small>${esc(o.order_no)} &middot; ${TN.fmtDate(o.created_at)}</small><div class="row wrap-row" style="margin-top:6px;gap:6px">${TN.statusPill(o.status)}${fromLabel(o)}</div>${splitLine(o)}</div>
           <div class="end"><div class="small muted">${money(o.subtotal)}</div><div class="tnum" style="font-weight:800;color:${o.status === 'cancelled' ? 'var(--ink-3)' : 'var(--ok)'}">+${money(o.my_share)}</div></div></div>`).join('')}</div>`;
     };
     $('#chips').addEventListener('click', (e) => { const c = e.target.closest('[data-f]'); if (c) { filter = c.dataset.f; render(); } });
     render();
+    // Opened from the bell: go to that order and mark it. The table and the phone list both have it; one is on screen.
+    const row = showOrder && $$('#list [data-no]').find((x) => x.dataset.no === showOrder && x.offsetParent);
+    showOrder = '';
+    if (row) { row.classList.add('found'); row.scrollIntoView({ block: 'center' }); }
   }
 
   // ------------------------------------------------------------ team
@@ -552,8 +580,6 @@
   // "Ask the store" buttons anywhere: open the store chat with the request already typed.
   document.addEventListener('click', (e) => { const b = e.target.closest('[data-chat-ask]'); if (b) { e.preventDefault(); goChat('store', b.dataset.chatAsk || ''); } });
   const updateMsgBadge = async () => { try { const r = await api('/api/messages/unread'); shell.setBadge('messages', r.unread); } catch { /* ignore */ } };
-  updateMsgBadge();
-  setInterval(() => { if (document.visibilityState === 'visible' && location.hash !== '#messages') updateMsgBadge(); }, 60000);
 
   async function messages(view) {
     let contacts = await api('/api/messages/contacts');

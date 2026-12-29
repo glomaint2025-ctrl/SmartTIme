@@ -1615,7 +1615,15 @@ td > .split-line { margin-top: 0; }
 .tone-info { background: var(--info-soft); color: var(--info); } .tone-ok { background: var(--ok-soft); color: var(--ok); } .tone-bad { background: var(--bad-soft); color: var(--bad); }
 .tone-accent { background: color-mix(in srgb, var(--lime) 28%, var(--surface)); color: var(--accent-strong); }
 :root[data-theme="dark"] .tone-accent { color: var(--lime); }
-.bell { position: relative; } .bell-dot { position: absolute; top: 9px; right: 10px; width: 9px; height: 9px; border-radius: 50%; background: var(--bad); border: 2px solid var(--surface); }
+.bell { position: relative; } .bell-dot { position: absolute; top: 3px; right: 2px; min-width: 18px; height: 18px; padding: 0 4px; border-radius: 9px; background: #c62f3b; color: #fff; font-size: 11px; font-weight: 700; line-height: 18px; text-align: center; }
+.bell-dot[hidden] { display: none; }
+#bellPop { width: 380px; }
+.notif { align-items: flex-start; text-decoration: none; } .notif .n-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.notif .n-time { flex: none; padding-top: 2px; white-space: nowrap; }
+.found, .found td { background: var(--brand-soft); }
+.notif.new { background: var(--brand-soft); } .notif.new b { font-weight: 700; }
+@media (max-width: 560px) { #bellPop { position: fixed; left: 10px; right: 10px; top: 66px; width: auto; }
+  .notif { flex-wrap: wrap; row-gap: 0; } .notif .n-text { flex-basis: calc(100% - 42px); } .notif .n-time { padding: 0 0 0 42px; } }
 .me-chip { display: flex; align-items: center; gap: 10px; padding: 4px 10px 4px 4px; border-radius: 14px; border: 1px solid var(--line); background: var(--surface); cursor: pointer; color: var(--ink); }
 .me-chip:hover { border-color: var(--line-2); }
 .me-chip .avatar { width: 36px; height: 36px; border-radius: 11px; font-size: 13px; }
