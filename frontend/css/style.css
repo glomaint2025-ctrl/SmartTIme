@@ -243,17 +243,12 @@ p { margin: 0 0 1em; }
 .header-search .input { height: 42px; border-radius: 999px; background: var(--surface); }
 .header-actions { display: flex; align-items: center; gap: 6px; margin-left: auto; }
 .header-search + .header-actions { margin-left: 0; }
-.cart-btn { position: relative; }
-.cart-count { position: absolute; top: 2px; right: 0; min-width: 19px; height: 19px; padding: 0 5px; border-radius: 999px; background: var(--brand); color: #fff; font-size: 11px; font-weight: 800; display: grid; place-items: center; border: 2px solid var(--bg); }
-.cart-count.bump { animation: bump .4s ease; }
-@keyframes bump { 40% { transform: scale(1.35); } }
-@media (min-width: 1140px) { /* narrower: everything is in the menu button, with room for longer Sinhala and Tamil words */
+@media (min-width: 1140px) { /* narrower: the links have their own row under the logo */
   .nav-links { display: flex; }
   .header-search { display: block; }
   .mobile-only { display: none !important; }
 }
 @media (max-width: 899px) { .desktop-only { display: none !important; } }
-@media (max-width: 1139px) { .site-header .desktop-only { display: none !important; } }
 
 .mobile-search { padding: 10px 0 0; }
 
@@ -449,15 +444,6 @@ p { margin: 0 0 1em; }
 .foot-end button:hover { color: var(--ink); }
 @media (min-width: 768px) { .site-footer .cols { grid-template-columns: 2fr 1fr 1fr 1fr; } }
 
-/* cart drawer */
-.overlay { position: fixed; inset: 0; z-index: 80; background: rgba(8, 9, 12, .45); backdrop-filter: blur(3px); opacity: 0; pointer-events: none; transition: opacity .25s; }
-.overlay.open { opacity: 1; pointer-events: auto; }
-.drawer { position: fixed; z-index: 81; top: 0; right: 0; bottom: 0; width: min(440px, 100%); background: var(--surface); display: flex; flex-direction: column; transform: translateX(100%); transition: transform .3s cubic-bezier(.2,.8,.2,1); box-shadow: var(--shadow-lg); }
-.drawer.open { transform: none; }
-.drawer-head { display: flex; align-items: center; justify-content: space-between; padding: 18px 20px; border-bottom: 1px solid var(--line); }
-.drawer-head h3 { margin: 0; font-size: 18px; }
-.drawer-body { flex: 1; overflow-y: auto; padding: 8px 20px; }
-.drawer-foot { border-top: 1px solid var(--line); padding: 16px 20px calc(16px + env(safe-area-inset-bottom)); display: grid; gap: 12px; background: var(--surface); }
 .free-bar { background: var(--surface-2); border-radius: 14px; padding: 12px 14px; font-size: 13.5px; }
 .free-bar .bar { height: 6px; border-radius: 999px; background: var(--surface-3); margin-top: 8px; overflow: hidden; }
 .free-bar .bar i { display: block; height: 100%; border-radius: 999px; background: linear-gradient(90deg, var(--brand), var(--brand-2)); transition: width .4s ease; }
@@ -2130,26 +2116,26 @@ td > .split-line { margin-top: 0; }
 .store-page .header-actions { margin-left: auto; }
 .store-page .header-search .input { height: 48px; border-radius: 12px; }
 .store-page .site-header .btn.sm.ghost { --b-line: transparent; }
-.store-page .cart-count { background: #dca94f; color: #14213a; }
-.store-page .site-header .cart-count { border-color: var(--surface); }
 .store-page .site-footer { font-size: 16px; }
 .store-page .site-footer h4 { font-size: 17px; }
 .store-page .site-footer a:not(.logo) { padding: 5px 0; }
-.has-search :is(.header-search, .site-menu-search) { display: none !important; }
-.site-menu { position: absolute; top: 100%; left: 0; right: 0; max-height: calc(100dvh - var(--header-h)); overflow-y: auto; border-top: 1px solid var(--line); background: var(--navy); box-shadow: 0 24px 40px rgba(3, 10, 22, .45); }
-.site-header .site-menu .wrap { display: grid; gap: 14px; height: auto; padding-block: 16px 20px; }
-.site-menu nav { display: grid; }
-.site-menu :is(nav a, .wrap > button) { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 52px; padding: 0 4px; border: 0; border-bottom: 1px solid var(--line); background: none; color: #fff; font: inherit; font-size: 18px; font-weight: 600; text-align: left; cursor: pointer; }
-.site-menu .wrap > button { border: 0; color: var(--ink-2); font-size: 16px; }
-.site-menu nav a.active { color: var(--gold); }
-.site-menu .input { height: 50px; border-radius: 12px; }
+.has-search .header-search { display: none !important; }
 @media (max-width: 1139px) {
   .store-page .header-actions { gap: 2px; }
   .store-page .site-header .wrap { gap: 8px; }
   .store-page .site-header .acct-btn { height: 40px; margin-right: 4px; padding: 0 14px; --b-line: var(--line-2); }
   .acct-btn .icon { display: none; }
+  /* Tablets and phones: every link stays in sight, in a second row (no menu button). */
+  .store-page { --header-h: 116px; }
+  .store-page .site-header .wrap { flex-wrap: wrap; row-gap: 0; align-content: space-between; }
+  .store-page .site-header .logo { height: 64px; }
+  .store-page .nav-links { order: 3; display: flex; justify-content: space-between; gap: 0; width: 100%; height: 48px; margin: 0; }
+  .store-page .nav-links a { flex: 1 1 auto; display: grid; place-items: center; padding: 0 6px; font-size: 15px; line-height: 1.2; text-align: center; }
 }
-@media (prefers-reduced-motion: no-preference) { .site-menu:not([hidden]) .wrap, .top-nav-wrap.open { animation: menu-in .22s ease-out; } @keyframes menu-in { from { opacity: 0; transform: translateY(-8px); } } }
+@media (max-width: 480px) { .store-page .nav-links a { padding: 0 4px; font-size: 14.5px; white-space: normal; } }
+@media (max-width: 480px) { .lb-top .btn { height: 40px; min-height: 0; padding: 0 12px; font-size: 14px; white-space: nowrap; } .lb-top .lang summary { padding: 0 6px; } .lb-top .gn { font-size: 20px; } }
+@media (max-width: 350px) { .store-page .nav-links a { padding: 0 2px; font-size: 12.5px; } }
+@media (prefers-reduced-motion: no-preference) { .top-nav-wrap.open { animation: menu-in .22s ease-out; } @keyframes menu-in { from { opacity: 0; transform: translateY(-8px); } } }
 
 /* search band */
 /* The navy light at the end of the tunnel. Used by every navy area. */
@@ -2205,7 +2191,7 @@ td > .split-line { margin-top: 0; }
 .qs-head .select { width: auto; }
 .qs-more { display: flex; justify-content: center; margin-top: 34px; }
 
-/* product card: choose the plan and add to cart without leaving the page */
+/* product card: choose the plan and go straight to the checkout */
 .store-page .product-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 24px; }
 .store-page .p-card { gap: 0; padding: 10px; border: 1px solid var(--line); border-radius: 22px; background: var(--surface); transition: border-color .2s, box-shadow .2s, transform .25s var(--ease); }
 .store-page .p-card:hover { transform: translateY(-4px); border-color: var(--line-2); box-shadow: var(--shadow); }
@@ -2235,8 +2221,7 @@ td > .split-line { margin-top: 0; }
 .p-price .off { color: var(--ok); font-size: 14.5px; font-weight: 700; }
 :root:not([data-theme="dark"]) .p-price .off { color: #0b7a53; }
 .p-buy .btn { height: 48px; padding: 0 18px; }
-.p-buy .btn.done { --b-bg: #0d7d4d; --b-ink: #fff; }
-.fly-img { position: fixed; z-index: 99; object-fit: cover; border-radius: 16px; pointer-events: none; }
+
 
 /* how to buy */
 .how { padding: 72px 0 20px; }
@@ -2321,7 +2306,6 @@ html:root body.lb-page { background: var(--navy); }
 
 @media (max-width: 899px) { .store-page .product-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; } }
 @media (max-width: 620px) {
-  .store-page .site-header { height: 64px; }
   .store-page .site-header .gn { font-size: 22px; }
   .qs-top { padding: 26px 0 30px; }
   .qs-find input { height: 60px; font-size: 18px; }
@@ -2344,7 +2328,6 @@ html:root body.lb-page { background: var(--navy); }
   .p-dur button { transition: background .18s, border-color .18s, color .18s; }
   .qs-tabs button { animation: qs-rise .5s calc(var(--i, 0) * 45ms) var(--ease) backwards; }
   .qs-tabs button.on .icon { animation: qs-hop .4s cubic-bezier(.2,1.6,.4,1); }
-  .p-buy .btn.done { animation: pop-sel .35s ease; }
   .store-page .p-card:hover .media { transform: none; }
   .store-page .p-card:hover .media img { transform: none; }
   .pdp-gallery { animation: qs-rise .6s var(--ease) both; }

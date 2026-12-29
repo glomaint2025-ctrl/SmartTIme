@@ -102,7 +102,6 @@
         ${isWeb ? '' : `<div class="pdp-qty"><span>Quantity</span><div class="qty lg"><button id="qm" aria-label="Decrease">${icon('minus', 'sm')}</button><span id="qv">1</span><button id="qp" aria-label="Increase">${icon('plus', 'sm')}</button></div></div>`}
         <div class="pdp-actions">
           <button class="btn brand lg" id="buyBtn">Buy now ${icon('arrowRight', 'sm')}</button>
-          <button class="btn ghost lg" id="addBtn">${icon('bag')}Add to cart</button>
         </div>
         ${isAgent ? '' : facts}
         ${askUrl ? `<a class="pdp-ask" target="_blank" rel="noopener" href="${askUrl}">${icon('whatsapp', 'sm')}Ask a question on WhatsApp</a>` : ''}
@@ -137,7 +136,7 @@
   if (th) th.addEventListener('click', (e) => { const b = e.target.closest('[data-i]'); if (b) showSlide(Number(b.dataset.i)); });
 
   $('#stickyBuy').innerHTML = `<div style="flex:1;min-width:0"><div class="small muted" id="sbName" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis"></div><div class="price" id="sbPrice"></div></div>
-    <button class="btn brand" id="stickyAdd">${icon('bag', 'sm')}Add to cart</button>`;
+    <button class="btn brand" id="stickyAdd">Buy now</button>`;
 
   const shares = new Map(); // agents: plan id -> what they earn on it
   function refresh() {
@@ -145,7 +144,7 @@
     const sold = max <= 0;
     qty = Math.max(1, Math.min(qty, Math.max(1, max)));
     if (!isWeb) { $('#qv').textContent = qty; $('#qm').disabled = qty <= 1; $('#qp').disabled = qty >= max; }
-    $('#addBtn').disabled = $('#buyBtn').disabled = $('#stickyAdd').disabled = sold;
+    $('#buyBtn').disabled = $('#stickyAdd').disabled = sold;
     $('#planPrice').textContent = money(plan.price);
     $('#comparePrice').textContent = plan.compare_price ? money(plan.compare_price) : '';
     $('#comparePrice').hidden = !plan.compare_price;
@@ -176,19 +175,7 @@
     TN.api('/api/agent/products').then((rows) => { for (const x of rows.products || rows) shares.set(x.plan_id, x.my_share); refresh(); }).catch(() => {});
   }
 
-  function add(n) {
-    const max = TN.maxQty(p, plan);
-    const inCart = TN.Cart.qtyOf(plan.id);
-    if (inCart + n > max) {
-      TN.toast(isWeb ? 'This website plan is already in your cart' : `Only ${max} available. You have ${inCart} in your cart.`, 'error');
-      return false;
-    }
-    TN.Cart.add(plan.id, n, max);
-    return true;
-  }
-  $('#addBtn').onclick = () => { if (add(qty)) { TN.toast(`${p.name} (${plan.name}) added to cart`); TN.openCart(); } };
-  $('#stickyAdd').onclick = () => { if (add(1)) TN.toast(`${p.name} added to cart`); };
-  $('#buyBtn').onclick = () => { const inCart = TN.Cart.qtyOf(plan.id); if (inCart >= qty || add(qty - inCart)) location.href = '/checkout'; };
+  $('#buyBtn').onclick = $('#stickyAdd').onclick = () => TN.buyNow(plan.id, qty);
   $('#shareBtn').onclick = async () => {
     if (navigator.share) {
       try { await navigator.share({ title: p.name, url: shareUrl }); return; } catch (e) { if (e.name === 'AbortError') return; }
@@ -197,7 +184,7 @@
   };
 
   const io = new IntersectionObserver(([e]) => $('#stickyBuy').classList.toggle('show', !e.isIntersecting && e.boundingClientRect.top < 0));
-  io.observe($('#addBtn'));
+  io.observe($('#buyBtn'));
 
   if (data.related.length) {
     $('#relatedWrap').hidden = false;

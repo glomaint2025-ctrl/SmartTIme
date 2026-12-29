@@ -1,4 +1,4 @@
-/* Shared helpers for every page: icons, API, money, cart, theme, toasts, modals, store chrome. */
+/* Shared helpers for every page: icons, API, money, buying, theme, toasts, modals, store chrome. */
 (function () {
   'use strict';
 
@@ -216,28 +216,6 @@
     document.addEventListener('DOMContentLoaded', () => prep(document.body));
   }
 
-  // A copy of the product picture flies from its card into the cart button.
-  function flyToCart(btn) {
-    const card = btn.closest('.p-card');
-    const img = card && card.querySelector('.media img');
-    const target = [...document.querySelectorAll('[data-open-cart]')].find((el) => el.offsetWidth);
-    if (REDUCED || !img || !target || !img.animate) return;
-    const a = img.getBoundingClientRect();
-    const z = target.getBoundingClientRect();
-    const dx = z.left + z.width / 2 - a.left - a.width / 2;
-    const dy = z.top + z.height / 2 - a.top - a.height / 2;
-    const ghost = img.cloneNode();
-    ghost.alt = '';
-    ghost.className = 'fly-img';
-    ghost.style.cssText = `left:${a.left}px;top:${a.top}px;width:${a.width}px;height:${a.height}px`;
-    document.body.appendChild(ghost);
-    ghost.animate([
-      { transform: 'none' },
-      { transform: `translate(${dx * 0.5}px, ${dy * 0.5 - 70}px) scale(.5)`, offset: 0.5 },
-      { transform: `translate(${dx}px, ${dy}px) scale(.06)`, opacity: 0.3 },
-    ], { duration: 750, easing: 'cubic-bezier(.4,0,.2,1)' }).finished.catch(() => {}).then(() => ghost.remove());
-  }
-
   // ---------------------------------------------------------------- toasts
   function toast(msg, type) {
     let box = $('.toasts');
@@ -322,28 +300,13 @@
   function clearRef() { store.del('ref'); }
   const refQuery = () => { const r = getRef(); return r ? `ref=${encodeURIComponent(r.code)}` : ''; };
 
-  // ---------------------------------------------------------------- cart
-  // Cart lines are plans: [{ plan_id, qty }]
-  const Cart = {
-    items() { return store.get('cart', []).filter((i) => i && i.plan_id && i.qty > 0); },
-    save(items) { store.set('cart', items); document.dispatchEvent(new CustomEvent('cart:change')); },
-    count() { return this.items().reduce((s, i) => s + i.qty, 0); },
-    qtyOf(planId) { return (this.items().find((i) => i.plan_id === planId) || {}).qty || 0; },
-    add(planId, qty = 1, max = 10) {
-      const items = this.items();
-      const it = items.find((i) => i.plan_id === planId);
-      if (it) it.qty = Math.min(max, it.qty + qty); else items.push({ plan_id: planId, qty: Math.min(max, qty) });
-      this.save(items);
-    },
-    set(planId, qty) {
-      let items = this.items();
-      if (qty <= 0) items = items.filter((i) => i.plan_id !== planId);
-      else { const it = items.find((i) => i.plan_id === planId); if (it) it.qty = qty; }
-      this.save(items);
-    },
-    remove(planId) { this.save(this.items().filter((i) => i.plan_id !== planId)); },
-    clear() { this.save([]); },
+  // ---------------------------------------------------------------- buying
+  // There is no cart: "Buy now" remembers one plan and opens the checkout. [{ plan_id, qty }]
+  const Buying = {
+    items() { return store.get('buying', []).filter((i) => i && i.plan_id && i.qty > 0); },
+    clear() { store.del('buying'); },
   };
+  function buyNow(planId, qty = 1) { store.set('buying', [{ plan_id: planId, qty }]); location.href = '/checkout'; }
   // Most a customer can buy of one plan in one order.
   function maxQty(product, plan) {
     if (product.type === 'website') return 1;
@@ -465,11 +428,11 @@
         <a href="${productUrl(p)}" class="p-name">${esc(p.name)}</a>
         ${p.tagline ? `<span class="p-tag">${esc(p.tagline)}</span>` : ''}
         <div class="p-buy">${plans}<div class="p-foot"><div class="p-price" data-card-price>${cardPrice(plan)}</div>
-          ${p.in_stock ? `<button class="btn go" data-add="${plan.id}" aria-label="Add ${esc(p.name)} to cart">${icon('bag', 'sm')}Add to cart</button>` : '<button class="btn" disabled>Sold out</button>'}</div></div>
+          ${p.in_stock ? `<button class="btn go" data-buy="${plan.id}" aria-label="Buy ${esc(p.name)} now">Buy now</button>` : '<button class="btn" disabled>Sold out</button>'}</div></div>
       </div>
     </article>`;
   }
-  // Choosing another plan on a card changes its price and what the button adds.
+  // Choosing another plan on a card changes its price and what the button buys.
   function pickCardPlan(el, planId) {
     const hit = TN.planMap && TN.planMap.get(Number(planId));
     if (!hit) return;
@@ -478,8 +441,8 @@
     price.innerHTML = cardPrice(hit.plan);
     if (!REDUCED) price.animate([{ transform: 'translateY(8px)', opacity: 0 }, { transform: 'none', opacity: 1 }], { duration: 260, easing: 'ease-out' });
     card.querySelectorAll('[data-card-pick]').forEach((b) => b.setAttribute('aria-pressed', String(b === el)));
-    const btn = card.querySelector('[data-add]');
-    if (btn) btn.dataset.add = hit.plan.id;
+    const btn = card.querySelector('[data-buy]');
+    if (btn) btn.dataset.buy = hit.plan.id;
   }
   document.addEventListener('change', (e) => { const s = e.target.closest('[data-card-plan]'); if (s) pickCardPlan(s, s.value); });
   document.addEventListener('click', (e) => { const b = e.target.closest('[data-card-pick]'); if (b) pickCardPlan(b, b.dataset.cardPick); });
@@ -508,28 +471,16 @@
       <div class="p-body"><div class="skel" style="height:12px;width:40%"></div><div class="skel" style="height:16px;width:90%;margin-top:6px"></div>
       <div class="skel" style="height:20px;width:50%;margin-top:14px"></div></div></div>`).join('');
   }
-  // Delegated "add to cart" for any [data-add] button.
+  // "Buy now" on any product card.
   document.addEventListener('click', (e) => {
-    const b = e.target.closest('[data-add]');
-    if (!b) return;
-    e.preventDefault();
-    const planId = Number(b.dataset.add);
-    const hit = TN.planMap && TN.planMap.get(planId);
-    if (!hit) return;
-    const max = maxQty(hit.product, hit.plan);
-    if (Cart.qtyOf(planId) >= max) { toast(hit.product.type === 'website' ? 'This website is already in your cart' : `Only ${max} available`, 'error'); return; }
-    Cart.add(planId, 1, max);
-    flyToCart(b);
-    b.classList.add('done');
-    b.innerHTML = `${icon('check', 'sm')}Added`;
-    setTimeout(() => { b.classList.remove('done'); b.innerHTML = `${icon('bag', 'sm')}Add to cart`; }, 1500);
-    toast(`${hit.product.name} added to cart`);
+    const b = e.target.closest('[data-buy]');
+    if (b) { e.preventDefault(); buyNow(Number(b.dataset.buy)); }
   });
 
   // ---------------------------------------------------------------- store chrome
   function storeHeader(active, s, user) {
-    const acct = user && user.role === 'admin' ? { href: '/admin', label: 'Admin' }
-      : user && user.role === 'agent' ? { href: '/agent', label: 'Dashboard' } : { href: '/login', label: 'Sign in' };
+    // Customers never sign in, so there is no "Sign in" here. Agents sign in from the footer or "Become an agent".
+    const acct = user && user.role === 'admin' ? { href: '/admin', label: 'Admin' } : user && user.role === 'agent' ? { href: '/agent', label: 'Dashboard' } : null;
     const link = (href, label, key) => `<a href="${href}" class="${active === key || (active === 'product' && key === 'shop') ? 'active' : ''}">${label}</a>`;
     return `<header class="site-header" id="siteHeader"><div class="wrap">
       <a href="/" class="logo" aria-label="${esc(s.store_name)} home"><span class="gn"><i class="gn-mark"></i><span class="gn-word">SmartTime</span></span></a>
@@ -537,18 +488,10 @@
       <form class="header-search" action="/shop" role="search"><div class="input-group">${icon('search', 'sm')}
         <input class="input" type="search" name="q" placeholder="Search Photoshop, CapCut, websites..." aria-label="Search products"></div></form>
       <div class="header-actions">
-        <div class="desktop-only">${LANG.menu()}</div>
-        <a href="${acct.href}" class="btn sm ghost acct-btn">${icon('user', 'sm')}${acct.label}</a>
-        <button class="btn icon-btn ghost cart-btn" style="border:0" data-open-cart aria-label="Open cart">${icon('bag')}<span class="cart-count" data-cart-count hidden>0</span></button>
-        <button class="btn icon-btn ghost mobile-only" style="border:0" id="menuBtn" aria-label="Menu" aria-expanded="false" aria-controls="siteMenu">${icon('menu')}</button>
+        ${LANG.menu()}
+        ${acct ? `<a href="${acct.href}" class="btn sm ghost acct-btn">${icon('user', 'sm')}${acct.label}</a>` : ''}
       </div>
-    </div>
-    <div class="site-menu mobile-only" id="siteMenu" hidden><div class="wrap">
-      ${LANG.row()}
-      <form action="/shop" role="search" class="site-menu-search"><div class="input-group">${icon('search', 'sm')}
-        <input class="input" type="search" name="q" placeholder="Search products" aria-label="Search products"></div></form>
-      <nav aria-label="Menu">${link('/', 'Home', 'home')}${link('/shop', 'Shop', 'shop')}${link('/track', 'My orders', 'track')}${link('/register', 'Become an agent', 'agent')}<a href="${acct.href}">${acct.label}</a></nav>
-    </div></div></header>`;
+    </div></header>`;
   }
   function agentStrip(user) {
     if (user && user.role === 'agent' && user.status === 'active') {
@@ -566,104 +509,25 @@
         <p style="max-width:34ch">${esc(s.tagline)}</p>
         ${s.hotline ? `<p>${icon('phoneCall', 'sm')} ${esc(s.hotline)}</p>` : ''}</div>
       <div><h4>Shop</h4><a href="/shop">All products</a><a href="/shop?type=software">Software</a><a href="/shop?type=website">Websites</a><a href="/shop?type=digital">Downloads</a></div>
-      <div><h4>Help</h4><a href="/track">My orders</a>${s.whatsapp ? `<a href="https://wa.me/${esc(s.whatsapp)}" target="_blank" rel="noopener">WhatsApp us</a>` : ''}<a href="/checkout">Checkout</a></div>
+      <div><h4>Help</h4><a href="/track">My orders</a>${s.whatsapp ? `<a href="https://wa.me/${esc(s.whatsapp)}" target="_blank" rel="noopener">WhatsApp us</a>` : ''}</div>
       <div><h4>Agents</h4><a href="/register">Become an agent</a><a href="/login">Agent sign in</a></div>
     </div><p class="small foot-end"><button type="button" data-toggle-theme>${icon('sun', 'sm')}Light or dark mode</button><span>&copy; ${new Date().getFullYear()} ${esc(s.store_name)}. All prices in ${esc(String(s.currency).replace(/\.$/, ''))}.</span></p></div></footer>`;
   }
-  function cartDrawer() {
-    return `<div class="overlay" data-cart-overlay></div>
-    <aside class="drawer" data-cart-drawer aria-label="Shopping cart" aria-hidden="true">
-      <div class="drawer-head"><h3>Your cart</h3><button class="btn icon-btn sm ghost" data-close-cart aria-label="Close cart">${icon('x', 'sm')}</button></div>
-      <div class="drawer-body" data-cart-body></div>
-      <div class="drawer-foot" data-cart-foot></div>
-    </aside>`;
-  }
-
-  function cartTotals(lines) {
+  function orderTotals(lines) {
     const subtotal = lines.reduce((t, l) => t + l.plan.price * l.qty, 0);
     return { subtotal, total: subtotal };
   }
-  // [{ p, plan, qty }] for the cart, skipping plans that no longer exist.
-  function cartLines() {
+  // [{ p, plan, qty }] being bought, skipping plans that no longer exist.
+  function orderLines() {
     const map = TN.planMap || new Map();
-    return Cart.items().map((i) => { const hit = map.get(i.plan_id); return hit && { p: hit.product, plan: hit.plan, qty: i.qty }; }).filter(Boolean);
-  }
-
-  async function renderCart() {
-    const body = $('[data-cart-body]');
-    const foot = $('[data-cart-foot]');
-    if (!body) return;
-    await loadProducts();
-    const valid = Cart.items().filter((i) => TN.planMap.has(i.plan_id));
-    if (valid.length !== Cart.items().length) store.set('cart', valid);
-    const lines = cartLines();
-    if (!lines.length) {
-      body.innerHTML = `<div class="empty"><div class="ei">${icon('bag', 'lg')}</div><b>Your cart is empty</b>Find the software or website you need.</div>`;
-      foot.innerHTML = '<a href="/shop" class="btn primary block">Start shopping</a>';
-      return;
-    }
-    const t = cartTotals(lines);
-    body.innerHTML = lines.map(({ p, plan, qty }) => `<div class="line-item">
-      <a href="${productUrl(p)}">${media(p)}</a>
-      <div class="info"><a href="${productUrl(p)}" class="name">${esc(p.name)}</a>
-        <span class="small muted">${esc(plan.name)}</span>
-        <div class="row" style="justify-content:space-between">${p.type === 'website' ? '<span class="badge">1 website</span>' : `<div class="qty">
-          <button data-qty="${plan.id}" data-d="-1" aria-label="Decrease">${icon('minus', 'sm')}</button><span>${qty}</span>
-          <button data-qty="${plan.id}" data-d="1" ${qty >= maxQty(p, plan) ? 'disabled' : ''} aria-label="Increase">${icon('plus', 'sm')}</button></div>`}
-          <b class="tnum">${money(plan.price * qty)}</b></div>
-        <button class="remove-link" data-remove="${plan.id}">${icon('trash', 'sm')}Remove</button></div></div>`).join('');
-    foot.innerHTML = `<div class="sum-row total" style="border:0;padding:0"><span>Total</span><span class="tnum">${money(t.total)}</span></div>
-      <p class="small muted" style="margin:0">${icon('bolt', 'sm')} Digital delivery: keys and links come to your order page and email.</p>
-      <a href="/checkout" class="btn brand lg block">Checkout ${icon('arrowRight')}</a>`;
-  }
-  function openCart() {
-    const d = $('[data-cart-drawer]');
-    if (!d) { location.href = '/checkout'; return; }
-    renderCart();
-    d.classList.add('open'); d.setAttribute('aria-hidden', 'false');
-    $('[data-cart-overlay]').classList.add('open');
-    document.body.style.overflow = 'hidden';
-    setTimeout(() => { const b = $('[data-close-cart]'); if (b) b.focus(); }, 50);
-  }
-  function closeCart() {
-    const d = $('[data-cart-drawer]');
-    if (!d) return;
-    d.classList.remove('open'); d.setAttribute('aria-hidden', 'true');
-    $('[data-cart-overlay]').classList.remove('open');
-    document.body.style.overflow = '';
-  }
-  function updateCartCount() {
-    const n = Cart.count();
-    $$('[data-cart-count]').forEach((el) => {
-      const changed = el.textContent !== String(n);
-      el.textContent = n > 99 ? '99+' : n;
-      el.hidden = n === 0;
-      if (changed && n > 0) { el.classList.remove('bump'); void el.offsetWidth; el.classList.add('bump'); }
-    });
+    return Buying.items().map((i) => { const hit = map.get(i.plan_id); return hit && { p: hit.product, plan: hit.plan, qty: i.qty }; }).filter(Boolean);
   }
 
   document.addEventListener('click', (e) => {
     const t = e.target;
     if (t.closest('[data-toggle-theme]')) toggleTheme();
-    if (t.closest('[data-open-cart]')) { e.preventDefault(); openCart(); }
-    if (t.closest('[data-close-cart]') || t.closest('[data-cart-overlay]')) closeCart();
-    const q = t.closest('[data-qty]');
-    if (q) {
-      const id = Number(q.dataset.qty);
-      const it = Cart.items().find((i) => i.plan_id === id);
-      if (it) Cart.set(id, it.qty + Number(q.dataset.d));
-    }
-    const r = t.closest('[data-remove]');
-    if (r) Cart.remove(Number(r.dataset.remove));
     if (t.closest('[data-clear-ref]')) { clearRef(); location.reload(); }
   });
-  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeCart(); });
-  document.addEventListener('cart:change', () => {
-    updateCartCount();
-    if ($('[data-cart-drawer].open')) renderCart();
-  });
-  window.addEventListener('storage', (e) => { if (e.key === 'cart') { updateCartCount(); } });
-
   async function mountStore(active) {
     await captureRef();
     const [settingsResult, user] = await Promise.all([
@@ -686,23 +550,10 @@
     document.title = document.title.replace('%STORE%', s.store_name);
     const main = document.querySelector('main');
     main.insertAdjacentHTML('beforebegin', agentStrip(user) + storeHeader(active, s, user));
-    main.insertAdjacentHTML('afterend', storeFooter(s) + cartDrawer());
+    main.insertAdjacentHTML('afterend', storeFooter(s));
     if (settingsError) toast('Store settings are unavailable. Some store features may not work.', 'error');
     applyTheme(document.documentElement.getAttribute('data-theme'));
-    updateCartCount();
     const h = $('#siteHeader');
-    // Phones: the menu under the header has everything the wide header shows.
-    const menu = $('#siteMenu');
-    const menuBtn = $('#menuBtn');
-    const setMenu = (open) => {
-      menu.hidden = !open;
-      menuBtn.setAttribute('aria-expanded', String(open));
-      menuBtn.setAttribute('aria-label', open ? 'Close menu' : 'Menu');
-      menuBtn.innerHTML = icon(open ? 'x' : 'menu');
-    };
-    menuBtn.addEventListener('click', () => setMenu(menu.hidden));
-    document.addEventListener('click', (e) => { if (!menu.hidden && (!e.target.closest('#siteHeader') || e.target.closest('[data-open-cart]'))) setMenu(false); });
-    document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !menu.hidden) { setMenu(false); menuBtn.focus(); } });
     const onScroll = () => h.classList.toggle('scrolled', window.scrollY > 4);
     window.addEventListener('scroll', onScroll, { passive: true });
     onScroll();
@@ -811,8 +662,8 @@
 
   const TN = {
     icon, esc, $, $$, money, num, initials, fmtDate, timeAgo, store, debounce, api, toast, modal, confirmBox, setBusy, copyText,
-    toggleTheme, applyTheme, applyPalette, getRef, clearRef, refQuery, Cart, loadSettings, loadMe, loadProducts, inMyLanguage, media, productCard,
-    skeletonCards, discountPct, stockNote, productUrl, mountStore, openCart, cartLines, cartTotals, barChart, lastNDays,
+    toggleTheme, applyTheme, applyPalette, getRef, clearRef, refQuery, Buying, buyNow, loadSettings, loadMe, loadProducts, inMyLanguage, media, productCard,
+    skeletonCards, discountPct, stockNote, productUrl, mountStore, orderLines, orderTotals, barChart, lastNDays,
     statusPill, STATUS_LABEL, DISTRICTS, chatHtml, videoEmbed, maxQty, TYPE_LABEL, TYPE_ICON, rememberOrder, myOrders, resizeImage,
     perMonth, planMonths, isLength,
     settings: null, user: null, productMap: null, planMap: null,

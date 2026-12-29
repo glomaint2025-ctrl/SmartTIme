@@ -32,15 +32,15 @@
   let slipData = '';
 
   function emptyView() {
-    $('#checkoutRoot').innerHTML = `<div class="empty card"><div class="ei">${icon('bag', 'lg')}</div><b>Your cart is empty</b>Add something to check out.<br><br><a href="/shop" class="btn primary">Browse products</a></div>`;
+    $('#checkoutRoot').innerHTML = `<div class="empty card"><div class="ei">${icon('bag', 'lg')}</div><b>No product chosen yet</b>Choose a product and press Buy now.<br><br><a href="/shop" class="btn primary">Browse products</a></div>`;
   }
-  if (!TN.cartLines().length) return emptyView();
+  if (!TN.orderLines().length) return emptyView();
 
   const field = (name, label, attrs = '', hint = '') => `<label class="field"><span>${label}${hint ? ` <span class="hint">${hint}</span>` : ''}</span>
     <input class="input" name="${name}" ${attrs} value="${esc(saved[name] || '')}"></label>`;
 
   // One "tell us about your project" box per product that asks for it (websites).
-  const askLines = TN.cartLines().filter((l) => l.p.requirements_prompt);
+  const askLines = TN.orderLines().filter((l) => l.p.requirements_prompt);
   const askHtml = askLines.length ? `<section class="step-card">
       <h3><span class="step-num">2</span>About your project</h3>
       ${askLines.map((l) => `<label class="field" style="margin-bottom:14px"><span>${esc(l.p.name)} &middot; ${esc(l.plan.name)}</span>
@@ -75,10 +75,13 @@
         </label>
       </section>
       ${isAgent ? '' : `<section class="step-card">
-        <h3><span class="step-num">${3 + n}</span>Agent code <span class="hint muted" style="font-size:13px;font-weight:500">(optional)</span></h3>
+        <h3><span class="step-num">${3 + n}</span>Your agent <span class="hint muted" style="font-size:13px;font-weight:500">(optional)</span></h3>
         <p class="muted small" style="margin-top:-8px">Bought through one of our agents? Enter their code so they get credit.</p>
-        <div class="row"><input class="input" name="ref" id="refInput" maxlength="12" style="text-transform:uppercase;max-width:220px" placeholder="e.g. AB12CD" value="${esc(ref ? ref.code : '')}">
-          <span id="refStatus" class="small">${ref ? `<span class="badge ok">${icon('check', 'sm')}${esc(ref.name)}</span>` : ''}</span></div>
+        <div class="grid-2">
+          <label class="field"><span>Agent code</span><input class="input" name="ref" id="refInput" maxlength="12" autocomplete="off" style="text-transform:uppercase" placeholder="e.g. AB12CD" value="${esc(ref ? ref.code : '')}"></label>
+          <label class="field"><span>Agent name</span><input class="input" id="refName" readonly tabindex="-1" placeholder="Shows when you enter the code" value="${esc(ref ? ref.name : '')}"></label>
+        </div>
+        <div id="refStatus" class="small" role="status" style="margin-top:8px"></div>
       </section>`}
     </div>
 
@@ -96,16 +99,15 @@
   </form>`;
 
   function renderSummary() {
-    const lines = TN.cartLines();
+    const lines = TN.orderLines();
     if (!lines.length) return emptyView();
-    const t = TN.cartTotals(lines);
+    const t = TN.orderTotals(lines);
     $('#miniItems').innerHTML = lines.map(({ p, plan, qty }) => `<div class="mini-item"><div style="position:relative">${TN.media(p)}<span class="qb">${qty}</span></div>
       <span class="name">${esc(p.name)}<br><span class="small muted" style="font-weight:500">${esc(plan.name)}</span></span><b class="tnum small">${money(plan.price * qty)}</b></div>`).join('');
     $('#sums').innerHTML = `<div class="sum-row total" style="border:0;padding:0"><span>Total to pay</span><span class="tnum">${money(t.total)}</span></div>`;
     $('#placeBtn').textContent = `Place order · ${money(t.total)}`;
   }
   renderSummary();
-  document.addEventListener('cart:change', renderSummary);
 
   const cb = $('#copyBank');
   if (cb) cb.onclick = () => TN.copyText(settings.bank_details);
@@ -133,13 +135,15 @@
       const code = refInput.value.trim().toUpperCase();
       refInput.value = code;
       const st = $('#refStatus');
-      if (!code) { st.innerHTML = ''; TN.clearRef(); await TN.loadProducts(true); renderSummary(); return; }
+      const nameBox = $('#refName');
+      nameBox.value = ''; st.innerHTML = '';
+      if (!code) { TN.clearRef(); await TN.loadProducts(true); renderSummary(); return; }
       try {
         const a = await TN.api(`/api/ref/${encodeURIComponent(code)}`);
-        st.innerHTML = `<span class="badge ok">${icon('check', 'sm')}${esc(a.name)}</span>`;
+        nameBox.value = a.name;
         TN.store.set('ref', { code: a.code, name: a.name, at: Date.now() });
         await TN.loadProducts(true); renderSummary();
-      } catch { st.innerHTML = '<span class="badge bad">Code not found</span>'; }
+      } catch { st.innerHTML = '<span class="badge bad">Agent code not found</span>'; }
     });
   }
 
@@ -169,10 +173,10 @@
     const btn = $('#placeBtn');
     TN.setBusy(btn, true, 'Placing order...');
     try {
-      const items = TN.Cart.items().map((i) => ({ ...i, requirements: reqs[i.plan_id] || '' }));
+      const items = TN.Buying.items().map((i) => ({ ...i, requirements: reqs[i.plan_id] || '' }));
       const res = await TN.api('/api/orders', { method: 'POST', body: { customer: c, items, slip: slipData || undefined, ref: refInput ? refInput.value.trim() : '' } });
       TN.rememberOrder(res.order_no, res.token, res.total);
-      TN.Cart.clear();
+      TN.Buying.clear();
       location.href = `/order?no=${encodeURIComponent(res.order_no)}&t=${encodeURIComponent(res.token)}&new=1`;
     } catch (ex) {
       err.textContent = ex.message; err.hidden = false;

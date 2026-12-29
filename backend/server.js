@@ -7,6 +7,7 @@ const { db, tx, init, sqlTime, hashPassword, verifyPassword, newAgentCode, getSe
 const { saveFile, fileInfo, fileChunk, UPLOAD_DIR, storageWhere } = require('./src/storage');
 const { cleanDistrict, districtFromCity } = require('./src/districts');
 const mail = require('./src/mail');
+const sms = require('./src/sms');
 const sec = require('./src/security');
 
 const PORT = Number(process.env.PORT) || 3000;
@@ -420,7 +421,7 @@ route('POST', '/api/orders', { bodyLimit: 8 * 1024 * 1024 }, async ({ body, user
   if (normPhone(customer.phone).length < 9) throw bad('Please enter a valid phone number');
   if (!isEmail(customer.email)) throw bad('Please enter a valid email. We send your order there.');
 
-  if (!Array.isArray(body.items) || body.items.length === 0) throw bad('Your cart is empty');
+  if (!Array.isArray(body.items) || body.items.length === 0) throw bad('Choose a product first');
   if (body.items.length > 30) throw bad('Too many items in one order');
   const merged = new Map();
   for (const it of body.items) {
@@ -447,7 +448,7 @@ route('POST', '/api/orders', { bodyLimit: 8 * 1024 * 1024 }, async ({ body, user
     for (const [planId, { qty, requirements }] of merged) {
       const pl = await db.prepare('SELECT * FROM plans WHERE id = ? AND active = 1').get(planId);
       const p = pl && await db.prepare(`${PRODUCT_SELECT} WHERE p.id = ? AND p.active = 1`).get(pl.product_id);
-      if (!pl || !p) throw bad('An item in your cart is no longer available. Please remove it.');
+      if (!pl || !p) throw bad('This product is no longer available. Please choose another one.');
       const q = p.type === 'website' ? 1 : qty;
       const avail = availableFor(p, pl, counts);
       if (avail !== null && avail < q) throw bad(avail > 0 ? `Only ${avail} left of ${p.name} (${pl.name})` : `${p.name} (${pl.name}) is sold out right now`);
@@ -590,20 +591,55 @@ route('POST', '/api/auth/google', async ({ body, req }) => {
   return startSession(u, req, 'with Google');
 });
 
+// ---------- phone codes (SMS) ----------
+const CODE_MINUTES = 10;
+const SMS_A_DAY = 200; // the most code messages in 24 hours, so nobody can use up the SMS money
+const lkMobile = (s) => { const d = String(s || '').replace(/\D/g, '').replace(/^(?:0094|94|0)(?=\d{9}$)/, ''); return /^7\d{8}$/.test(d) ? d : ''; };
+const codeHash = (mobile, code) => sec.hash(`phone:${mobile}:${code}`);
+async function sendPhoneCode(req, mobile) {
+  if (!(await sec.countTry('sms', clientIp(req), { account: mobile, max: 10, accountMax: 3 }))) throw new HttpError(429, 'Too many codes were sent. Please wait 15 minutes and try again.');
+  const day = await db.prepare("SELECT COUNT(*) AS n FROM tries WHERE kind = 'sms' AND at > ?").get(Date.now() - 86400000);
+  const code = String(crypto.randomInt(0, 1000000)).padStart(6, '0');
+  let out = { sent: false, error: `The limit of ${SMS_A_DAY} codes a day is reached` };
+  if (Number(day.n) <= SMS_A_DAY) {
+    await db.prepare(`INSERT INTO phone_codes (phone, code_hash, at, tries) VALUES (?,?,?,0)
+      ON CONFLICT (phone) DO UPDATE SET code_hash = excluded.code_hash, at = excluded.at, tries = 0`).run(mobile, codeHash(mobile, code), Date.now());
+    out = await sms.sendSms(mobile, `${code} is your ${await storeName()} code. It works for ${CODE_MINUTES} minutes. Do not share it with anyone.`);
+  }
+  if (out.sent) return;
+  if (await sec.oncePerHour('sms-failed')) await sec.writeLog(req, clientIp(req), { kind: 'users', what: 'A sign-up code could not be sent by SMS', now: out.error, level: 'warn' });
+  throw new HttpError(503, 'The code could not be sent. Please try again later or contact the store.');
+}
+// Right code: it is used up. Each code allows 5 tries.
+async function checkPhoneCode(mobile, code) {
+  const row = await db.prepare('UPDATE phone_codes SET tries = tries + 1 WHERE phone = ? AND tries < 5 AND at > ? RETURNING code_hash').get(mobile, Date.now() - CODE_MINUTES * 60000);
+  if (!row) throw bad('This code no longer works. Ask for a new code.');
+  if (row.code_hash !== codeHash(mobile, String(code).replace(/\D/g, ''))) throw bad('That code is not right. Check the SMS and try again.');
+  const used = await db.prepare('DELETE FROM phone_codes WHERE phone = ? AND code_hash = ?').run(mobile, row.code_hash);
+  if (!used.changes) throw bad('This code no longer works. Ask for a new code.');
+}
+
+// With SMS set up, this is called twice: first without a code (one is sent to the phone), then again with it.
 route('POST', '/api/auth/register', async ({ body, req, log }) => {
-  checkRegistrationThrottle(clientIp(req));
+  const checkPhone = sms.smsStatus().configured;
+  if (!checkPhone) checkRegistrationThrottle(clientIp(req));
   const name = str(body.name, { min: 2, max: 80, name: 'Name' });
   const email = cleanEmail(body.email);
-  const phone = str(body.phone, { min: 9, max: 20, name: 'Mobile number' });
-  if (normPhone(phone).length < 9) throw bad('Please enter a valid mobile number');
+  let phone = str(body.phone, { min: 9, max: 20, name: 'Mobile number' });
+  const mobile = lkMobile(phone);
+  if (checkPhone ? !mobile : normPhone(phone).length < 9) throw bad('Please enter a valid mobile number');
   const district = cleanDistrict(body.district);
   if (!district) throw bad('Please choose your district');
   const city = str(body.city, { max: 60, name: 'City' });
-  const password = body.password;
-  if (typeof password !== 'string' || password.length < 8) throw bad('Password must be at least 8 characters');
-  if (password.length > 128) throw bad('Password is too long');
-  const id = await createAgent({ name, email, phone, city, district, password, parent: null, status: 'pending' });
-  await log({ kind: 'users', who: name, what: `${name} asked to become an agent`, now: 'Waiting' });
+  if (checkPhone) {
+    phone = `0${mobile}`;
+    if (!body.code) await sendPhoneCode(req, mobile); else await checkPhoneCode(mobile, body.code);
+    if (await db.prepare('SELECT 1 FROM users WHERE lower(email) = lower(?)').get(email)) throw bad('An account with this email already exists');
+    if (!body.code) return { need_code: true, phone };
+  }
+  // No password here: the store's approval emails a temporary one, which is changed at the first sign in.
+  const id = await createAgent({ name, email, phone, city, district, password: crypto.randomBytes(24).toString('base64url'), parent: null, status: 'pending' });
+  await log({ kind: 'users', who: name, what: `${name} asked to become an agent${checkPhone ? ' (phone number checked by SMS)' : ''}`, now: 'Waiting' });
   return { id, status: 'pending' };
 });
 
@@ -1449,8 +1485,8 @@ route('GET', '/api/admin/orders', { role: 'admin' }, async ({ query }) => {
   const day = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(String(v || '')) ? String(v) : '');
   if (day(query.get('from'))) { conds.push('substr(o.created_at, 1, 10) >= ?'); args.push(day(query.get('from'))); }
   if (day(query.get('to'))) { conds.push('substr(o.created_at, 1, 10) <= ?'); args.push(day(query.get('to'))); }
-  const orders = await db.prepare(`SELECT o.*, u.name AS agent_name, u.agent_code, u.district AS agent_district, u.parent_id AS agent_parent_id
-     FROM orders o LEFT JOIN users u ON u.id = o.agent_id
+  const orders = await db.prepare(`SELECT o.*, u.name AS agent_name, u.agent_code, u.district AS agent_district, u.parent_id AS agent_parent_id, t.name AS assigned_name
+     FROM orders o LEFT JOIN users u ON u.id = o.agent_id LEFT JOIN users t ON t.id = o.assigned_to
      ${conds.length ? `WHERE ${conds.join(' AND ')}` : ''} ORDER BY o.id DESC LIMIT 2000`).all(...args);
   const by = new Map();
   if (orders.length) {
@@ -1496,6 +1532,30 @@ async function assignKeys(orderId) {
   }
 }
 
+// Give an order to someone of the store's team (an admin account), or to nobody. That person gets an email.
+route('PUT', '/api/admin/orders/:id/assign', { role: 'admin' }, async ({ params, body, user, log }) => {
+  const o = await db.prepare('SELECT o.*, t.name AS assigned_name FROM orders o LEFT JOIN users t ON t.id = o.assigned_to WHERE o.id = ?').get(Number(params.id));
+  if (!o) throw new HttpError(404, 'Order not found');
+  const id = int(body.admin_id, { min: 1, name: 'Team member', allowNull: true });
+  const to = id ? await db.prepare("SELECT id, name, email FROM users WHERE id = ? AND role = 'admin' AND status = 'active'").get(id) : null;
+  if (id && !to) throw bad('Choose someone from the team');
+  if ((o.assigned_to || null) === (to ? to.id : null)) return { ok: true, assigned_name: o.assigned_name || '' };
+  await db.prepare(`UPDATE orders SET assigned_to = ?, updated_at = ${NOW} WHERE id = ?`).run(to ? to.id : null, o.id);
+  await log({ kind: 'orders', what: `${to ? 'Assigned' : 'Unassigned'} order ${o.order_no}`, old: o.assigned_name || 'Nobody', now: to ? to.name : 'Nobody' });
+  let sent = { sent: false };
+  if (to && to.id !== user.id && mail.mailStatus().configured) {
+    const store = await storeName();
+    const agent = o.agent_id ? await db.prepare('SELECT name, agent_code FROM users WHERE id = ?').get(o.agent_id) : null;
+    const items = (await db.prepare('SELECT product_name, plan_name, qty FROM order_items WHERE order_id = ? ORDER BY id').all(o.id)).map((i) => `${i.product_name}, ${i.plan_name} x${i.qty}`).join('; ');
+    const rows = [['Order', o.order_no], ['Product', items], ['Customer', `${o.customer_name}, ${o.phone}`], ['Agent', agent ? `${agent.name} (${agent.agent_code})` : 'Direct'], ['Given by', user.name]];
+    const link = `${mail.siteUrl()}/admin#orders`;
+    sent = await mail.sendMail({ to: to.email, fromName: store, subject: `Order ${o.order_no} is assigned to you | ${store}`,
+      text: `Order ${o.order_no} is assigned to you.\n\n${rows.map(([k, v]) => `${k}: ${v}`).join('\n')}\n\n${link}`,
+      html: mail.layout(store, `Order ${o.order_no} is assigned to you`, `<table role="presentation" cellpadding="0" cellspacing="0" style="font-size:14px;margin:0 0 12px">${rows
+        .map(([k, v]) => `<tr><td style="padding:3px 14px 3px 0;color:#6b7280;vertical-align:top">${k}</td><td style="padding:3px 0"><b>${mail.esc(v)}</b></td></tr>`).join('')}</table>` + mail.button(link, 'Open orders')) });
+  }
+  return { ok: true, assigned_name: to ? to.name : '', emailed: sent.sent, email_error: sent.error || '' };
+});
 route('PUT', '/api/admin/orders/:id', { role: 'admin' }, async ({ body, params, log }) => {
   const action = String(body.action || '');
   const before = await db.prepare('SELECT status, order_no FROM orders WHERE id = ?').get(Number(params.id));
@@ -1644,15 +1704,9 @@ route('POST', '/api/admin/agents/:id/approve', { role: 'admin' }, async ({ param
   const a = await db.prepare("SELECT * FROM users WHERE id = ? AND role = 'agent'").get(Number(params.id));
   if (!a) throw new HttpError(404, 'Agent not found');
   if (a.status !== 'pending') throw bad('This agent is already approved');
-  let out = { invited: false };
-  if (body.keep_password === true) {
-    if (a.parent_id || body.send_invite) throw bad('The sign-up password can only be kept for a public application');
-    await db.prepare("UPDATE users SET status = 'active', request_note = '' WHERE id = ?").run(a.id);
-  } else {
-    const { pw, invite, tempPw, mustChange } = invitePassword(body);
-    await db.prepare("UPDATE users SET status = 'active', request_note = '', password_hash = ?, must_change_password = ? WHERE id = ?").run(hashPassword(pw), mustChange ? 1 : 0, a.id);
-    out = await inviteResult(a.id, invite, tempPw);
-  }
+  const { pw, invite, tempPw } = invitePassword(body);
+  await db.prepare("UPDATE users SET status = 'active', request_note = '', password_hash = ?, must_change_password = 1 WHERE id = ?").run(hashPassword(pw), a.id);
+  const out = await inviteResult(a.id, invite, tempPw);
   await log({ kind: 'users', what: `Approved ${a.name}`, old: 'Waiting', now: 'Active' });
   await tellLeader(a, true);
   return { ok: true, ...out };
@@ -1787,6 +1841,19 @@ route('POST', '/api/admin/mail/test', { role: 'admin' }, async ({ user }) => {
     html: mail.layout(store, 'It works!', mail.p(`${mail.esc(store)} can send emails.`) + mail.p(`Links in emails will open <b>${mail.esc(mail.siteUrl())}</b>.`)) });
   if (!r.sent) throw bad(r.error);
   return { ok: true, to: user.email };
+});
+
+// SMS settings: is Dialog connected, and a test message.
+route('GET', '/api/admin/sms', { role: 'admin' }, async () => sms.smsStatus());
+route('POST', '/api/admin/sms/test', { role: 'admin' }, async ({ body, req, log }) => {
+  if (!sms.smsStatus().configured) throw bad('Sending SMS is not set up yet');
+  const mobile = lkMobile(body.phone);
+  if (!mobile) throw bad('Please enter a valid mobile number');
+  if (!(await sec.countTry('sms', clientIp(req), { account: mobile, max: 10, accountMax: 3 }))) throw new HttpError(429, 'Too many messages. Please wait 15 minutes and try again.');
+  const out = await sms.sendSms(mobile, `It works! ${await storeName()} can send SMS.`);
+  if (!out.sent) throw bad(out.error);
+  await log({ kind: 'settings', what: 'Sent a test SMS', now: sec.mask(`0${mobile}`) });
+  return { ok: true };
 });
 
 route('PUT', '/api/admin/admins/:id', { role: 'admin' }, async ({ body, params, user, req, log }) => {

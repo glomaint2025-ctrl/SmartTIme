@@ -102,6 +102,16 @@ async function tx(fn) {
 // ---------- schema ----------
 const T = sqlTime.NOW;
 const ADD_WORDS = "ALTER TABLE products ADD COLUMN IF NOT EXISTS words TEXT NOT NULL DEFAULT '{}'";
+// The person of the store's team (an admin account) who takes care of an order.
+const ADD_ASSIGNED = 'ALTER TABLE orders ADD COLUMN IF NOT EXISTS assigned_to INTEGER REFERENCES users(id) ON DELETE SET NULL';
+// Phone codes sent by SMS: one waiting code for each number.
+const ADD_PHONE = `CREATE TABLE IF NOT EXISTS phone_codes (
+  phone TEXT PRIMARY KEY,
+  code_hash TEXT NOT NULL,
+  at BIGINT NOT NULL,
+  tries INTEGER NOT NULL DEFAULT 0
+);
+ALTER TABLE phone_codes ENABLE ROW LEVEL SECURITY`;
 // Security: who is signed in (device, place, last use), the audit log, and counted tries (wrong passwords and so on).
 // Row Level Security is switched on here too, so Supabase's public API can never read these tables.
 const ADD_SECURITY = `
@@ -345,8 +355,10 @@ CREATE TABLE IF NOT EXISTS files (
   created_at TEXT NOT NULL DEFAULT (${T})
 );
 ALTER TABLE files ALTER COLUMN data SET STORAGE EXTERNAL;
+${ADD_ASSIGNED};
+${ADD_PHONE};
 ${ADD_SECURITY}`;
-const TABLES = ['users', 'sessions', 'categories', 'products', 'plans', 'agent_overrides', 'orders', 'order_items', 'license_keys', 'payouts', 'settings', 'order_commissions', 'files', 'password_tokens', 'conversations', 'messages', 'message_reads', 'tries', 'audit_log'];
+const TABLES = ['users', 'sessions', 'categories', 'products', 'plans', 'agent_overrides', 'orders', 'order_items', 'license_keys', 'payouts', 'settings', 'order_commissions', 'files', 'password_tokens', 'conversations', 'messages', 'message_reads', 'tries', 'audit_log', 'phone_codes'];
 
 // ---------- start / stop ----------
 function poolFor(url) {
@@ -430,8 +442,10 @@ function init() {
       if (ready) {
         // Columns added after the online database was made (42703 = the column is not there yet).
         try { await query('SELECT words FROM products LIMIT 1'); } catch (e) { if (e.code !== '42703') throw e; await query(ADD_WORDS); }
+        try { await query('SELECT assigned_to FROM orders LIMIT 1'); } catch (e) { if (e.code !== '42703') throw e; await query(ADD_ASSIGNED); }
         // Tables added later (42P01 = not there yet). The lock lets one copy of the site do it at a time.
         try { await query('SELECT 1 FROM audit_log LIMIT 1'); } catch (e) { if (e.code !== '42P01') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_SECURITY}`); }
+        try { await query('SELECT 1 FROM phone_codes LIMIT 1'); } catch (e) { if (e.code !== '42P01') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_PHONE}`); }
       }
     }
     if (!ready) {
