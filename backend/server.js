@@ -1709,23 +1709,20 @@ function invitePassword(body, phone = '') {
 // The SMS with an agent's sign-in details: email, temporary password and agent code, one on each line, and the filled-in link.
 // Whoever holds this phone can sign in with it, so the number has to be right.
 async function signInSms(u, pw, first) {
-  const store = await storeName();
-  const given = u.name.trim().split(/\s+/)[0];
-  // Sinhala or Tamil letters would more than double the price of the whole SMS.
-  const hello = `Dear ${plainSms(given) && given.length <= 20 ? given : 'Agent'},`;
-  const intro = first ? `Welcome to ${store}. Your agent account has been approved.` : `Here are your new ${store} sign-in details.`;
-  const rows = [`Email: ${u.email}`, `Password: ${pw}`, ...(u.agent_code ? [`Agent code: ${u.agent_code}`] : [])].join('\n');
-  const link = `Sign in here:\n${signInLink(u, pw).replace(/^https?:\/\//, '')}`;
-  const note = 'You will choose your own password when you sign in.';
-  const write = (...parts) => parts.join('\n\n') + sign;
-  const sign = await smsSign();
-  const full = write(hello, intro, rows, link, note);
-  // Two SMS hold 306 characters. The last line is left out when it would cost a third one.
-  return sms.sendSms(lkMobile(u.phone), full.length <= 306 ? full : write(hello, intro, rows, link));
+  const intro = first ? 'Your agent account is approved.' : 'Here are your new sign-in details.';
+  const rows = [`Email: ${u.email}`, `Password: ${pw}`, ...(u.agent_code ? [`Agent code: ${u.agent_code}`] : [])];
+  const write = async (link) => smsLetter([intro, ...rows, '', 'Sign in:', link].join('\n'));
+  const full = await write(signInLink(u, pw));
+  // Two SMS hold 306 characters. https:// is left out when it would cost a third one.
+  return sms.sendSms(lkMobile(u.phone), full.length <= 306 ? full : await write(signInLink(u, pw).replace(/^https?:\/\//, '')));
 }
 const plainSms = (t) => /^[\n\r\x20-\x5f\x61-\x7e]*$/.test(t);
-// The company name, address and phone under an SMS.
-const smsSign = async () => { const by = (await mail.signedBy()).filter(plainSms); return by.length ? `\n\n${by.join('\n')}` : ''; };
+// Every SMS to an agent: the store's name, the message, then the company name, address and phone.
+async function smsLetter(text) {
+  const store = await storeName();
+  const by = (await mail.signedBy()).filter(plainSms);
+  return [...(plainSms(store) ? [store] : []), text, ...(by.length ? [by.join('\n')] : [])].join('\n\n');
+}
 async function approvedSms(id, bySms, pw) {
   if (!bySms) return {};
   const u = await db.prepare('SELECT * FROM users WHERE id = ?').get(id);
@@ -1816,7 +1813,7 @@ route('POST', '/api/admin/agents/:id/send', { role: 'admin' }, async ({ params, 
   const [em, sm] = await Promise.all([
     !byEmail ? null : signin ? sendInvite(a, pw) : mail.sendMail({ to: a.email, fromName: store, subject: `Message from ${store}`, text,
       html: mail.layout(store, `Message from ${store}`, mail.p(mail.esc(text).replace(/\n/g, '<br>'))) }),
-    !bySms ? null : signin ? signInSms(a, pw, false) : sms.sendSms(mobile, text + await smsSign()),
+    !bySms ? null : signin ? signInSms(a, pw, false) : sms.sendSms(mobile, await smsLetter(text)),
   ]);
   const errors = { ...(em && !em.sent ? { email_error: em.error } : {}), ...(sm && !sm.sent ? { sms_error: sm.error } : {}) };
   const ways = [em && em.sent && 'email', sm && sm.sent && 'SMS'].filter(Boolean).join(' and ');
@@ -1906,7 +1903,7 @@ route('POST', '/api/admin/admins', { role: 'admin' }, async ({ body, log }) => {
 route('GET', '/api/admin/mail', { role: 'admin' }, async () => ({ ...mail.mailStatus(), site_url: mail.siteUrl() }));
 
 // SMS settings: is Dialog connected?
-route('GET', '/api/admin/sms', { role: 'admin' }, async () => ({ ...sms.smsStatus(), sign: await smsSign() }));
+route('GET', '/api/admin/sms', { role: 'admin' }, async () => ({ ...sms.smsStatus(), sign: await smsLetter('') }));
 
 route('PUT', '/api/admin/admins/:id', { role: 'admin' }, async ({ body, params, user, req, log }) => {
   const id = Number(params.id);
@@ -2231,8 +2228,8 @@ route('PUT', '/api/admin/settings', { role: 'admin' }, async ({ body, user, req,
     currency: str(body.currency, { min: 1, max: 6, name: 'Currency' }),
     whatsapp: str(body.whatsapp, { max: 20, name: 'WhatsApp' }).replace(/[^\d]/g, ''),
     hotline: str(body.hotline, { max: 30, name: 'Hotline' }),
-    ...Object.fromEntries([['company', 60, 'Company name'], ['address', 100, 'Address'], ['contact_phone', 30, 'Contact number']]
-      .filter(([k]) => body[k] !== undefined).map(([k, max, name]) => [k, str(body[k], { max, name }).replace(/\s+/g, ' ')])),
+    ...Object.fromEntries([['company', 60, 'Company name'], ['address', 120, 'Address'], ['contact_phone', 30, 'Contact number']]
+      .filter(([k]) => body[k] !== undefined).map(([k, max, name]) => [k, str(body[k], { max, name }).replace(/[^\S\n]+/g, ' ').replace(/ ?\n\s*/g, '\n')])),
     bank_details: str(body.bank_details, { max: 400, name: 'Bank details' }),
     palette: PALETTES.includes(body.palette) ? body.palette : ((await getSettings()).palette || 'forest'),
     team_parent_pct: String(num(body.team_parent_pct ?? 20, { min: 0, max: 90, name: 'Upline agent share' })),

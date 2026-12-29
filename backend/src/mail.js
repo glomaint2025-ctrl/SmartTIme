@@ -42,7 +42,7 @@ function gmail() {
 async function signedBy() {
   try {
     const s = await require('./db').getSettings();
-    return [s.company, s.address, s.contact_phone].map((x) => String(x || '').trim()).filter(Boolean);
+    return [s.company, ...String(s.address || '').split('\n'), s.contact_phone && `Tel: ${s.contact_phone}`].map((x) => String(x || '').trim()).filter(Boolean);
   } catch { return []; }
 }
 const SIGN = '<!--signed-->'; // where layout() leaves room for it

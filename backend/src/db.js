@@ -503,8 +503,8 @@ const DEFAULT_SETTINGS = {
   whatsapp: '',
   hotline: '',
   // Who signs the emails and SMS, under each message. An empty one is left out.
-  company: 'Gloma International',
-  address: '',
+  company: 'Gloma International (Pvt) Ltd',
+  address: 'No. 15/1/8, Mathagoda Junction,\nKottawa, Pannipitiya',
   contact_phone: '+94 77 065 4639',
   bank_details: '',
   // Agent teams: share of a seller's commission that goes up the team, and how many sub-agents each level may add.
@@ -543,6 +543,8 @@ async function getSettings() {
   for (const r of await db.prepare('SELECT key, value FROM settings').all()) out[r.key] = r.value;
   // The shop was called TechNest / Gloma Nest before. A database that still has an old name shows SmartTime.
   if (out.store_name === 'TechNest' || out.store_name === 'Gloma Nest') out.store_name = 'SmartTime';
+  // The first version had a shorter company name and no address: a save from then gets the full ones.
+  if (out.company === 'Gloma International') { delete out.company; if (!out.address) delete out.address; }
   for (const k of ['company', 'address', 'contact_phone']) if (out[k] === undefined) out[k] = DEFAULT_SETTINGS[k]; // added later
   // Same for the first tagline, unless the admin typed their own.
   if (out.tagline === 'Software, websites and digital tools. Delivered fast.') out.tagline = DEFAULT_SETTINGS.tagline;
