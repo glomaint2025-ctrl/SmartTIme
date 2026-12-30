@@ -2718,3 +2718,9 @@ html[data-test-site]:not(:has(.test-strip)) body::before { content: 'Test site, 
 .ov-net dl > div { display: flex; flex-direction: column; justify-content: space-between; } .ov-net dd small { color: var(--ink-3); font-weight: 500; font-size: 14px; } .ov-net dd a { color: inherit; } .ov-net .hot { color: var(--warn); }
 #dsSide .ds-facts { margin: 8px 0 0; } #dsSide .ds-facts + h4 { margin-top: 26px; }
 @media (max-width: 480px) { .modal-foot { flex-wrap: wrap; } } /* three buttons do not fit in one row of a phone */
+/* Payouts, To review: an order for the lead of another agent */
+.cr-list { display: grid; gap: 14px; } .cr { padding: 18px; } .cr-top { display: flex; gap: 12px; align-items: flex-start; flex-wrap: wrap; } .cr-top .grow { flex: 1 1 220px; min-width: 0; } .cr-top b, .cr-top .small { display: block; overflow-wrap: anywhere; }
+.cr-two { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 14px 0; } .cr-side { padding: 14px; border-radius: 14px; background: var(--surface-2); min-width: 0; } .cr-side.own { background: var(--brand-soft); }
+.cr-side small, .cr-side b, .cr-side span { display: block; overflow-wrap: anywhere; } .cr-side small { color: var(--ink-3); } .cr-side p { margin: 8px 0 0; font-size: 13.5px; }
+.cr-foot { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+@media (max-width: 560px) { .cr-two { grid-template-columns: 1fr; } .cr-foot .btn { min-height: 44px; } }

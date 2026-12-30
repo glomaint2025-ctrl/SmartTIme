@@ -428,6 +428,26 @@ const SALE_TEAM = `UPDATE orders o SET team = (SELECT json_agg(json_build_object
 const ADD_PLACE = `ALTER TABLE orders ADD COLUMN IF NOT EXISTS customer_district TEXT NOT NULL DEFAULT '';
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS team TEXT NOT NULL DEFAULT '';
 ${SALE_TEAM}`;
+// An order for a customer who is the lead of another agent waits for a decision of the office (backend/src/checks.js). moved = that commission went to another agent.
+const ADD_CHECKS = `ALTER TABLE order_commissions ADD COLUMN IF NOT EXISTS moved INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE IF NOT EXISTS order_checks (
+  order_id INTEGER PRIMARY KEY REFERENCES orders(id) ON DELETE CASCADE,
+  lead_id INTEGER NOT NULL REFERENCES leads(id) ON DELETE CASCADE,
+  seller_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  owner_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  decision TEXT NOT NULL DEFAULT '',
+  reason TEXT NOT NULL DEFAULT '',
+  who TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT (${T}),
+  closed_at TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_order_checks_lead ON order_checks (lead_id);
+ALTER TABLE order_checks ENABLE ROW LEVEL SECURITY`;
+// The same product and the same number as a lead of another agent. Not when the seller has an open lead for it too: the office accepted both.
+const CHECK_SALE = `INSERT INTO order_checks (order_id, lead_id, seller_id) SELECT o.id, l.id, o.agent_id FROM orders o JOIN leads l ON l.status IN ('open', 'review') AND l.owner_id <> o.agent_id
+    AND l.phone_key = right(regexp_replace(o.phone, '[^0-9]', '', 'g'), 9) AND l.product_id IN (SELECT i.product_id FROM order_items i WHERE i.order_id = o.id)
+  WHERE o.id = ? AND o.sub_id IS NULL AND NOT EXISTS (SELECT 1 FROM leads m WHERE m.owner_id = o.agent_id AND m.status = 'open' AND m.product_id = l.product_id AND m.phone_key = l.phone_key)
+  ORDER BY (l.status = 'open') DESC, l.id LIMIT 1 ON CONFLICT DO NOTHING`;
 // Customer leads (backend/src/leads.js): a business somebody talks to about one product. status is open, review (looks like another one), won or lost.
 // biz_key and phone_key are the name and the number in one form. Only one open lead for the same business, number and product.
 const ADD_LEADS = `CREATE TABLE IF NOT EXISTS leads (
@@ -781,6 +801,7 @@ ${ADD_WISH};
 ${ADD_APPLICANTS};
 ${ADD_LEADS};
 ${ADD_PLACE};
+${ADD_CHECKS};
 ${ADD_SECURITY}`;
 const TABLES = ['users', 'sessions', 'categories', 'products', 'plans', 'agent_overrides', 'orders', 'order_items', 'license_keys', 'payouts', 'settings', 'order_commissions', 'files', 'password_tokens', 'conversations', 'messages', 'message_reads', 'tries', 'audit_log', 'phone_codes', 'refunds', 'ledger', 'subs', 'materials', 'material_done'];
 // Every table of the shop, in the order they are made. Read from the schema itself, so a backup can't forget a new one.
@@ -916,6 +937,7 @@ function init() {
         try { await query('SELECT 1 FROM agent_notes LIMIT 1'); } catch (e) { if (e.code !== '42P01') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_APPLICANTS}`); }
         try { await query('SELECT 1 FROM meetings LIMIT 1'); } catch (e) { if (e.code !== '42P01') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_LEADS}`); }
         try { await query('SELECT customer_district, team FROM orders LIMIT 1'); } catch (e) { if (e.code !== '42703') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_PLACE}`); }
+        try { await query('SELECT 1 FROM order_checks LIMIT 1'); } catch (e) { if (e.code !== '42P01') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_CHECKS}`); }
       }
     }
     if (!ready) {
@@ -1085,8 +1107,11 @@ async function markSale(id, { district = '', from = null } = {}) {
   if (from) {
     await db.prepare(`UPDATE orders SET team = f.team, customer_district = f.customer_district FROM (SELECT (SELECT team FROM orders WHERE id = ?) AS team,
       (SELECT customer_district FROM orders WHERE id = ? OR (sub_id = ? AND id <> ?) ORDER BY id DESC LIMIT 1) AS customer_district) f WHERE orders.id = ?`).run(from.order_id, from.order_id, from.id, id, id);
-  } else await db.prepare('UPDATE orders SET customer_district = ? WHERE id = ?').run(district, id);
+  } else {
+    await db.prepare('UPDATE orders SET customer_district = ? WHERE id = ?').run(district, id);
+    await db.prepare(CHECK_SALE).run(id);
+  }
   await db.prepare(`${SALE_TEAM} AND o.id = ?`).run(id);
 }
 
-module.exports = { markSale, db, tx, init, close, query, sqlTime, TABLES, SCHEMA, ALL_TABLES, ownClient, LEDGER_FILL, hashPassword, verifyPassword, newAgentCode, getSettings, defaultSettings, ROOT, DATA_DIR };
+module.exports = { markSale, SALE_TEAM, db, tx, init, close, query, sqlTime, TABLES, SCHEMA, ALL_TABLES, ownClient, LEDGER_FILL, hashPassword, verifyPassword, newAgentCode, getSettings, defaultSettings, ROOT, DATA_DIR };

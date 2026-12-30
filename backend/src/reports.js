@@ -46,8 +46,8 @@ async function build({ from, to, today, money, cost, cap }) {
   const ids = [...new Set([...orders.map((o) => o.id), ...refunds.map((r) => r.order_id)])];
   const [items, shares, backs] = await Promise.all([
     db.prepare('SELECT i.order_id, i.product_id, COALESCE(p.name, i.product_name) AS name, i.qty, i.unit_price, i.unit_cost, i.cost_free, i.unit_commission FROM order_items i LEFT JOIN products p ON p.id = i.product_id WHERE i.order_id = ANY(?) ORDER BY i.id').all(ids),
-    db.prepare('SELECT order_id, agent_id, amount FROM order_commissions WHERE order_id = ANY(?)').all(orders.map((o) => o.id)),
-    db.prepare("SELECT refund_id, agent_id, amount FROM ledger WHERE kind = 'reverse' AND refund_id = ANY(?)").all(refunds.map((r) => r.id)),
+    db.prepare('SELECT order_id, agent_id, amount FROM order_commissions WHERE moved = 0 AND order_id = ANY(?)').all(orders.map((o) => o.id)),
+    db.prepare("SELECT refund_id, agent_id, amount FROM ledger WHERE kind = 'reverse' AND refund_id = ANY(?) AND NOT EXISTS (SELECT 1 FROM order_commissions c WHERE c.id = oc_id AND c.moved = 1)").all(refunds.map((r) => r.id)),
   ]);
   const itemsOf = new Map();
   for (const it of items) { if (!itemsOf.has(it.order_id)) itemsOf.set(it.order_id, []); itemsOf.get(it.order_id).push(it); }

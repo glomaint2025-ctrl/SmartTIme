@@ -1338,7 +1338,7 @@ route('GET', '/api/agent/products', { role: 'agent' }, async ({ user }) => {
 
 route('GET', '/api/agent/orders', { role: 'agent' }, async ({ user }) => {
   // Own sales and team sales the agent gets a share of. The customer is shown only for their own sales.
-  const orders = await db.prepare(`SELECT o.id, o.order_no, o.customer_name, o.phone, o.status, o.sub_id IS NOT NULL AS renewal, o.sub_change = 1 AS plan_change, ${REV} AS subtotal, o.total, o.discount, o.refunded, CASE WHEN o.status = 'cancelled' THEN o.total_commission ELSE ${COMM} END AS total_commission, o.created_at, COALESCE(oc.ok, false) AS approved,
+  const orders = await db.prepare(`SELECT o.id, o.order_no, o.customer_name, o.phone, o.status, o.sub_id IS NOT NULL AS renewal, o.sub_change = 1 AS plan_change, ${REV} AS subtotal, o.total, o.discount, o.refunded, CASE WHEN o.status = 'cancelled' THEN o.total_commission ELSE ${COMM} END AS total_commission, o.created_at, COALESCE(oc.ok, false) AS approved, ${ledger.CHECKING} AS checking,
       COALESCE(CASE WHEN o.status = 'cancelled' THEN oc.gross ELSE oc.amount END, 0) AS my_share, COALESCE(oc.role, 'seller') AS role, s.name AS seller_name
      FROM orders o LEFT JOIN ${OC} oc ON oc.order_id = o.id AND oc.agent_id = ? LEFT JOIN users s ON s.id = o.agent_id
      WHERE o.agent_id = ? OR oc.id IS NOT NULL ORDER BY o.id DESC LIMIT 500`).all(user.id, user.id);
@@ -1422,7 +1422,7 @@ route('GET', '/api/agent/notifications', { role: 'agent' }, async ({ user }) => 
     ...team.map((m) => ({ kind: 'team', who: m.name, parent: m.deeper ? m.parent : '', pending: m.status === 'pending', t: m.t })),
     ...logs.map((l) => ({ kind: l.code === 'signin' ? 'device' : 'wrong', n: l.n, place: l.place, t: l.t })));
   const lead = await leads.forAgent(user, from);
-  feed.push(...lead.feed);
+  feed.push(...lead.feed, ...await checks.feed(user.id, from));
   feed.sort((a, b) => String(b.t).localeCompare(String(a.t)));
   return { wait: { ...lead.wait, unread: [...unread.values()].reduce((s, n) => s + n, 0), unpaid: unpaid.n }, feed: feed.slice(0, 40) };
 });
@@ -1529,7 +1529,7 @@ function rangeSql(range, col = 'o.created_at') {
 function toApproveSql(settings) {
   const r = ledger.rules(settings);
   return r.auto ? 'SELECT 0 n' : `SELECT COUNT(DISTINCT oc.order_id) n FROM ${OC} oc JOIN orders o ON o.id = oc.order_id WHERE o.status = 'delivered' AND NOT oc.ok
-    AND oc.amount > 0 AND NOT ${ledger.HELD} AND substr(COALESCE(o.delivered_at, o.updated_at), 1, 10) <= ${daysAgo(r.days)}`;
+    AND oc.amount > 0 AND NOT ${ledger.HELD} AND NOT ${ledger.CHECKING} AND substr(COALESCE(o.delivered_at, o.updated_at), 1, 10) <= ${daysAgo(r.days)}`;
 }
 // Delivered orders whose commission would be approved now, but your cost is missing.
 const heldSql = (settings) => `SELECT COUNT(DISTINCT oc.order_id) n FROM ${OC} oc JOIN orders o ON o.id = oc.order_id WHERE o.status = 'delivered' AND NOT oc.ok
@@ -1579,7 +1579,7 @@ route('GET', '/api/admin/notifications', { role: 'admin' }, async ({ user }) => 
   ].sort((a, b) => String(b.t).localeCompare(String(a.t))).slice(0, 40);
   const commissions = (await db.prepare(toApproveSql(await getSettings())).get()).n;
   const no_cost = (await db.prepare(heldSql(await getSettings())).get()).n;
-  return { wait: { ...wait, leads: await leads.toCheck(), backup: await backupState(), errors: (await db.prepare(`SELECT COUNT(*) AS n FROM problems WHERE ${problems.OPEN}`).get()).n, unread, commissions, no_cost, low_keys: keysRunningOut(plans, counts).slice(0, 8) }, feed };
+  return { wait: { ...wait, leads: await leads.toCheck(), checks: await checks.count(), backup: await backupState(), errors: (await db.prepare(`SELECT COUNT(*) AS n FROM problems WHERE ${problems.OPEN}`).get()).n, unread, commissions, no_cost, low_keys: keysRunningOut(plans, counts).slice(0, 8) }, feed };
 });
 
 route('GET', '/api/admin/overview', { role: 'admin' }, async ({ query }) => {
@@ -1693,7 +1693,7 @@ route('GET', '/api/admin/overview', { role: 'admin' }, async ({ query }) => {
     dash,
     revenue: delivered.rev, profit: delivered.rev - delivered.cost - delivered.comm, cost: delivered.cost,
     commission_earned: delivered.comm, commission_paid: owed.paid, commission_owed: owed.available, commission_soon: owed.soon, commission_pending: owed.pending, commission_back: owed.back,
-    to_approve: toApprove.n, no_cost: (await db.prepare(heldSql(await getSettings())).get()).n, renewals: (await db.prepare(`SELECT COUNT(*) n FROM subs WHERE status='active' AND next_at <= ${TODAY}`).get()).n,
+    to_approve: toApprove.n, to_check: await checks.count(), no_cost: (await db.prepare(heldSql(await getSettings())).get()).n, renewals: (await db.prepare(`SELECT COUNT(*) n FROM subs WHERE status='active' AND next_at <= ${TODAY}`).get()).n,
     delivered_orders: delivered.n,
     open_revenue: open.rev, open_profit: open.rev - open.cost - open.comm, open_commission: open.comm, open_orders: open.n,
     month_revenue: month.rev, month_profit: month.profit, month_orders: month.n,
@@ -3293,6 +3293,8 @@ route('POST', '/api/admin/agents/:id/reject', { role: 'admin' }, async ({ params
 });
 
 // ---------------------------------------------------------------- customer leads and meetings (backend/src/leads.js)
+// Orders for a customer who is the lead of another agent: the commission waits for the office (backend/src/checks.js).
+const checks = require('./src/checks')({ route, HttpError, bad, str, splitCommission, agentRow, syncLedger, startPlans });
 const leads = require('./src/leads')({ route, HttpError, bad, str, int, cleanDistrict, localNow, countTry: sec.countTry, mail,
   mailWrap: async (a, rows) => {
     const store = await storeName();
@@ -3822,7 +3824,7 @@ route('GET', '/api/admin/commissions', { role: 'admin' }, async () => {
   await syncLedger();
   const r = ledger.rules(await getSettings());
   const rows = await db.prepare(`SELECT o.id, o.order_no, o.customer_name, o.status, o.total, o.refunded, o.paid_at, o.delivered_at, substr(COALESCE(o.delivered_at, o.updated_at), 1, 10) AS day,
-      ${ledger.HELD} AS held, oc.role, oc.amount, u.name, u.id AS agent_id FROM ${OC} oc JOIN orders o ON o.id = oc.order_id JOIN users u ON u.id = oc.agent_id
+      ${ledger.HELD} AS held, ${ledger.CHECKING} AS checking, oc.role, oc.amount, u.name, u.id AS agent_id FROM ${OC} oc JOIN orders o ON o.id = oc.order_id JOIN users u ON u.id = oc.agent_id
     WHERE NOT oc.ok AND oc.amount > 0 AND ${PAID} ORDER BY o.delivered_at NULLS LAST, o.id, oc.id`).all();
   const by = new Map();
   for (const { role, amount, name, agent_id, day, ...o } of rows) {
@@ -3839,8 +3841,9 @@ route('POST', '/api/admin/commissions/approve', { role: 'admin' }, async ({ body
   if (!ids.length) throw bad('Choose an order');
   await syncLedger();
   const n = await ledger.approve(await getSettings(), ids, user.name, localNow().slice(0, 10));
+  if (!n && (await db.prepare(`SELECT COUNT(*) n FROM orders o WHERE o.id = ANY(?) AND ${ledger.CHECKING}`).get(ids)).n) throw bad('The customer is the lead of another agent. Decide first who gets the commission (Payouts, To review).');
   if (!n) throw bad((await db.prepare(`SELECT COUNT(*) n FROM orders o WHERE o.id = ANY(?) AND ${ledger.HELD}`).get(ids)).n ? 'Add your cost of the product first (Payouts, Missing costs). Then the commission can be approved.' : 'Nothing to approve. The order has to be delivered first.');
-  const nos = (await db.prepare(`SELECT o.order_no FROM orders o WHERE o.id = ANY(?) AND o.status = 'delivered' AND NOT ${ledger.HELD} ORDER BY o.id`).all(ids)).map((x) => x.order_no);
+  const nos = (await db.prepare(`SELECT o.order_no FROM orders o WHERE o.id = ANY(?) AND o.status = 'delivered' AND NOT ${ledger.HELD} AND NOT ${ledger.CHECKING} ORDER BY o.id`).all(ids)).map((x) => x.order_no);
   await log({ kind: 'payouts', what: `Approved the commission of ${n} order${n === 1 ? '' : 's'}`, now: nos.slice(0, 10).join(', ') + (nos.length > 10 ? ` and ${nos.length - 10} more` : '') });
   return { ok: true, count: n };
 });

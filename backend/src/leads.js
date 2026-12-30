@@ -287,6 +287,8 @@ module.exports = ({ route, HttpError, bad, str, int, cleanDistrict, localNow, co
         await event(l.id, user, 'transfer', { old: l.owner, now: to.name, note: why });
         await db.prepare("UPDATE lead_asks SET status = 'moved', answer = ?, closed_at = ? WHERE lead_id = ? AND agent_id = ? AND status = 'open'").run(why, now, l.id, to.id);
         await closeAsks(l.id, 'kept', '', to.id);
+        // An order of the new agent for this customer waited for a decision: this is the decision.
+        await db.prepare("UPDATE order_checks SET decision = 'seller', reason = ?, who = ?, owner_id = ?, closed_at = ? WHERE lead_id = ? AND closed_at = '' AND seller_id = ?").run(why, user.name, l.owner_id, now, l.id, to.id);
         return ['Moved', l, to.name, ' to another agent'];
       }
       if (body.action === 'keep') {

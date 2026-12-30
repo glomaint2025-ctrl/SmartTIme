@@ -23,7 +23,7 @@
   const cost = (p) => (p.billing === 'ask' ? TN.ASK_PRICE : `${money(p.price)}${p.billing === 'month' || p.billing === 'year' ? ` every ${p.billing}` : ''}`);
   const rateLabel = (p) => (p.commission_type === 'percent' ? `${+Number(p.commission_value).toFixed(2)}% of price` : 'Fixed per sale');
   const commissionState = (o) => (o.status === 'cancelled' ? '<span class="badge bad">None</span>' : o.status === 'refunded' ? '<span class="badge bad">Taken back</span>'
-    : o.approved ? '<span class="badge ok">Earned</span>' : o.status === 'awaiting_payment' ? '<span class="badge">Not paid yet</span>' : '<span class="badge warn">Pending</span>');
+    : o.approved ? '<span class="badge ok">Earned</span>' : o.checking && o.status !== 'awaiting_payment' ? '<span class="badge info">Office is checking</span>' : o.status === 'awaiting_payment' ? '<span class="badge">Not paid yet</span>' : '<span class="badge warn">Pending</span>');
   const canHaveTeam = (user.level || 1) < 3;
   const { LEVEL_NAME } = TN;
   const UNDER = LEVEL_NAME[(user.level || 1) + 1]; // who is directly in this agent's team
@@ -60,6 +60,7 @@
     training: ['book', 'brand', 'training', () => 'New training lesson'], marketing: ['image', 'brand', 'training', () => 'New marketing file'],
     lead_accept: ['briefcase', 'ok', 'leads', () => 'The office accepted your customer'], lead_extend: ['briefcase', 'ok', 'leads', () => 'You got more days for a customer'],
     lead_transfer: ['briefcase', 'brand', 'leads', () => 'The office gave you a customer'], lead_lost: ['briefcase', 'warn', 'leads', () => 'The office closed a customer'], lead_answer: ['briefcase', 'info', 'leads', () => 'The office answered your request'],
+    check_kept: ['check', 'ok', 'orders', (x) => `The office checked ${x.order}. The sale is yours.`], check_moved: ['refresh', 'warn', 'payouts', (x) => `The office gave the sale ${x.order} to another agent`], check_got: ['wallet', 'ok', 'orders', (x) => `The office gave you the sale ${x.order}`],
     device: ['shield', 'warn', 'profile', () => 'Your account was opened on a new device'], wrong: ['shield', 'bad', 'profile', () => 'Many wrong passwords for your account'],
   };
   async function bellItems() {
