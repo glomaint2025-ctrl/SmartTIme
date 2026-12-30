@@ -27,7 +27,9 @@
   const canHaveTeam = (user.level || 1) < 3;
   const LEVEL_NAME = { 1: 'Main agent', 2: 'Sub-agent', 3: 'Sub-sub-agent' };
   // Who an order came from, for team sales.
-  const fromLabel = (o) => (o.role === 'seller' ? '' : `<span class="badge brand">${icon('users', 'sm')}${esc(o.seller_name || 'Team')}</span>`);
+  const fromLabel = (o) => (o.role === 'seller' ? '' : `<span class="badge brand">${icon('users', 'sm')}Team sale</span>`);
+  // The customer of an own sale. For a team sale only the seller is known here.
+  const orderWho = (o) => (o.role === 'seller' ? esc(o.customer_name) : `Sold by ${esc(o.seller_name || 'your team')}`);
   // Who got what from one order's commission: the seller, their leader, the top leader ("You" for this agent).
   const SPLIT_ROLE = { seller: 'sold it', parent: 'leader', grandparent: 'top leader' };
   // Plans paid every month or year: what the agent gets for each next payment.
@@ -120,7 +122,7 @@
     };
 
     const recentOrdersHtml = d.recent.length ? `<div class="list-rows">${d.recent.slice(0, 4).map((o) => `<div>
-      <div style="flex:1;min-width:0"><b>${esc(o.customer_name)}</b> ${fromLabel(o)}<div class="small muted">${esc(o.order_no)} &middot; ${TN.timeAgo(o.created_at)}${o.role !== 'seller' ? ` &middot; ${o.role === 'parent' ? 'you are their leader' : 'you are their top leader'}` : ''}</div></div>
+      <div style="flex:1;min-width:0"><b>${orderWho(o)}</b> ${fromLabel(o)}<div class="small muted">${esc(o.order_no)} &middot; ${TN.timeAgo(o.created_at)}${o.role !== 'seller' ? ` &middot; ${o.role === 'parent' ? 'you are their leader' : 'you are their top leader'}` : ''}</div></div>
       <div style="text-align:right"><div class="comm"><b>+${money(o.my_share)}</b></div>${TN.statusPill(o.status)}</div></div>`).join('')}</div>`
       : `<div class="empty" style="padding:24px">${icon('receipt', 'lg')}<b style="margin-top:10px">No orders yet</b>Share your link below to get your first sale.</div>`;
 
@@ -279,13 +281,13 @@
       }
       $('#list').innerHTML = `<div class="table-wrap d-only"><table class="t"><thead><tr><th>Order</th><th>Customer</th><th>Items</th><th class="num">Order value</th><th>Commission shared</th><th class="num">Your share</th><th>Status</th></tr></thead><tbody>
         ${rows.map((o) => `<tr data-no="${esc(o.order_no)}"><td><b style="white-space:nowrap">${esc(o.order_no)}</b><div class="small muted">${TN.fmtDate(o.created_at)}</div></td>
-          <td>${esc(o.customer_name)}<div class="small muted">${o.role === 'seller' ? esc(o.phone) : `Sold by ${esc(o.seller_name || 'your team')}`}</div></td>
+          <td>${orderWho(o)}<div class="small muted">${o.role === 'seller' ? esc(o.phone) : 'Team sale'}</div></td>
           <td class="small">${o.items.map((i) => `${esc(i.product_name)} <span class="muted">${esc(i.plan_name)}${i.qty > 1 ? ` &times;${i.qty}` : ''}</span>`).join('<br>')}</td>
           <td class="num">${money(o.subtotal)}<div class="small muted">commission ${money(o.total_commission)}</div></td>
           <td>${splitLine(o) || '<span class="small muted">All yours</span>'}</td>
           <td class="num"><span class="comm"><b style="${o.status === 'cancelled' ? 'color:var(--ink-3);text-decoration:line-through' : ''}">${money(o.my_share)}</b>${commissionState(o)}</span></td>
-          <td><div class="stack" style="gap:4px">${TN.statusPill(o.status)}${o.renewal ? '<span class="badge info">Renewal</span>' : ''}${fromLabel(o)}</div></td></tr>`).join('')}</tbody></table></div>
-        <div class="m-list m-only">${rows.map((o) => `<div class="m-item" data-no="${esc(o.order_no)}"><div class="grow"><b>${esc(o.customer_name)}</b>
+          <td><div class="stack" style="gap:4px">${TN.statusPill(o.status)}${o.renewal ? '<span class="badge info">Renewal</span>' : ''}</div></td></tr>`).join('')}</tbody></table></div>
+        <div class="m-list m-only">${rows.map((o) => `<div class="m-item" data-no="${esc(o.order_no)}"><div class="grow"><b>${orderWho(o)}</b>
           <small>${esc(o.order_no)} &middot; ${TN.fmtDate(o.created_at)}</small><div class="row wrap-row" style="margin-top:6px;gap:6px">${TN.statusPill(o.status)}${o.renewal ? '<span class="badge info">Renewal</span>' : ''}${fromLabel(o)}</div>${splitLine(o)}</div>
           <div class="end"><div class="small muted">${money(o.subtotal)}</div><div class="tnum" style="font-weight:800;color:${o.status === 'cancelled' ? 'var(--ink-3)' : 'var(--ok)'}">+${money(o.my_share)}</div>${commissionState(o)}</div></div>`).join('')}</div>`;
     };

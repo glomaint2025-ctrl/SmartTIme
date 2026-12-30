@@ -108,6 +108,8 @@ const ADD_CODES = "ALTER TABLE products ADD COLUMN IF NOT EXISTS code TEXT NOT N
 const ADD_ASSIGNED = 'ALTER TABLE orders ADD COLUMN IF NOT EXISTS assigned_to INTEGER REFERENCES users(id) ON DELETE SET NULL';
 // When the person ticked that they agree to the Terms and the Privacy Policy ('' = before there was a tick, or added by an admin).
 const ADD_AGREED = "ALTER TABLE orders ADD COLUMN IF NOT EXISTS agreed_at TEXT NOT NULL DEFAULT ''; ALTER TABLE users ADD COLUMN IF NOT EXISTS agreed_at TEXT NOT NULL DEFAULT ''";
+// What somebody asked for on the sign-up form: the role (1 District Manager, 2 Business Agent, 3 Sales Partner, 0 = not said) and their leader's agent code.
+const ADD_WISH = "ALTER TABLE users ADD COLUMN IF NOT EXISTS want_level INTEGER NOT NULL DEFAULT 0; ALTER TABLE users ADD COLUMN IF NOT EXISTS want_code TEXT NOT NULL DEFAULT ''";
 // The commission ledger (backend/src/ledger.js), refunds, and what a payout needs: the bank's reference, who paid, and undoing it without deleting it.
 // LEDGER_FILL writes the lines for what was earned and paid before the ledger existed, so nobody's balance changes.
 const LEDGER_FILL = `
@@ -466,6 +468,7 @@ ${ADD_CODES};
 ${ADD_PHONE};
 ${ADD_LEDGER};
 ${ADD_SUBS};
+${ADD_WISH};
 ${ADD_SECURITY}`;
 const TABLES = ['users', 'sessions', 'categories', 'products', 'plans', 'agent_overrides', 'orders', 'order_items', 'license_keys', 'payouts', 'settings', 'order_commissions', 'files', 'password_tokens', 'conversations', 'messages', 'message_reads', 'tries', 'audit_log', 'phone_codes', 'refunds', 'ledger', 'subs'];
 
@@ -577,6 +580,7 @@ function init() {
         try { await query('SELECT words FROM products LIMIT 1'); } catch (e) { if (e.code !== '42703') throw e; await query(ADD_WORDS); }
         try { await query('SELECT assigned_to FROM orders LIMIT 1'); } catch (e) { if (e.code !== '42703') throw e; await query(ADD_ASSIGNED); }
         try { await query('SELECT o.agreed_at, u.agreed_at FROM orders o, users u LIMIT 1'); } catch (e) { if (e.code !== '42703') throw e; await query(ADD_AGREED); }
+        try { await query('SELECT want_level, want_code FROM users LIMIT 1'); } catch (e) { if (e.code !== '42703') throw e; await query(ADD_WISH); }
         try { await query('SELECT p.code, pl.code, pl.billing FROM products p, plans pl LIMIT 1'); } catch (e) { if (e.code !== '42703') throw e; await query(ADD_CODES); }
         // Tables added later (42P01 = not there yet). The lock lets one copy of the site do it at a time.
         try { await query('SELECT 1 FROM audit_log LIMIT 1'); } catch (e) { if (e.code !== '42P01') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_SECURITY}`); }

@@ -1595,6 +1595,12 @@
     return { people: ds.length, orders: ds.reduce((s, x) => s + x.orders, 0), sales: ds.reduce((s, x) => s + x.sales, 0) };
   }
 
+  // What a person asked for on the sign-up form, with the leader whose code they typed.
+  const ROLE_NAME = { 1: 'District Manager', 2: 'Business Agent', 3: 'Sales Partner' };
+  const wishOf = (r, all) => {
+    const lead = r.want_code && all.find((a) => a.agent_code === r.want_code);
+    return { lead, text: r.want_level ? `Wants to be a <b>${ROLE_NAME[r.want_level]}</b>${lead ? ` under <b>${esc(lead.name)}</b> (${esc(lead.agent_code)}${lead.district !== r.district ? `, ${esc(lead.district || 'no district')}` : ''})` : r.want_level > 1 ? ', gave no leader' : ''}` : 'Public application' };
+  };
   // Approve someone. A person who applied by themselves becomes the District Manager, or goes under the leader chosen here.
   async function approveAgent(r, all, onDone) {
     const [mi, si] = await Promise.all([getMail(), getSms()]);
@@ -1602,11 +1608,17 @@
     const manager = alone && all.find((a) => a.level === 1 && a.status === 'active' && a.district === r.district && a.id !== r.id);
     const leaders = alone ? all.filter((a) => a.id !== r.id && a.status === 'active' && a.team_limit > a.team_size)
       .sort((x, y) => (y.district === r.district) - (x.district === r.district) || x.level - y.level || x.name.localeCompare(y.name)) : [];
-    const opt = (a) => `<option value="${a.id}">${a.level === 1 ? 'Sub-agent' : 'Sub-sub-agent'} under ${esc(a.name)} (${esc(a.district || 'no district')}, ${a.team_size}/${a.team_limit})</option>`;
+    // The place they asked for is chosen already. Nobody becomes a District Manager by accident: without a leader, one has to be picked.
+    const wish = wishOf(r, all);
+    const pick = r.want_level > 1 ? (wish.lead || (r.want_level === 2 && manager) || null) : null;
+    const picked = pick && leaders.includes(pick) ? pick.id : 0;
+    const choose = !picked && (manager || r.want_level > 1);
+    const opt = (a) => `<option value="${a.id}"${a.id === picked ? ' selected' : ''}>${a.level === 1 ? 'Sub-agent' : 'Sub-sub-agent'} under ${esc(a.name)} (${esc(a.district || 'no district')}, ${a.team_size}/${a.team_limit})</option>`;
     const m = TN.modal({
       title: `Approve ${r.name}?`,
       body: `<div class="form-grid"><p style="margin:0">${esc(r.name)} (${esc(r.email)}) becomes an active agent${r.district ? ` in ${esc(r.district)}` : ''} and can start selling.</p>
-        ${alone ? field('Place', `<select class="select" id="aplace">${manager ? `<option value="">Choose a leader</option>` : `<option value="">District Manager of ${esc(r.district || '(no district)')} (main agent)</option>`}${leaders.map(opt).join('')}</select>`) : ''}
+        ${alone && r.want_level ? `<p style="margin:0">${wish.text}.${pick && !picked ? ` ${esc(pick.name)} has no free place or is not active.` : ''}</p>` : ''}
+        ${alone ? field('Place', `<select class="select" id="aplace">${choose ? '<option value="x" selected>Choose a place</option>' : ''}${manager ? '' : `<option value="">District Manager of ${esc(r.district || '(no district)')} (main agent)</option>`}${leaders.map(opt).join('')}</select>`) : ''}
         ${manager ? `<p class="small muted" style="margin:0">${esc(r.district)} already has a District Manager: ${esc(manager.name)}.</p>` : ''}
         ${inviteFields(mi, 'them')}${smsCheck(si)}<div class="form-error" id="aperr" hidden></div></div>`,
       foot: '<button type="button" class="btn ghost" data-close>Cancel</button><button type="button" class="btn primary" id="apok">Approve</button>',
@@ -1615,9 +1627,10 @@
     if (!mi.configured) { const rnd = new Uint8Array(8); crypto.getRandomValues(rnd); pw.value = Array.from(rnd, (b) => 'abcdefghjkmnpqrstuvwxyz23456789'[b % 31]).join(''); }
     $('#apok', m.el).onclick = async (ev) => {
       const btn = ev.currentTarget; const err = $('#aperr', m.el); err.hidden = true;
+      const place = $('#aplace', m.el);
+      if (place && place.value === 'x') { err.textContent = 'Choose a place first.'; err.hidden = false; place.focus(); return; }
       TN.setBusy(btn, true, 'Approving');
       try {
-        const place = $('#aplace', m.el);
         const body = { password: pw.value, parent_id: place && place.value ? Number(place.value) : null, send_invite: $('#inv', m.el) ? $('#inv', m.el).checked : false, send_sms: $('#bysms', m.el) ? $('#bysms', m.el).checked : false };
         const res = await api(`/api/admin/agents/${r.id}/approve`, { method: 'POST', body });
         sentToast(`${r.name} approved`, res, r.email);
@@ -1699,7 +1712,7 @@
             <span class="avatar lv-${r.level}">${esc(TN.initials(r.name))}</span>
             <div class="req-who"><b>${esc(r.name)}</b>${distTag(r)}
               <span class="small muted">${esc(r.email)} &middot; ${esc(r.phone)}${r.city ? ` &middot; ${esc(r.city)}` : ''}</span>
-              <span class="small">${lead ? `Asked by <b>${esc(lead.name)}</b> (${esc(LEVEL_NAME[lead.level] || '').toLowerCase()}, ${esc(lead.agent_code)})` : 'Public application'} &middot; ${TN.fmtDate(r.created_at)}</span>
+              <span class="small">${lead ? `Asked by <b>${esc(lead.name)}</b> (${esc(LEVEL_NAME[lead.level] || '').toLowerCase()}, ${esc(lead.agent_code)})` : wishOf(r, list).text} &middot; ${TN.fmtDate(r.created_at)}</span>
               ${lead ? `<span class="req-chain">${top ? `<span class="kind kind-1 sm">${esc(top.name)}</span>${icon('chevronRight', 'sm')}` : ''}<span class="kind kind-${lead.level} sm">${esc(lead.name)}</span>${icon('chevronRight', 'sm')}<span class="kind kind-${r.level} sm"><b>${esc(r.name)}</b> &middot; new ${esc((LEVEL_NAME[r.level] || '').toLowerCase())}</span></span>` : ''}
               ${r.request_note ? `<span class="req-note">&ldquo;${esc(r.request_note)}&rdquo;</span>` : ''}</div>
             <div class="req-act"><button type="button" class="btn sm primary" data-approve="${r.id}">${icon('check', 'sm')}Approve</button>

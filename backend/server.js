@@ -326,9 +326,29 @@ async function moveAgent(a, parent) {
   }
   return level;
 }
+// One agent account for each mobile number, however it is typed (077..., +94 77...).
+async function phoneFree(phone, exceptId = 0) {
+  const n = normPhone(phone);
+  if (n.length === 9 && await db.prepare("SELECT 1 FROM users WHERE role = 'agent' AND id <> ? AND right(regexp_replace(phone, '[^0-9]', '', 'g'), 9) = ?").get(exceptId, n)) throw bad('An agent account with this mobile number already exists');
+}
+// What somebody asks for on the sign-up form. It is only a wish: it takes no place in a team until the admin approves it.
+const ROLE_NAME = { 1: 'District Manager', 2: 'Business Agent', 3: 'Sales Partner' };
+async function signupWish(body, district) {
+  const level = body.role ? int(body.role, { min: 1, max: 3, name: 'Role' }) : 0; // empty = a page opened before roles were added
+  if (level === 1 && await managerOf(district)) throw bad('This district already has a District Manager. Please choose another role.');
+  const code = level > 1 ? str(body.leader_code, { max: 20, name: 'Leader code' }) : '';
+  if (!code) return { level, leader: null };
+  const leader = await getAgentByCode(code);
+  if (!leader) throw bad('This leader code is not valid. Check it with your leader, or leave it empty.');
+  if (leader.level === 3) throw bad('This is the code of a Sales Partner, who cannot have a team. Check the code with your leader.');
+  if (leader.level !== level - 1) throw bad(leader.level === 1 ? 'This is the code of a District Manager. Choose Business Agent to join their team.' : 'This is the code of a Business Agent. Choose Sales Partner to join their team.');
+  if (await cannotAddSub(leader)) throw bad('This team is full. Leave the code empty, and we will find you a leader.');
+  return { level, leader };
+}
 async function createAgent({ name, email, phone, city, district = '', password, parent, status, commission_rate = null, must_change_password = 0 }) {
   return tx(async () => {
     if (await db.prepare('SELECT 1 FROM users WHERE lower(email) = lower(?)').get(email)) throw bad('An account with this email already exists');
+    await phoneFree(phone);
     if (parent) { const why = await cannotAddSub(parent); if (why) throw bad(why); } else if (status === 'active') await checkManager(district || districtFromCity(city));
     const info = await db.prepare(`INSERT INTO users (role, name, email, phone, city, district, password_hash, status, agent_code, commission_rate, parent_id, level, must_change_password)
       VALUES ('agent',?,?,?,?,?,?,?,?,?,?,?,?)`).run(name, email, phone, city, district || districtFromCity(city), hashPassword(password), status, await newAgentCode(), commission_rate,
@@ -708,17 +728,19 @@ route('POST', '/api/auth/register', async ({ body, req, log }) => {
   const district = cleanDistrict(body.district);
   if (!district) throw bad('Please choose your district');
   const city = str(body.city, { max: 60, name: 'City' });
+  const wish = await signupWish(body, district);
   if (checkPhone) {
     phone = `0${mobile}`;
     if (!body.code) throw bad('Press "Send code" and enter the code from the SMS');
     const useCode = await checkPhoneCode(mobile, body.code);
     if (await db.prepare('SELECT 1 FROM users WHERE lower(email) = lower(?)').get(email)) throw bad('An account with this email already exists');
+    await phoneFree(phone);
     await useCode();
   }
   // No password here: the store's approval emails a temporary one, which is changed at the first sign in.
   const id = await createAgent({ name, email, phone, city, district, password: crypto.randomBytes(24).toString('base64url'), parent: null, status: 'pending' });
-  await db.prepare('UPDATE users SET agreed_at = ? WHERE id = ?').run(localNow(), id);
-  await log({ kind: 'users', who: name, what: `${name} asked to become an agent${checkPhone ? ' (phone number checked by SMS)' : ''}`, now: 'Waiting' });
+  await db.prepare('UPDATE users SET agreed_at = ?, want_level = ?, want_code = ? WHERE id = ?').run(localNow(), wish.level, wish.leader ? wish.leader.agent_code : '', id);
+  await log({ kind: 'users', who: name, what: `${name} asked to become ${wish.level ? `a ${ROLE_NAME[wish.level]}` : 'an agent'}${wish.leader ? ` under ${wish.leader.name}` : ''}${checkPhone ? ' (phone number checked by SMS)' : ''}`, now: 'Waiting' });
   return { id, status: 'pending' };
 });
 
@@ -1002,6 +1024,8 @@ async function teamCounts(ids) {
   return new Map(rows.map((r) => [r.id, r.n]));
 }
 
+// A leader sees who sold an order and their own share, never the customer of another agent.
+const ownCustomer = (o) => (o.role === 'seller' ? o : { ...o, customer_name: '', phone: '' });
 route('GET', '/api/agent/dashboard', { role: 'agent' }, async ({ user }) => {
   const series = await db.prepare(`SELECT substr(o.created_at, 1, 10) d, SUM(oc.amount) c, COUNT(DISTINCT o.id) n FROM ${OC} oc
      JOIN orders o ON o.id = oc.order_id WHERE oc.agent_id = ? AND o.status != 'cancelled' AND substr(o.created_at, 1, 10) >= ${daysAgo(13)}
@@ -1023,7 +1047,7 @@ route('GET', '/api/agent/dashboard', { role: 'agent' }, async ({ user }) => {
       COALESCE(SUM(CASE WHEN o.status != 'cancelled' AND NOT oc.ok THEN oc.amount END), 0) AS pending
      FROM ${OC} oc JOIN orders o ON o.id = oc.order_id JOIN users u ON u.id = oc.agent_id
      WHERE o.agent_id = ? AND oc.role != 'seller' GROUP BY oc.role, u.name ORDER BY oc.role DESC`).all(user.id);
-  return { user: publicUser(user), stats: await agentStats(user.id), series, top, recent, to_leaders,
+  return { user: publicUser(user), stats: await agentStats(user.id), series, top, recent: recent.map(ownCustomer), to_leaders,
     team_sales: teamSales.s, team_size: await teamCount(user.id), team_limit: teamLimit(user, await teamSettings()),
     refund_days: ledger.rules(await getSettings()).days };
 });
@@ -1104,7 +1128,7 @@ route('GET', '/api/agent/products', { role: 'agent' }, async ({ user }) => {
 });
 
 route('GET', '/api/agent/orders', { role: 'agent' }, async ({ user }) => {
-  // Own sales and team sales the agent gets a share of. Customer phone numbers only for their own sales.
+  // Own sales and team sales the agent gets a share of. The customer is shown only for their own sales.
   const orders = await db.prepare(`SELECT o.id, o.order_no, o.customer_name, o.phone, o.status, o.sub_id IS NOT NULL AS renewal, ${REV} AS subtotal, o.total, o.refunded, CASE WHEN o.status = 'cancelled' THEN o.total_commission ELSE ${COMM} END AS total_commission, o.created_at, COALESCE(oc.ok, false) AS approved,
       COALESCE(CASE WHEN o.status = 'cancelled' THEN oc.gross ELSE oc.amount END, 0) AS my_share, COALESCE(oc.role, 'seller') AS role, s.name AS seller_name
      FROM orders o LEFT JOIN ${OC} oc ON oc.order_id = o.id AND oc.agent_id = ? LEFT JOIN users s ON s.id = o.agent_id
@@ -1124,7 +1148,7 @@ route('GET', '/api/agent/orders', { role: 'agent' }, async ({ user }) => {
       splits.get(s.order_id).push({ name: s.name, role: s.role, amount: s.amount, me: s.agent_id === user.id });
     }
   }
-  return orders.map((o) => ({ ...o, phone: o.role === 'seller' ? o.phone : '', items: by.get(o.id) || [], split: splits.get(o.id) || [] }));
+  return orders.map((o) => ({ ...ownCustomer(o), items: by.get(o.id) || [], split: splits.get(o.id) || [] }));
 });
 
 // Plans the agent (or their team) sold that customers pay again. The customer is shown only for the agent's own sales.
@@ -1176,7 +1200,7 @@ route('GET', '/api/agent/notifications', { role: 'agent' }, async ({ user }) => 
   const from = (await db.prepare(`SELECT ${since} d`).get()).d;
   const feed = [];
   for (const o of orders) {
-    const x = { order: o.order_no, who: o.customer_name, share: o.share, seller: o.mine ? '' : o.seller || '' };
+    const x = { order: o.order_no, who: o.mine ? o.customer_name : '', share: o.share, seller: o.mine ? '' : o.seller || '' };
     if (o.status === 'cancelled') feed.push({ kind: 'cancelled', ...x, share: 0, t: o.updated_at });
     // A renewal is one payment, not a new order that is delivered.
     for (const c of o.sub_id ? ['paid_at'] : STEPS) if (o[c] && o[c] >= from) feed.push({ kind: { delivered_at: 'delivered', paid_at: o.sub_id ? 'renewal' : 'paid', slip_at: 'slip', created_at: 'order' }[c], ...x, t: o[c] });
@@ -2104,7 +2128,7 @@ route('GET', '/api/admin/agents', { role: 'admin' }, async () => {
   }
   return agents.map((a) => {
     const oc = orderCount.get(a.id);
-    return { ...publicUser(a), bank_checked: a.bank_checked, commission_rate: a.commission_rate, overrides: ovCount.get(a.id) || 0, request_note: a.request_note || '',
+    return { ...publicUser(a), bank_checked: a.bank_checked, commission_rate: a.commission_rate, overrides: ovCount.get(a.id) || 0, request_note: a.request_note || '', want_level: a.want_level, want_code: a.want_code,
       orders: oc ? oc.n : 0, sales: oc ? oc.s : 0, stats: { ...stats.get(a.id), gave_up: gaveUp.get(a.id) || 0 },
       from_team: fromTeam.get(a.id) || {},
       parent_name: a.parent_id ? names.get(a.parent_id) || '' : '', team_size: counts.get(a.id) || 0, team_limit: teamLimit(a, ts) };
@@ -2306,6 +2330,7 @@ route('PUT', '/api/admin/agents/:id', { role: 'admin' }, async ({ body, params, 
   const email = body.email !== undefined ? cleanEmail(body.email) : a.email;
   await emailFree(email, id);
   await tx(async () => {
+    if (normPhone(phone) !== normPhone(a.phone)) await phoneFree(phone, id);
     if (a.level === 1 && status === 'active' && (a.status !== 'active' || district !== a.district)) await checkManager(district, id);
     await db.prepare('UPDATE users SET status=?, name=?, email=?, phone=?, city=?, district=?, commission_rate=?, bank_details=? WHERE id=?').run(status, name, email, phone, city, district, rate, bank, id);
   });
@@ -2342,7 +2367,7 @@ const districtState = (d, cap) => (d.managers ? (d.agents >= cap.agents && d.par
 async function districtData(query) {
   const [from, to] = ['from', 'to'].map((k) => (isDay(query.get(k)) ? query.get(k) : ''));
   const [people, ts, sales] = await Promise.all([
-    db.prepare(`SELECT u.id, u.name, u.agent_code, u.level, u.status, u.district, u.created_at, u.parent_id, p.name parent, p.district parent_district
+    db.prepare(`SELECT u.id, u.name, u.agent_code, u.level, u.status, u.district, u.created_at, u.parent_id, u.want_level, p.name parent, p.district parent_district
       FROM users u LEFT JOIN users p ON p.id = u.parent_id WHERE u.role = 'agent' ORDER BY u.level, u.name`).all(),
     teamSettings(),
     db.prepare(`SELECT o.agent_id id, COUNT(*) n, SUM(${REV}) s FROM orders o WHERE ${PAID} AND o.agent_id IS NOT NULL

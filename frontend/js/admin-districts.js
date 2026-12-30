@@ -82,7 +82,7 @@
           ${bar('District Manager', d.managers, 1)}${bar('Business Agents', d.agents, d.cap.agents)}${bar('Sales Partners', d.partners, d.cap.partners)}`}
           <dl class="ds-facts"><div><dt>Sales</dt><dd>${money(d.sales)}</dd></div><div><dt>Paid orders</dt><dd>${d.orders}</dd></div><div><dt>Commission to pay</dt><dd>${money(d.owed)}</dd></div></dl>
           ${waiting.length ? `<h4>Applications <span class="count">${waiting.length}</span></h4>${waiting.map((p) => `<div class="ds-person"><span class="avatar lv-${p.level}">${esc(TN.initials(p.name))}</span>
-            <span class="ds-who"><b>${esc(p.name)}</b><small>${p.parent ? `Asked by ${esc(p.parent)}` : 'Applied on the site'} · ${TN.timeAgo(p.created_at)}</small></span><button type="button" class="btn sm primary" data-approve="${p.id}">Approve</button></div>`).join('')}` : ''}
+            <span class="ds-who"><b>${esc(p.name)}</b><small>${p.parent ? `Asked by ${esc(p.parent)}` : p.want_level ? `Wants to be a ${ROLE[p.want_level]}` : 'Applied on the site'} · ${TN.timeAgo(p.created_at)}</small></span><button type="button" class="btn sm primary" data-approve="${p.id}">Approve</button></div>`).join('')}` : ''}
           <h4>Team <span class="count">${team.length}</span></h4>${team.length ? team.map(person).join('') : '<p class="muted">Nobody here yet.</p>'}`;
       }
       const side = () => (open ? drawOne(open) : (turn++, drawList()));

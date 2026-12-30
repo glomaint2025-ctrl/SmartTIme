@@ -3,39 +3,39 @@
    When something changes here, change all three languages and the date. */
 TN.LEGAL = {
   privacy: {
-    en: { title: 'Privacy Policy', date: 'Last updated 29 December 2026', parts: [
+    en: { title: 'Privacy Policy', date: 'Last updated 30 December 2026', parts: [
       ['Who we are', 'SmartTime (smarttime.lk) is run by {company}, {address}. This page says what we know about you, why, and what you can ask us to do.'],
       ['What we keep about customers', ['Your name, WhatsApp number and email', 'What you ordered, your answers to our questions and your payment slip', 'The agent and the person at our office you chose', 'When you agreed to our Terms']],
       ['What we keep about agents', ['Your name, mobile number, email, district and town', 'The bank details you give us, so we can pay you', 'Your sales, commission, payments, team and messages', 'Your password, only in a scrambled form that we cannot read']],
       ['What we keep to protect the store', 'When someone signs in or changes something important, we write down the time, the internet address (IP), the kind of device and the rough place. We also count wrong passwords and requests, to stop attacks.'],
       ['Why we use it', ['To deliver your order and help you with it', 'To send you emails and SMS about your order or your account', 'To work out and pay commission', 'To stop fraud and misuse']],
-      ['Who can see it', 'The people at our office. The agent of your order sees your name, phone number and what you bought. Leaders of that agent see your name and the order, but not your phone number. We do not sell your details.'],
+      ['Who can see it', 'The people at our office. The agent of your order sees your name, phone number and what you bought. Leaders of that agent see the order, but not your name or phone number. We do not sell your details.'],
       ['Companies that help us run the store', ['Vercel and Supabase: the website, its database and its pictures. These are kept outside Sri Lanka', 'Google: email, "Continue with Google" and letter styles (fonts)', 'Dialog: SMS', 'Cloudflare: the "not a robot" check, when it is on', 'YouTube and Vimeo: product videos'], 'They get only what their part of the work needs.'],
       ['On your device', 'We keep a sign-in cookie for agents and office staff. Your browser also remembers your language, light or dark mode, your agent for 30 days, your orders and, if you tick it, your details. We do not use advertising cookies.'],
       ['How long we keep it', 'We keep orders and payments for as long as we need them to help you and for our accounts. You can ask us to delete the rest at any time.'],
       ['What you can ask', 'You can ask us to show you your details, correct them or delete them. Call or message us at {phone}. We may first check that it is really you.'],
       ['Changes', 'If we change this policy, we put the new one here with a new date.'],
     ] },
-    si: { title: 'පෞද්ගලිකත්ව ප්‍රතිපත්තිය', date: 'අවසන් වරට වෙනස් කළේ 2026 දෙසැම්බර් 29', parts: [
+    si: { title: 'පෞද්ගලිකත්ව ප්‍රතිපත්තිය', date: 'අවසන් වරට වෙනස් කළේ 2026 දෙසැම්බර් 30', parts: [
       ['අපි කවුද', 'SmartTime (smarttime.lk) පවත්වාගෙන යන්නේ {company}, {address} විසින්. ඔබ ගැන අප දන්නේ මොනවාද, ඒ ඇයි, ඔබට අපෙන් ඉල්ලන්න පුළුවන් මොනවාද කියා මේ පිටුවේ තියෙනවා.'],
       ['පාරිභෝගිකයන් ගැන අප තබාගන්නා දේ', ['ඔබේ නම, WhatsApp අංකය සහ ඊමේල් ලිපිනය', 'ඔබ ඇණවුම් කළ දේ, අපේ ප්‍රශ්නවලට දුන් පිළිතුරු සහ ගෙවීම් ස්ලිප් එක', 'ඔබ තේරූ නියෝජිත සහ අපේ කාර්යාලයේ කෙනා', 'ඔබ අපේ නියමයන්ට එකඟ වූ වේලාව']],
       ['නියෝජිතයන් ගැන අප තබාගන්නා දේ', ['ඔබේ නම, ජංගම දුරකථන අංකය, ඊමේල්, දිස්ත්‍රික්කය සහ නගරය', 'ඔබට ගෙවීමට ඔබ දෙන බැංකු විස්තර', 'ඔබේ විකුණුම්, කොමිස්, ගෙවීම්, කණ්ඩායම සහ පණිවිඩ', 'ඔබේ මුරපදය, අපටවත් කියවිය නොහැකි කේත ආකාරයකින් පමණි']],
       ['සාප්පුව ආරක්ෂා කිරීමට තබාගන්නා දේ', 'කෙනෙක් ඇතුල් වූ විට හෝ වැදගත් දෙයක් වෙනස් කළ විට වේලාව, අන්තර්ජාල ලිපිනය (IP), උපාංගයේ වර්ගය සහ දළ ස්ථානය සටහන් වෙනවා. ප්‍රහාර නවත්වන්න වැරදි මුරපද සහ ඉල්ලීම් ගණනත් බලනවා.'],
       ['ඒවා පාවිච්චි කරන්නේ ඇයි', ['ඔබේ ඇණවුම ලබා දී උදව් කරන්න', 'ඇණවුම හෝ ගිණුම ගැන ඊමේල් සහ SMS එවන්න', 'කොමිස් ගණන් බලා ගෙවන්න', 'වංචා සහ අනිසි භාවිතය නවත්වන්න']],
-      ['ඒවා බලන්න පුළුවන් කාටද', 'අපේ කාර්යාලයේ අයට. ඔබේ ඇණවුමේ නියෝජිතට ඔබේ නම, දුරකථන අංකය සහ ගත් දේ පෙනෙනවා. එම නියෝජිතගේ නායකයන්ට ඔබේ නම සහ ඇණවුම පෙනෙනවා, දුරකථන අංකය පෙනෙන්නේ නැහැ. අපි ඔබේ විස්තර විකුණන්නේ නැහැ.'],
+      ['ඒවා බලන්න පුළුවන් කාටද', 'අපේ කාර්යාලයේ අයට. ඔබේ ඇණවුමේ නියෝජිතට ඔබේ නම, දුරකථන අංකය සහ ගත් දේ පෙනෙනවා. එම නියෝජිතගේ නායකයන්ට ඇණවුම පෙනෙනවා, ඔබේ නම සහ දුරකථන අංකය පෙනෙන්නේ නැහැ. අපි ඔබේ විස්තර විකුණන්නේ නැහැ.'],
       ['සාප්පුව පවත්වාගෙන යන්න අපට උදව් කරන සමාගම්', ['Vercel සහ Supabase: වෙබ් අඩවිය, දත්ත ගබඩාව සහ පින්තූර. මේවා තියෙන්නේ ශ්‍රී ලංකාවෙන් පිටත', 'Google: ඊමේල්, "Continue with Google" සහ අකුරු (fonts)', 'Dialog: SMS', 'Cloudflare: "රොබෝ නොවේ" පරීක්ෂාව, එය ක්‍රියාත්මක විට', 'YouTube සහ Vimeo: භාණ්ඩ වීඩියෝ'], 'ඔවුන්ට ලැබෙන්නේ ඔවුන්ගේ වැඩ කොටසට ඕනෑ දේ පමණයි.'],
       ['ඔබේ උපාංගයේ', 'නියෝජිතයන්ට සහ කාර්යාලයේ අයට ඇතුල් වීමේ cookie එකක් තබනවා. ඔබේ browser එක භාෂාව, ආලෝක හෝ අඳුරු පෙනුම, දින 30ක් නියෝජිත, ඔබේ ඇණවුම් සහ ඔබ ටික් කළොත් ඔබේ විස්තර මතක තබාගන්නවා. දැන්වීම් සඳහා cookies පාවිච්චි කරන්නේ නැහැ.'],
       ['කොපමණ කාලයක් තබාගන්නවාද', 'ඔබට උදව් කරන්න සහ අපේ ගිණුම් කටයුතුවලට ඕනෑ තාක් කල් ඇණවුම් සහ ගෙවීම් තබාගන්නවා. ඉතිරි දේ මකන්න කියා ඔබට ඕනෑම වේලාවක ඉල්ලන්න පුළුවන්.'],
       ['ඔබට ඉල්ලන්න පුළුවන් දේ', 'ඔබේ විස්තර පෙන්වන්න, නිවැරදි කරන්න හෝ මකන්න කියා ඉල්ලන්න පුළුවන්. {phone} අංකයට කතා කරන්න හෝ පණිවිඩයක් එවන්න. ඒ ඔබමද කියා අපි මුලින් තහවුරු කරගන්න පුළුවන්.'],
       ['වෙනස්කම්', 'මේ ප්‍රතිපත්තිය වෙනස් කළොත්, අලුත් එක අලුත් දිනයක් සමඟ මෙතැන දානවා.'],
     ] },
-    ta: { title: 'தனியுரிமைக் கொள்கை', date: 'கடைசியாகப் புதுப்பித்தது 2026 டிசம்பர் 29', parts: [
+    ta: { title: 'தனியுரிமைக் கொள்கை', date: 'கடைசியாகப் புதுப்பித்தது 2026 டிசம்பர் 30', parts: [
       ['நாங்கள் யார்', 'SmartTime (smarttime.lk) ஐ நடத்துவது {company}, {address}. உங்களைப் பற்றி எங்களுக்கு என்ன தெரியும், ஏன், எங்களிடம் நீங்கள் என்ன கேட்கலாம் என்பதை இந்தப் பக்கம் சொல்கிறது.'],
       ['வாடிக்கையாளர்களைப் பற்றி நாங்கள் வைத்திருப்பவை', ['உங்கள் பெயர், WhatsApp எண் மற்றும் மின்னஞ்சல்', 'நீங்கள் ஆர்டர் செய்தவை, எங்கள் கேள்விகளுக்கான பதில்கள் மற்றும் கட்டண ஸ்லிப்', 'நீங்கள் தேர்ந்தெடுத்த முகவர் மற்றும் எங்கள் அலுவலக நபர்', 'எங்கள் விதிமுறைகளுக்கு நீங்கள் ஒப்புக்கொண்ட நேரம்']],
       ['முகவர்களைப் பற்றி நாங்கள் வைத்திருப்பவை', ['உங்கள் பெயர், மொபைல் எண், மின்னஞ்சல், மாவட்டம் மற்றும் நகரம்', 'உங்களுக்குப் பணம் செலுத்த நீங்கள் தரும் வங்கி விவரங்கள்', 'உங்கள் விற்பனை, கமிஷன், கொடுப்பனவுகள், குழு மற்றும் செய்திகள்', 'உங்கள் கடவுச்சொல், எங்களாலும் படிக்க முடியாத வடிவில் மட்டும்']],
       ['கடையைப் பாதுகாக்க நாங்கள் வைத்திருப்பவை', 'யாராவது உள்நுழையும்போது அல்லது முக்கியமான ஒன்றை மாற்றும்போது நேரம், இணைய முகவரி (IP), சாதன வகை மற்றும் தோராயமான இடத்தைப் பதிவு செய்கிறோம். தாக்குதல்களைத் தடுக்க தவறான கடவுச்சொற்களையும் கோரிக்கைகளையும் எண்ணுகிறோம்.'],
       ['ஏன் பயன்படுத்துகிறோம்', ['உங்கள் ஆர்டரை வழங்கி உதவ', 'ஆர்டர் அல்லது கணக்கு பற்றி மின்னஞ்சல் மற்றும் SMS அனுப்ப', 'கமிஷனைக் கணக்கிட்டுச் செலுத்த', 'மோசடியையும் தவறான பயன்பாட்டையும் தடுக்க']],
-      ['யார் பார்க்கலாம்', 'எங்கள் அலுவலகத்தில் இருப்பவர்கள். உங்கள் ஆர்டரின் முகவர் உங்கள் பெயர், தொலைபேசி எண் மற்றும் வாங்கியவற்றைப் பார்ப்பார். அந்த முகவரின் தலைவர்கள் உங்கள் பெயரையும் ஆர்டரையும் பார்ப்பார்கள், தொலைபேசி எண்ணை அல்ல. உங்கள் விவரங்களை நாங்கள் விற்பதில்லை.'],
+      ['யார் பார்க்கலாம்', 'எங்கள் அலுவலகத்தில் இருப்பவர்கள். உங்கள் ஆர்டரின் முகவர் உங்கள் பெயர், தொலைபேசி எண் மற்றும் வாங்கியவற்றைப் பார்ப்பார். அந்த முகவரின் தலைவர்கள் ஆர்டரைப் பார்ப்பார்கள், ஆனால் உங்கள் பெயரையும் தொலைபேசி எண்ணையும் பார்க்க மாட்டார்கள். உங்கள் விவரங்களை நாங்கள் விற்பதில்லை.'],
       ['கடையை நடத்த உதவும் நிறுவனங்கள்', ['Vercel மற்றும் Supabase: இணையதளம், தரவுத்தளம் மற்றும் படங்கள். இவை இலங்கைக்கு வெளியே உள்ளன', 'Google: மின்னஞ்சல், "Continue with Google" மற்றும் எழுத்துருக்கள்', 'Dialog: SMS', 'Cloudflare: "ரோபோ அல்ல" சோதனை, அது இயங்கும்போது', 'YouTube மற்றும் Vimeo: பொருள் வீடியோக்கள்'], 'அவர்களுடைய வேலைக்குத் தேவையானதை மட்டுமே அவர்கள் பெறுகிறார்கள்.'],
       ['உங்கள் சாதனத்தில்', 'முகவர்களுக்கும் அலுவலக ஊழியர்களுக்கும் உள்நுழைவு cookie ஒன்றை வைக்கிறோம். உங்கள் உலாவி மொழி, ஒளி அல்லது இருள் தோற்றம், 30 நாட்களுக்கு உங்கள் முகவர், உங்கள் ஆர்டர்கள் மற்றும் நீங்கள் டிக் செய்தால் உங்கள் விவரங்களையும் நினைவில் வைக்கும். விளம்பர cookies பயன்படுத்துவதில்லை.'],
       ['எவ்வளவு காலம் வைத்திருக்கிறோம்', 'உங்களுக்கு உதவவும் எங்கள் கணக்குகளுக்கும் தேவைப்படும் வரை ஆர்டர்களையும் கொடுப்பனவுகளையும் வைத்திருக்கிறோம். மற்றவற்றை அழிக்குமாறு எப்போது வேண்டுமானாலும் கேட்கலாம்.'],
