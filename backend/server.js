@@ -7,6 +7,7 @@ const { db, tx, init, sqlTime, hashPassword, verifyPassword, newAgentCode, getSe
 const { saveFile, fileInfo, fileChunk, UPLOAD_DIR, storageWhere } = require('./src/storage');
 const { DISTRICTS, cleanDistrict, districtFromCity } = require('./src/districts');
 const gloma = require('./src/gloma');
+const ledger = require('./src/ledger');
 const mail = require('./src/mail');
 const sms = require('./src/sms');
 const robot = require('./src/robot');
@@ -259,7 +260,8 @@ async function pricingAgent(user, ref) {
 // the parent gets team_parent_pct %, the grandparent team_grand_pct %, the seller keeps the rest.
 async function teamSettings() {
   const s = (await getSettings());
-  return { p1: Number(s.team_parent_pct) || 0, p2: Number(s.team_grand_pct) || 0, l1: Number(s.team_limit_l1) || 0, l2: Number(s.team_limit_l2) || 0 };
+  return { p1: Number(s.team_parent_pct) || 0, p2: Number(s.team_grand_pct) || 0, l1: Number(s.team_limit_l1) || 0, l2: Number(s.team_limit_l2) || 0,
+    vacant: ledger.rules(s).vacant };
 }
 async function agentRow(id) { return id ? (await db.prepare("SELECT * FROM users WHERE id = ? AND role = 'agent'").get(id)) || null : null; }
 // The seller's leader and top leader (loaded once, then reused for many splits).
@@ -272,17 +274,13 @@ async function splitCommission(seller, total, ts, up) {
   up = up || await uplineFor(seller);
   const out = [];
   let rest = total;
-  const { parent, grand } = up;
-  if (parent) {
-    // A suspended upline gets nothing; their share stays with the seller.
-    if (parent.status === 'active' && ts.p1 > 0) {
-      const a = Math.round(total * ts.p1 / 100);
-      if (a > 0) { out.push({ agent_id: parent.id, role: 'parent', amount: a }); rest -= a; }
-    }
-    if (grand && grand.status === 'active' && ts.p2 > 0) {
-      const b = Math.round(total * ts.p2 / 100);
-      if (b > 0) { out.push({ agent_id: grand.id, role: 'grandparent', amount: b }); rest -= b; }
-    }
+  // No leader there, or a suspended one: that share stays with the seller or with the company (Settings, vacant_share).
+  for (const [who, role, pct] of [[up.parent, 'parent', ts.p1], [up.grand, 'grandparent', ts.p2]]) {
+    const share = Math.round(total * pct / 100);
+    if (!(share > 0)) continue;
+    const active = who && who.status === 'active';
+    if (active) out.push({ agent_id: who.id, role, amount: share });
+    if (active || ts.vacant === 'company') rest -= share;
   }
   if (rest > 0) out.unshift({ agent_id: seller.id, role: 'seller', amount: rest });
   return out;
@@ -519,6 +517,9 @@ route('POST', '/api/orders', { bodyLimit: 8 * 1024 * 1024 }, async ({ body, user
       totalCost += pl.cost_price * q;
       totalComm += pr.commission * q;
     }
+    // Shared between the seller and their leaders (saved with the order, so later setting changes don't alter it).
+    const split = agent && totalComm > 0 ? await splitCommission(agent, totalComm, ts) : [];
+    totalComm = split.reduce((t, x) => t + x.amount, 0);
     const orderNo = await newOrderNo();
     const token = crypto.randomBytes(16).toString('hex');
     const info = await db.prepare(`INSERT INTO orders
@@ -533,11 +534,8 @@ route('POST', '/api/orders', { bodyLimit: 8 * 1024 * 1024 }, async ({ body, user
       await ins.run(orderId, p.id, pl.id, p.name, paidPlanName(pl), pj(p.images, [])[0] || '', p.category_icon || 'box', p.type, p.delivery_mode,
         q, pr.price, pl.cost_price, pr.commission, p.requirements_prompt ? requirements : '');
     }
-    // Share the commission between the seller and their upline (saved now, so later setting changes don't alter it).
-    if (agent && totalComm > 0) {
-      const insC = db.prepare('INSERT INTO order_commissions (order_id, agent_id, role, amount) VALUES (?,?,?,?)');
-      for (const r of await splitCommission(agent, totalComm, ts)) await insC.run(orderId, r.agent_id, r.role, r.amount);
-    }
+    const insC = db.prepare('INSERT INTO order_commissions (order_id, agent_id, role, amount) VALUES (?,?,?,?)');
+    for (const x of split) await insC.run(orderId, x.agent_id, x.role, x.amount);
     return { id: orderId, order_no: orderNo, token, total: subtotal };
   });
   // After the order is saved: email the customer their order link, and the person at the office (a failed email does not affect the order).
@@ -549,10 +547,10 @@ route('POST', '/api/orders', { bodyLimit: 8 * 1024 * 1024 }, async ({ body, user
 async function orderForCustomer(o) {
   const items = await db.prepare(`SELECT id, product_id, product_name, plan_name, image, icon, type, delivery_mode, qty, unit_price, requirements, delivered
     FROM order_items WHERE order_id = ?`).all(o.id);
-  const show = o.status !== 'cancelled';
+  const show = !['cancelled', 'refunded'].includes(o.status);
   return {
     order_no: o.order_no, status: o.status, customer_name: o.customer_name, phone: o.phone, email: o.email,
-    total: o.total, slip: o.slip ? true : false, slip_url: o.slip, created_at: o.created_at, paid_at: o.paid_at, delivered_at: o.delivered_at,
+    total: o.total, refunded: o.refunded, slip: o.slip ? true : false, slip_url: o.slip, created_at: o.created_at, paid_at: o.paid_at, delivered_at: o.delivered_at,
     delivery_note: show && (o.status === 'delivered' || o.status === 'in_progress') ? o.delivery_note : '',
     items: items.map((i) => ({ ...i, delivered: show ? i.delivered : '' })),
   };
@@ -870,7 +868,7 @@ route('POST', '/api/auth/set-password', async ({ body, req }) => {
 
 // ---------------------------------------------------------------- emails: orders
 // Sent to the customer's email when an order is placed, paid, delivered or cancelled. Never blocks the order.
-async function orderEmail(orderId, kind) {
+async function orderEmail(orderId, kind, back = 0) {
   try {
     if (!mail.mailStatus().configured) return { sent: false, error: 'Email sending is not set up' };
     const o = await db.prepare('SELECT * FROM orders WHERE id = ?').get(orderId);
@@ -907,6 +905,11 @@ async function orderEmail(orderId, kind) {
         html: mail.p(`Hi ${first}, your order <b>${mail.esc(o.order_no)}</b> is ready. Your keys, links and instructions are on your order page.`) + list + mail.button(link, 'Open my order'),
         text: `Hi ${o.customer_name},\n\nYour order ${o.order_no} is ready. Your keys, links and instructions are on your order page:\n${link}`,
       },
+      refunded: {
+        subject: `Refund for order ${o.order_no}`, title: 'We are giving your money back',
+        html: mail.p(`Hi ${first}, we are giving back <b>${mail.esc(money(back))}</b> for your order <b>${mail.esc(o.order_no)}</b>. It can take a few days until your bank shows it.`) + mail.button(link, 'View my order'),
+        text: `Hi ${o.customer_name},\n\nWe are giving back ${money(back)} for your order ${o.order_no}. It can take a few days until your bank shows it.\n\n${link}`,
+      },
       cancelled: {
         subject: `Order ${o.order_no} cancelled`, title: 'Order cancelled',
         html: mail.p(`Hi ${first}, your order <b>${mail.esc(o.order_no)}</b> was cancelled. If you think this is a mistake, please contact us${s.whatsapp ? ` on WhatsApp (${mail.esc(s.whatsapp)})` : ''}.`) + mail.button(link, 'View my order'),
@@ -939,40 +942,44 @@ async function orderSms(orderId) {
 }
 
 // ---------------------------------------------------------------- agent API
-// Everything an agent earns comes from order_commissions: their own sales plus their share of their team's sales.
-// Stats for many agents in three queries (an online database is slow with one query per agent).
+// Everything an agent earns comes from order_commissions (their own sales plus their share of their team's sales), and what can be
+// paid comes from the ledger (backend/src/ledger.js).
+const { OC } = ledger;
+const syncLedger = async (orderId) => ledger.sync(await getSettings(), orderId);
+// Money of an order after refunds. The cost of something that was delivered stays, also when the money went back.
+const REV = '(o.subtotal - o.refunded)';
+const COMM = '(o.total_commission - o.comm_back)';
+const COST = "(CASE WHEN o.status = 'refunded' AND o.delivered_at IS NULL THEN 0 ELSE o.total_cost END)";
+const PROFIT = `(${REV} - ${COST} - ${COMM})`;
+// Stats for many agents in a few queries (an online database is slow with one query per agent).
 async function agentStatsMany(ids) {
   const out = new Map();
   if (!ids.length) return out;
-  const open = `('awaiting_payment','paid','in_progress')`;
   const live = "o.status != 'cancelled'";
   const thisMonth = `substr(o.created_at, 1, 7) = ${MONTH}`;
   const lastMonth = `substr(o.created_at, 1, 7) = ${monthsAgo(1)}`;
   const today = `substr(o.created_at, 1, 10) = ${TODAY}`;
   const sum = (cond) => `COALESCE(SUM(CASE WHEN ${cond} THEN oc.amount END),0)`;
   const cnt = (cond) => `COUNT(DISTINCT CASE WHEN ${cond} THEN o.id END)`;
+  await syncLedger();
   const shares = await db.prepare(`SELECT oc.agent_id AS id,
-      ${sum("o.status='delivered'")} AS earned, ${cnt("o.status='delivered'")} AS earned_n,
-      ${sum("o.status='delivered' AND oc.role != 'seller'")} AS team_earned,
-      ${sum(`o.status IN ${open}`)} AS pending, ${cnt(`o.status IN ${open}`)} AS pending_n,
+      ${sum("oc.ok AND oc.role != 'seller'")} AS team_earned,
+      ${sum("o.status='awaiting_payment'")} AS unpaid, ${cnt("o.status='awaiting_payment'")} AS unpaid_n,
       ${sum(`${live} AND ${thisMonth}`)} AS "month", ${cnt(`${live} AND ${thisMonth}`)} AS month_n,
       ${sum(`${live} AND ${lastMonth}`)} AS last_month,
       ${sum(`${live} AND ${today}`)} AS today, ${cnt(`${live} AND ${today}`)} AS today_n
-    FROM order_commissions oc JOIN orders o ON o.id = oc.order_id WHERE oc.agent_id = ANY(?) GROUP BY oc.agent_id`).all(ids);
-  const own = await db.prepare("SELECT agent_id id, COUNT(*) n, COALESCE(SUM(subtotal),0) s FROM orders WHERE status='delivered' AND agent_id = ANY(?) GROUP BY agent_id").all(ids);
-  const paid = await db.prepare('SELECT agent_id id, COALESCE(SUM(amount),0) v FROM payouts WHERE agent_id = ANY(?) GROUP BY agent_id').all(ids);
+    FROM ${OC} oc JOIN orders o ON o.id = oc.order_id WHERE oc.agent_id = ANY(?) GROUP BY oc.agent_id`).all(ids);
+  const own = await db.prepare(`SELECT o.agent_id id, COUNT(*) n, COALESCE(SUM(${REV}),0) s FROM orders o WHERE o.status='delivered' AND o.agent_id = ANY(?) GROUP BY o.agent_id`).all(ids);
+  const W = await ledger.wallets(ids);
   const S = new Map(shares.map((r) => [r.id, r]));
   const O = new Map(own.map((r) => [r.id, r]));
-  const P = new Map(paid.map((r) => [r.id, r.v]));
   for (const id of ids) {
     const s = S.get(id) || {};
     const o = O.get(id) || {};
-    const earned = s.earned || 0;
-    const pd = P.get(id) || 0;
     out.set(id, {
-      earned, team_earned: s.team_earned || 0, delivered_orders: o.n || 0, delivered_sales: o.s || 0,
-      pending: s.pending || 0, pending_orders: s.pending_n || 0,
-      paid: pd, balance: earned - pd,
+      ...ledger.EMPTY, ...W.get(id), // pending, soon, available, balance, earned, paid, reversed
+      team_earned: s.team_earned || 0, delivered_orders: o.n || 0, delivered_sales: o.s || 0,
+      unpaid: s.unpaid || 0, unpaid_orders: s.unpaid_n || 0,
       month: s.month || 0, month_orders: s.month_n || 0, last_month: s.last_month || 0,
       today: s.today || 0, today_orders: s.today_n || 0,
     });
@@ -988,28 +995,29 @@ async function teamCounts(ids) {
 }
 
 route('GET', '/api/agent/dashboard', { role: 'agent' }, async ({ user }) => {
-  const series = await db.prepare(`SELECT substr(o.created_at, 1, 10) d, SUM(oc.amount) c, COUNT(DISTINCT o.id) n FROM order_commissions oc
+  const series = await db.prepare(`SELECT substr(o.created_at, 1, 10) d, SUM(oc.amount) c, COUNT(DISTINCT o.id) n FROM ${OC} oc
      JOIN orders o ON o.id = oc.order_id WHERE oc.agent_id = ? AND o.status != 'cancelled' AND substr(o.created_at, 1, 10) >= ${daysAgo(13)}
      GROUP BY d ORDER BY d`).all(user.id);
-  const teamSales = await db.prepare(`SELECT COALESCE(SUM(subtotal),0) s FROM orders WHERE status='delivered' AND agent_id IN (
+  const teamSales = await db.prepare(`SELECT COALESCE(SUM(${REV}),0) s FROM orders o WHERE o.status='delivered' AND o.agent_id IN (
      SELECT id FROM users WHERE parent_id = ? AND role = 'agent'
      UNION SELECT id FROM users WHERE parent_id IN (SELECT id FROM users WHERE parent_id = ? AND role = 'agent') AND role = 'agent'
    )`).get(user.id, user.id);
   const top = await db.prepare(`SELECT oi.product_name AS name, SUM(oi.qty) qty, SUM(oi.qty*oi.unit_price) sales FROM order_items oi
-     JOIN orders o ON o.id = oi.order_id WHERE o.agent_id = ? AND o.status != 'cancelled'
+     JOIN orders o ON o.id = oi.order_id WHERE o.agent_id = ? AND o.status NOT IN ('cancelled','refunded')
      GROUP BY oi.product_name ORDER BY sales DESC LIMIT 5`).all(user.id);
-  const recent = await db.prepare(`SELECT o.id, o.order_no, o.customer_name, o.status, o.subtotal, COALESCE(oc.amount, 0) AS my_share,
+  const recent = await db.prepare(`SELECT o.id, o.order_no, o.customer_name, o.status, o.subtotal, COALESCE(CASE WHEN o.status = 'cancelled' THEN oc.gross ELSE oc.amount END, 0) AS my_share,
       COALESCE(oc.role, 'seller') AS role, s.name AS seller_name, o.created_at
-     FROM orders o LEFT JOIN order_commissions oc ON oc.order_id = o.id AND oc.agent_id = ? LEFT JOIN users s ON s.id = o.agent_id
+     FROM orders o LEFT JOIN ${OC} oc ON oc.order_id = o.id AND oc.agent_id = ? LEFT JOIN users s ON s.id = o.agent_id
      WHERE o.agent_id = ? OR oc.id IS NOT NULL ORDER BY o.id DESC LIMIT 6`).all(user.id, user.id);
-  // From this agent's own sales: how much went to their leader and top leader (earned = delivered, pending = not yet).
+  // From this agent's own sales: how much went to their leader and top leader (earned = approved, pending = not yet).
   const to_leaders = await db.prepare(`SELECT oc.role, u.name, COUNT(DISTINCT o.id) n,
-      COALESCE(SUM(CASE WHEN o.status = 'delivered' THEN oc.amount END), 0) AS earned,
-      COALESCE(SUM(CASE WHEN o.status IN ('awaiting_payment','paid','in_progress') THEN oc.amount END), 0) AS pending
-     FROM order_commissions oc JOIN orders o ON o.id = oc.order_id JOIN users u ON u.id = oc.agent_id
+      COALESCE(SUM(CASE WHEN oc.ok THEN oc.amount END), 0) AS earned,
+      COALESCE(SUM(CASE WHEN o.status != 'cancelled' AND NOT oc.ok THEN oc.amount END), 0) AS pending
+     FROM ${OC} oc JOIN orders o ON o.id = oc.order_id JOIN users u ON u.id = oc.agent_id
      WHERE o.agent_id = ? AND oc.role != 'seller' GROUP BY oc.role, u.name ORDER BY oc.role DESC`).all(user.id);
   return { user: publicUser(user), stats: await agentStats(user.id), series, top, recent, to_leaders,
-    team_sales: teamSales.s, team_size: await teamCount(user.id), team_limit: teamLimit(user, await teamSettings()) };
+    team_sales: teamSales.s, team_size: await teamCount(user.id), team_limit: teamLimit(user, await teamSettings()),
+    refund_days: ledger.rules(await getSettings()).days };
 });
 
 // The agent's team: direct sub-agents and, for main agents, the sub-agents under them.
@@ -1021,10 +1029,10 @@ route('GET', '/api/agent/team', { role: 'agent' }, async ({ user }) => {
   const all = [...direct, ...deeper];
   const ids = all.map((a) => a.id);
   // What this agent got from each member's sales, each member's own sales, and their team sizes.
-  const shares = ids.length ? await db.prepare(`SELECT o.agent_id id, COALESCE(SUM(CASE WHEN o.status='delivered' THEN oc.amount END),0) earned,
-      COALESCE(SUM(CASE WHEN o.status IN ('awaiting_payment','paid','in_progress') THEN oc.amount END),0) pending
-    FROM order_commissions oc JOIN orders o ON o.id = oc.order_id WHERE oc.agent_id = ? AND o.agent_id = ANY(?) GROUP BY o.agent_id`).all(user.id, ids) : [];
-  const sales = ids.length ? await db.prepare("SELECT agent_id id, COUNT(*) n, COALESCE(SUM(subtotal),0) s FROM orders WHERE agent_id = ANY(?) AND status != 'cancelled' GROUP BY agent_id").all(ids) : [];
+  const shares = ids.length ? await db.prepare(`SELECT o.agent_id id, COALESCE(SUM(CASE WHEN oc.ok THEN oc.amount END),0) earned,
+      COALESCE(SUM(CASE WHEN o.status != 'cancelled' AND NOT oc.ok THEN oc.amount END),0) pending
+    FROM ${OC} oc JOIN orders o ON o.id = oc.order_id WHERE oc.agent_id = ? AND o.agent_id = ANY(?) GROUP BY o.agent_id`).all(user.id, ids) : [];
+  const sales = ids.length ? await db.prepare(`SELECT o.agent_id id, COUNT(*) n, COALESCE(SUM(${REV}),0) s FROM orders o WHERE o.agent_id = ANY(?) AND o.status != 'cancelled' GROUP BY o.agent_id`).all(ids) : [];
   const counts = await teamCounts([user.id, ...ids]);
   const SH = new Map(shares.map((r) => [r.id, r]));
   const SA = new Map(sales.map((r) => [r.id, r]));
@@ -1064,12 +1072,13 @@ route('GET', '/api/agent/products', { role: 'agent' }, async ({ user }) => {
       const pr = priceFor(pl, user, ov);
       const split = await splitCommission(user, pr.commission, ts, up);
       const mine = (split.find((s) => s.role === 'seller') || { amount: 0 }).amount;
+      const shared = split.reduce((t, x) => t + x.amount, 0);
       rows.push({
-        my_share: mine, upline_share: pr.commission - mine,
+        my_share: mine, upline_share: shared - mine,
         product_id: p.id, plan_id: pl.id, name: p.name, plan_name: pl.name, brand: p.brand, type: p.type,
         images: base.images, video: p.video, category_name: p.category_name, category_icon: p.category_icon,
         available: availableFor(p, pl, counts), price: pr.price, compare_price: pr.compare_price, billing: pl.billing,
-        commission: pr.commission, commission_type: pr.commission_type, commission_value: pr.commission_value,
+        commission: shared, commission_type: pr.commission_type, commission_value: pr.commission_value,
         custom: !!ov || user.commission_rate != null,
       });
     }
@@ -1079,9 +1088,9 @@ route('GET', '/api/agent/products', { role: 'agent' }, async ({ user }) => {
 
 route('GET', '/api/agent/orders', { role: 'agent' }, async ({ user }) => {
   // Own sales and team sales the agent gets a share of. Customer phone numbers only for their own sales.
-  const orders = await db.prepare(`SELECT o.id, o.order_no, o.customer_name, o.phone, o.status, o.subtotal, o.total, o.total_commission, o.created_at,
-      COALESCE(oc.amount, 0) AS my_share, COALESCE(oc.role, 'seller') AS role, s.name AS seller_name
-     FROM orders o LEFT JOIN order_commissions oc ON oc.order_id = o.id AND oc.agent_id = ? LEFT JOIN users s ON s.id = o.agent_id
+  const orders = await db.prepare(`SELECT o.id, o.order_no, o.customer_name, o.phone, o.status, ${REV} AS subtotal, o.total, o.refunded, CASE WHEN o.status = 'cancelled' THEN o.total_commission ELSE ${COMM} END AS total_commission, o.created_at, COALESCE(oc.ok, false) AS approved,
+      COALESCE(CASE WHEN o.status = 'cancelled' THEN oc.gross ELSE oc.amount END, 0) AS my_share, COALESCE(oc.role, 'seller') AS role, s.name AS seller_name
+     FROM orders o LEFT JOIN ${OC} oc ON oc.order_id = o.id AND oc.agent_id = ? LEFT JOIN users s ON s.id = o.agent_id
      WHERE o.agent_id = ? OR oc.id IS NOT NULL ORDER BY o.id DESC LIMIT 500`).all(user.id, user.id);
   const by = new Map();
   // How each order's commission was shared: the seller, their leader and the top leader (names + amounts).
@@ -1092,8 +1101,8 @@ route('GET', '/api/agent/orders', { role: 'agent' }, async ({ user }) => {
       if (!by.has(it.order_id)) by.set(it.order_id, []);
       by.get(it.order_id).push(it);
     }
-    for (const s of await db.prepare(`SELECT oc.order_id, oc.agent_id, oc.role, oc.amount, u.name FROM order_commissions oc JOIN users u ON u.id = oc.agent_id
-        WHERE oc.order_id = ANY(?) ORDER BY CASE oc.role WHEN 'seller' THEN 0 WHEN 'parent' THEN 1 ELSE 2 END`).all(ids)) {
+    for (const s of await db.prepare(`SELECT oc.order_id, oc.agent_id, oc.role, CASE WHEN o.status = 'cancelled' THEN oc.gross ELSE oc.amount END AS amount, u.name
+        FROM ${OC} oc JOIN orders o ON o.id = oc.order_id JOIN users u ON u.id = oc.agent_id WHERE oc.order_id = ANY(?) ORDER BY CASE oc.role WHEN 'seller' THEN 0 WHEN 'parent' THEN 1 ELSE 2 END`).all(ids)) {
       if (!splits.has(s.order_id)) splits.set(s.order_id, []);
       splits.get(s.order_id).push({ name: s.name, role: s.role, amount: s.amount, me: s.agent_id === user.id });
     }
@@ -1106,15 +1115,19 @@ route('GET', '/api/agent/notifications', { role: 'agent' }, async ({ user }) => 
   const all = (sql, ...a) => db.prepare(sql).all(...a);
   const since = daysAgo(7);
   const STEPS = ['delivered_at', 'paid_at', 'slip_at', 'created_at'];
-  const [unpaid, orders, chats, payouts, team, logs] = await Promise.all([
+  await syncLedger();
+  const [unpaid, orders, chats, payouts, moves, team, logs] = await Promise.all([
     db.prepare("SELECT COUNT(*) n FROM orders WHERE agent_id = ? AND status = 'awaiting_payment' AND slip = ''").get(user.id),
     all(`SELECT o.order_no, o.customer_name, o.status, o.created_at, o.slip_at, o.paid_at, o.delivered_at, o.updated_at,
         COALESCE(oc.amount, 0) share, o.agent_id = ? AS mine, s.name seller
-       FROM orders o LEFT JOIN order_commissions oc ON oc.order_id = o.id AND oc.agent_id = ? LEFT JOIN users s ON s.id = o.agent_id
+       FROM orders o LEFT JOIN ${OC} oc ON oc.order_id = o.id AND oc.agent_id = ? LEFT JOIN users s ON s.id = o.agent_id
        WHERE (o.agent_id = ? OR oc.id IS NOT NULL) AND (${STEPS.map((c) => `o.${c} >= ${since}`).join(' OR ')} OR (o.status = 'cancelled' AND o.updated_at >= ${since}))
        ORDER BY o.updated_at DESC LIMIT 60`, user.id, user.id, user.id),
     all('SELECT id FROM conversations WHERE a_id = ? OR b_id = ?', user.id, user.id),
-    all(`SELECT amount, method, created_at t FROM payouts WHERE agent_id = ? AND created_at >= ${since} ORDER BY id DESC LIMIT 40`, user.id),
+    all(`SELECT amount, method, created_at t FROM payouts WHERE agent_id = ? AND undone_at IS NULL AND created_at >= ${since} ORDER BY id DESC LIMIT 40`, user.id),
+    // Commission approved after the delivery, and commission taken back (a cancelled order has its own line).
+    all(`SELECT l.kind, l.base, l.amount, o.order_no, l.at t FROM ledger l JOIN orders o ON o.id = l.order_id WHERE l.agent_id = ? AND l.at >= ${since}
+       AND ((l.kind = 'approve' AND l.at > COALESCE(o.delivered_at, '')) OR (l.kind = 'reverse' AND l.refund_id IS NOT NULL)) ORDER BY l.id DESC LIMIT 40`, user.id),
     all(`SELECT u.name, u.status, u.created_at t, p.id <> ? AS deeper, p.name parent FROM users u JOIN users p ON p.id = u.parent_id
        WHERE u.role = 'agent' AND (p.id = ? OR p.parent_id = ?) AND u.created_at >= ${since} ORDER BY u.id DESC LIMIT 40`, user.id, user.id, user.id),
     // Sign-ins from a new device, and 5 or more wrong passwords.
@@ -1135,6 +1148,7 @@ route('GET', '/api/agent/notifications', { role: 'agent' }, async ({ user }) => 
   }
   feed.push(...messages.map((m) => ({ kind: 'message', who: m.role === 'admin' ? store : m.name, t: m.t })),
     ...payouts.map((p) => ({ kind: 'payout', amount: p.amount, method: p.method, t: p.t })),
+    ...moves.map((m) => ({ kind: m.kind, order: m.order_no, amount: m.kind === 'approve' ? m.base : -m.amount, t: m.t })),
     ...team.map((m) => ({ kind: 'team', who: m.name, parent: m.deeper ? m.parent : '', pending: m.status === 'pending', t: m.t })),
     ...logs.map((l) => ({ kind: l.code === 'signin' ? 'device' : 'wrong', n: l.n, place: l.place, t: l.t })));
   feed.sort((a, b) => String(b.t).localeCompare(String(a.t)));
@@ -1142,7 +1156,19 @@ route('GET', '/api/agent/notifications', { role: 'agent' }, async ({ user }) => 
 });
 
 route('GET', '/api/agent/payouts', { role: 'agent' }, async ({ user }) =>
-  await db.prepare('SELECT id, amount, method, note, created_at FROM payouts WHERE agent_id = ? ORDER BY id DESC').all(user.id));
+  await db.prepare('SELECT id, amount, method, ref, note, created_at, undone_at FROM payouts WHERE agent_id = ? ORDER BY id DESC').all(user.id));
+
+// The agent's wallet: their own ledger lines only. For a team sale it shows who sold it, never the customer.
+const LEDGER_ROWS = `SELECT l.id, l.agent_id, l.kind, l.amount, l.base, l.ready_at, l.note, l.at, o.order_no, oc.role, s.name AS seller, p.method, p.ref,
+    l.who, o.id AS order_id FROM ledger l LEFT JOIN orders o ON o.id = l.order_id LEFT JOIN order_commissions oc ON oc.id = l.oc_id
+    LEFT JOIN users s ON s.id = o.agent_id LEFT JOIN payouts p ON p.id = l.payout_id`;
+route('GET', '/api/agent/wallet', { role: 'agent' }, async ({ user }) => {
+  const stats = await agentStats(user.id);
+  const [rows, s] = await Promise.all([db.prepare(`${LEDGER_ROWS} WHERE l.agent_id = ? ORDER BY l.at DESC, l.id DESC LIMIT 500`).all(user.id), getSettings()]);
+  const r = ledger.rules(s);
+  return { stats, refund_days: r.days, auto: r.auto, payday: ledger.nextPayday(localNow().slice(0, 10), r.payday), payout_days: r.payday, payout_min: r.min,
+    bank: user.bank_details ? 'set' : '', lines: rows.map(({ who, order_id, agent_id, ...x }) => ({ ...x, seller: x.role && x.role !== 'seller' ? x.seller : '' })) };
+});
 
 // ---------------------------------------------------------------- agent: register a team member (admin approves)
 // The agent fills in the person's details. The account is saved as "Waiting approval": it can't sign in and gets no
@@ -1195,7 +1221,7 @@ route('PUT', '/api/agent/profile', { role: 'agent' }, async () => {
 
 // ---------------------------------------------------------------- audit log helpers
 const ACCOUNT_STATUS = { pending: 'Waiting', active: 'Active', suspended: 'Suspended' };
-const ORDER_STATUS = { awaiting_payment: 'Payment to check', paid: 'Paid', in_progress: 'In progress', delivered: 'Delivered', cancelled: 'Cancelled' };
+const ORDER_STATUS = { awaiting_payment: 'Payment to check', paid: 'Paid', in_progress: 'In progress', delivered: 'Delivered', cancelled: 'Cancelled', refunded: 'Refunded' };
 const rupees = async (n) => (n == null ? '' : `${(await getSettings()).currency || 'Rs.'} ${Number(n).toLocaleString('en-US')}`);
 // One line for each field that changed: labels = { column: 'name shown in the log' }.
 async function logChanges(log, kind, about, labels, before, after, show = (k, v) => v) {
@@ -1213,6 +1239,7 @@ const nameOf = async (table, id) => ((await db.prepare(`SELECT name FROM ${table
 // Date range for the dashboard: a SQL condition for this period and for the period before it.
 // Orders whose payment is confirmed: only these count as money in.
 const PAID = "o.status IN ('paid','in_progress','delivered')";
+const MONEY = "o.status IN ('paid','in_progress','delivered','refunded')"; // for sums with REV and PROFIT: a refund counts there as minus
 function rangeSql(range, col = 'o.created_at') {
   const day = `substr(${col}, 1, 10)`;
   const mon = `substr(${col}, 1, 7)`;
@@ -1224,6 +1251,13 @@ function rangeSql(range, col = 'o.created_at') {
   return { label: `last ${n} days`, days: n,
     cur: `${day} > ${daysAgo(n)}`,
     prev: `${day} > ${daysAgo(2 * n)} AND ${day} <= ${daysAgo(n)}` };
+}
+
+// Delivered orders an admin has to approve the commission of (none when it goes by itself).
+function toApproveSql(settings) {
+  const r = ledger.rules(settings);
+  return r.auto ? 'SELECT 0 n' : `SELECT COUNT(DISTINCT oc.order_id) n FROM ${OC} oc JOIN orders o ON o.id = oc.order_id WHERE o.status = 'delivered' AND NOT oc.ok
+    AND oc.amount > 0 AND substr(COALESCE(o.delivered_at, o.updated_at), 1, 10) <= ${daysAgo(r.days)}`;
 }
 
 // Plans that send keys by themselves and have 2 keys or fewer left.
@@ -1240,7 +1274,7 @@ route('GET', '/api/admin/notifications', { role: 'admin' }, async ({ user }) => 
   const since = daysAgo(7);
   const order = (at) => all(`SELECT o.order_no, o.customer_name, o.total, o.${at} t, a.name agent, s.name office FROM orders o
     LEFT JOIN users a ON a.id = o.agent_id LEFT JOIN users s ON s.id = o.assigned_to WHERE o.${at} >= ${since} ORDER BY o.${at} DESC LIMIT 40`);
-  const [wait, plans, counts, chats, placed, slips, paid, delivered, agents, messages, payouts, logs] = await Promise.all([
+  const [wait, plans, counts, chats, placed, slips, paid, delivered, agents, messages, payouts, refunds, logs] = await Promise.all([
     db.prepare(`SELECT (SELECT COUNT(*) FROM orders WHERE status='awaiting_payment' AND slip != '') slips,
       (SELECT COUNT(*) FROM orders WHERE status='awaiting_payment' AND slip = '') unpaid,
       (SELECT COUNT(*) FROM orders WHERE status IN ('paid','in_progress')) deliver,
@@ -1252,7 +1286,8 @@ route('GET', '/api/admin/notifications', { role: 'admin' }, async ({ user }) => 
     // One line for each chat: the newest message an agent sent to the store.
     all(`SELECT DISTINCT ON (m.conversation_id) u.name, m.created_at t FROM messages m JOIN conversations c ON c.id = m.conversation_id AND c.kind = 'store'
       JOIN users u ON u.id = m.sender_id AND u.role = 'agent' WHERE m.created_at >= ${since} ORDER BY m.conversation_id, m.id DESC`),
-    all(`SELECT u.name, p.amount, p.created_at t FROM payouts p JOIN users u ON u.id = p.agent_id WHERE p.created_at >= ${since} ORDER BY p.id DESC LIMIT 40`),
+    all(`SELECT u.name, p.amount, p.created_at t FROM payouts p JOIN users u ON u.id = p.agent_id WHERE p.undone_at IS NULL AND p.created_at >= ${since} ORDER BY p.id DESC LIMIT 40`),
+    all(`SELECT o.order_no, o.customer_name who, r.amount, r.created_at t FROM refunds r JOIN orders o ON o.id = r.order_id WHERE r.created_at >= ${since} ORDER BY r.id DESC LIMIT 40`),
     all(`SELECT who, what, n, level, code, place, at t FROM audit_log WHERE level <> '' AND at >= ${since} ORDER BY id DESC LIMIT 40`),
   ]);
   const unread = [...(await unreadFor(user.id, chats.map((c) => c.id))).values()].reduce((s, n) => s + n, 0);
@@ -1261,10 +1296,12 @@ route('GET', '/api/admin/notifications', { role: 'admin' }, async ({ user }) => 
     ...list(placed, 'order', 'New order'), ...list(slips, 'slip', 'Payment slip for'), ...list(paid, 'paid', 'Payment confirmed for'), ...list(delivered, 'delivered', 'Delivered'),
     ...agents.map((r) => ({ kind: 'agent', what: 'New agent sign-up', who: r.name, note: r.parent ? `under ${r.parent}` : '', agent_code: r.agent_code || '', t: r.t })),
     ...messages.map((r) => ({ kind: 'message', what: `Message from ${r.name}`, t: r.t })),
+    ...refunds.map((r) => ({ kind: 'refund', what: `Refund for ${r.order_no}`, who: r.who, amount: r.amount, order: r.order_no, t: r.t })),
     ...payouts.map((r) => ({ kind: 'payout', what: 'Commission paid', who: r.name, amount: r.amount, t: r.t })),
     ...logs.map((r) => ({ kind: 'security', what: r.what, note: r.code.startsWith('wrong:') ? `${r.n} tries` : `by ${r.who}`, place: r.place, bad: r.level === 'bad', t: r.t })),
   ].sort((a, b) => String(b.t).localeCompare(String(a.t))).slice(0, 40);
-  return { wait: { ...wait, unread, low_keys: keysRunningOut(plans, counts).slice(0, 8) }, feed };
+  const commissions = (await db.prepare(toApproveSql(await getSettings())).get()).n;
+  return { wait: { ...wait, unread, commissions, low_keys: keysRunningOut(plans, counts).slice(0, 8) }, feed };
 });
 
 route('GET', '/api/admin/overview', { role: 'admin' }, async ({ query }) => {
@@ -1273,35 +1310,38 @@ route('GET', '/api/admin/overview', { role: 'admin' }, async ({ query }) => {
   const range = String(query.get('range') || '30');
   const R = rangeSql(range);
   // Money (revenue, profit, sales charts) counts only orders whose payment is confirmed; the order count includes unpaid ones.
-  const kpiSql = (cond) => (cond ? one(`SELECT COALESCE(SUM(CASE WHEN ${PAID} THEN o.subtotal END),0) rev,
-      COALESCE(SUM(CASE WHEN ${PAID} THEN o.subtotal - o.total_cost - o.total_commission END),0) profit,
-      COUNT(*) n, COALESCE(SUM(CASE WHEN ${PAID} THEN o.total_commission END),0) comm FROM orders o WHERE o.status != 'cancelled' AND ${cond}`) : null);
+  const kpiSql = (cond) => (cond ? one(`SELECT COALESCE(SUM(CASE WHEN ${MONEY} THEN ${REV} END),0) rev,
+      COALESCE(SUM(CASE WHEN ${MONEY} THEN ${PROFIT} END),0) profit,
+      COUNT(*) n, COALESCE(SUM(CASE WHEN ${MONEY} THEN ${COMM} END),0) comm FROM orders o WHERE o.status != 'cancelled' AND ${cond}`) : null);
   // Daily points for the sparklines (monthly for "all time").
   const bucket = range === 'all' ? 'substr(o.created_at, 1, 7)' : 'substr(o.created_at, 1, 10)';
 
+  await syncLedger();
+  const TO_APPROVE = toApproveSql(await getSettings());
+
   // The queries do not depend on each other, so they run at the same time.
-  const [delivered, open, month, paidRow, slipsRow, deliverRow, pendingRow, activeRow, customerRow, series, topProducts, topAgents, counts, autoPlans,
+  const [delivered, open, month, walletMap, slipsRow, deliverRow, pendingRow, activeRow, customerRow, series, topProducts, topAgents, counts, autoPlans,
     cur, prev, agentsCurRow, agentsPrevRow, spark, sparkAgents, funnel, statusRows, byType, monthly, recent, team,
-    evOrders, evSlips, evDelivered, evAgents, evPayouts] = await Promise.all([
-    one(`SELECT COALESCE(SUM(subtotal),0) rev, COALESCE(SUM(total_cost),0) cost, COALESCE(SUM(total_commission),0) comm, COUNT(*) n
-         FROM orders WHERE status='delivered'`),
-    one(`SELECT COALESCE(SUM(subtotal),0) rev, COALESCE(SUM(total_cost),0) cost, COALESCE(SUM(total_commission),0) comm, COUNT(*) n
-         FROM orders WHERE status IN ('awaiting_payment','paid','in_progress')`),
-    one(`SELECT COALESCE(SUM(subtotal),0) rev, COALESCE(SUM(subtotal - total_cost - total_commission),0) profit, COUNT(*) n
-         FROM orders o WHERE ${PAID} AND substr(o.created_at, 1, 7) = ${MONTH}`),
-    one('SELECT COALESCE(SUM(amount),0) v FROM payouts'),
+    evOrders, evSlips, evDelivered, evAgents, evPayouts, toApprove] = await Promise.all([
+    one(`SELECT COALESCE(SUM(${REV}),0) rev, COALESCE(SUM(${COST}),0) cost, COALESCE(SUM(${COMM}),0) comm, COUNT(*) FILTER (WHERE o.status='delivered') n
+         FROM orders o WHERE o.status IN ('delivered','refunded')`),
+    one(`SELECT COALESCE(SUM(${REV}),0) rev, COALESCE(SUM(${COST}),0) cost, COALESCE(SUM(${COMM}),0) comm, COUNT(*) n
+         FROM orders o WHERE o.status IN ('awaiting_payment','paid','in_progress')`),
+    one(`SELECT COALESCE(SUM(${REV}),0) rev, COALESCE(SUM(${PROFIT}),0) profit, COUNT(*) FILTER (WHERE ${PAID}) n
+         FROM orders o WHERE ${MONEY} AND substr(o.created_at, 1, 7) = ${MONTH}`),
+    ledger.wallets(),
     one("SELECT COUNT(*) n FROM orders WHERE status='awaiting_payment' AND slip != ''"),
     one("SELECT COUNT(*) n FROM orders WHERE status IN ('paid','in_progress')"),
     one("SELECT COUNT(*) n FROM users WHERE role='agent' AND status='pending'"),
     one("SELECT COUNT(*) n FROM users WHERE role='agent' AND status='active'"),
     one("SELECT COUNT(DISTINCT COALESCE(NULLIF(lower(trim(email)), ''), NULLIF(trim(phone), ''))) n FROM orders"),
-    all(`SELECT substr(created_at, 1, 10) d, SUM(subtotal) rev, SUM(subtotal - total_cost - total_commission) profit, COUNT(*) n
-         FROM orders WHERE status != 'cancelled' AND substr(created_at, 1, 10) >= ${daysAgo(13)} GROUP BY d ORDER BY d`),
+    all(`SELECT substr(o.created_at, 1, 10) d, SUM(${REV}) rev, SUM(${PROFIT}) profit, COUNT(*) n
+         FROM orders o WHERE o.status != 'cancelled' AND substr(o.created_at, 1, 10) >= ${daysAgo(13)} GROUP BY d ORDER BY d`),
     all(`SELECT oi.product_name AS name, SUM(oi.qty) qty, SUM(oi.qty*oi.unit_price) rev,
          SUM(oi.qty*(oi.unit_price-oi.unit_cost-oi.unit_commission)) profit FROM order_items oi JOIN orders o ON o.id=oi.order_id
-         WHERE o.status != 'cancelled' GROUP BY oi.product_name ORDER BY rev DESC LIMIT 5`),
-    all(`SELECT u.id, u.name, u.agent_code, COUNT(o.id) orders, COALESCE(SUM(o.subtotal),0) sales,
-         COALESCE(SUM(o.total_commission),0) comm FROM users u JOIN orders o ON o.agent_id = u.id AND o.status != 'cancelled'
+         WHERE o.status NOT IN ('cancelled','refunded') GROUP BY oi.product_name ORDER BY rev DESC LIMIT 5`),
+    all(`SELECT u.id, u.name, u.agent_code, COUNT(o.id) orders, COALESCE(SUM(${REV}),0) sales,
+         COALESCE(SUM(${COMM}),0) comm FROM users u JOIN orders o ON o.agent_id = u.id AND o.status != 'cancelled'
          WHERE u.role='agent' GROUP BY u.id ORDER BY sales DESC LIMIT 5`),
     keyCounts(),
     all(AUTO_PLANS),
@@ -1309,23 +1349,23 @@ route('GET', '/api/admin/overview', { role: 'admin' }, async ({ query }) => {
     kpiSql(R.prev),
     one(`SELECT COUNT(*) n FROM users o WHERE role='agent' AND ${R.cur}`),
     R.prev ? one(`SELECT COUNT(*) n FROM users o WHERE role='agent' AND ${R.prev}`) : null,
-    all(`SELECT ${bucket} d, COALESCE(SUM(CASE WHEN ${PAID} THEN o.subtotal END),0) rev,
-         COALESCE(SUM(CASE WHEN ${PAID} THEN o.subtotal - o.total_cost - o.total_commission END),0) profit, COUNT(*) n
+    all(`SELECT ${bucket} d, COALESCE(SUM(CASE WHEN ${MONEY} THEN ${REV} END),0) rev,
+         COALESCE(SUM(CASE WHEN ${MONEY} THEN ${PROFIT} END),0) profit, COUNT(*) n
          FROM orders o WHERE o.status != 'cancelled' AND ${R.cur} GROUP BY d ORDER BY d`),
     all(`SELECT ${bucket} d, COUNT(*) n FROM users o WHERE role='agent' AND ${R.cur} GROUP BY d ORDER BY d`),
     // Order pipeline: placed -> slip sent -> paid -> delivered.
     one(`SELECT COUNT(*) placed, SUM(CASE WHEN o.slip != '' OR o.paid_at IS NOT NULL THEN 1 ELSE 0 END) slip,
          SUM(CASE WHEN o.paid_at IS NOT NULL THEN 1 ELSE 0 END) paid, SUM(CASE WHEN o.status = 'delivered' THEN 1 ELSE 0 END) delivered,
-         COALESCE(SUM(CASE WHEN o.status != 'cancelled' THEN o.subtotal END),0) AS value FROM orders o WHERE ${R.cur}`),
+         COALESCE(SUM(CASE WHEN o.status != 'cancelled' THEN ${REV} END),0) AS value FROM orders o WHERE ${R.cur}`),
     all(`SELECT o.status, COUNT(*) n FROM orders o WHERE ${R.cur} GROUP BY o.status`),
     all(`SELECT oi.type, SUM(oi.qty * oi.unit_price) sales, SUM(oi.qty) qty FROM order_items oi JOIN orders o ON o.id = oi.order_id
          WHERE ${PAID} AND ${R.cur} GROUP BY oi.type ORDER BY sales DESC`),
-    all(`SELECT substr(o.created_at, 1, 7) m, SUM(o.subtotal) rev, SUM(o.subtotal - o.total_cost - o.total_commission) profit, COUNT(*) n
-         FROM orders o WHERE ${PAID} AND substr(o.created_at, 1, 7) >= ${monthsAgo(5)} GROUP BY m ORDER BY m`),
+    all(`SELECT substr(o.created_at, 1, 7) m, SUM(${REV}) rev, SUM(${PROFIT}) profit, COUNT(*) FILTER (WHERE ${PAID}) n
+         FROM orders o WHERE ${MONEY} AND substr(o.created_at, 1, 7) >= ${monthsAgo(5)} GROUP BY m ORDER BY m`),
     all(`SELECT o.id, o.order_no, o.customer_name, o.email, o.total, o.status, o.created_at, u.name AS agent_name
          FROM orders o LEFT JOIN users u ON u.id = o.agent_id ORDER BY o.id DESC LIMIT 6`),
-    all(`SELECT u.id, u.name, u.level, u.agent_code, COUNT(o.id) orders, COALESCE(SUM(o.subtotal),0) sales,
-         COALESCE((SELECT SUM(oc.amount) FROM order_commissions oc JOIN orders o2 ON o2.id = oc.order_id
+    all(`SELECT u.id, u.name, u.level, u.agent_code, COUNT(o.id) orders, COALESCE(SUM(${REV}),0) sales,
+         COALESCE((SELECT SUM(oc.amount) FROM ${OC} oc JOIN orders o2 ON o2.id = oc.order_id
                    WHERE oc.agent_id = u.id AND o2.status != 'cancelled' AND ${rangeSql(range, 'o2.created_at').cur}),0) earned
          FROM users u LEFT JOIN orders o ON o.agent_id = u.id AND o.status != 'cancelled' AND ${R.cur}
          WHERE u.role = 'agent' AND u.status = 'active' GROUP BY u.id ORDER BY sales DESC, earned DESC, u.id LIMIT 6`),
@@ -1334,7 +1374,8 @@ route('GET', '/api/admin/overview', { role: 'admin' }, async ({ query }) => {
     all('SELECT order_no, customer_name, slip_at t FROM orders WHERE slip_at IS NOT NULL ORDER BY slip_at DESC LIMIT 8'),
     all('SELECT order_no, customer_name, delivered_at t FROM orders WHERE delivered_at IS NOT NULL ORDER BY delivered_at DESC LIMIT 8'),
     all("SELECT u.name, p.name AS parent, u.created_at t FROM users u LEFT JOIN users p ON p.id = u.parent_id WHERE u.role='agent' ORDER BY u.id DESC LIMIT 8"),
-    all('SELECT u.name, p.amount, p.created_at t FROM payouts p JOIN users u ON u.id = p.agent_id ORDER BY p.id DESC LIMIT 8'),
+    all('SELECT u.name, p.amount, p.created_at t FROM payouts p JOIN users u ON u.id = p.agent_id WHERE p.undone_at IS NULL ORDER BY p.id DESC LIMIT 8'),
+    one(TO_APPROVE),
   ]);
 
   const lowKeys = keysRunningOut(autoPlans, counts);
@@ -1349,7 +1390,11 @@ route('GET', '/api/admin/overview', { role: 'admin' }, async ({ query }) => {
   ].sort((a, b) => String(b.t).localeCompare(String(a.t)));
   const agentsCur = agentsCurRow.n;
   const agentsPrev = agentsPrevRow ? agentsPrevRow.n : null;
-  const paid = paidRow.v;
+  const owed = { paid: 0, available: 0, soon: 0, pending: 0, back: 0 };
+  for (const w of walletMap.values()) {
+    for (const k of ['paid', 'soon', 'pending']) owed[k] += w[k];
+    if (w.available > 0) owed.available += w.available; else owed.back -= w.available;
+  }
   const pct = (a, b) => (b == null ? null : b === 0 ? (a > 0 ? 100 : 0) : Math.round(((a - b) / b) * 100));
   const dash = {
     range, label: R.label, days: R.days,
@@ -1366,7 +1411,8 @@ route('GET', '/api/admin/overview', { role: 'admin' }, async ({ query }) => {
   return {
     dash,
     revenue: delivered.rev, profit: delivered.rev - delivered.cost - delivered.comm, cost: delivered.cost,
-    commission_earned: delivered.comm, commission_paid: paid, commission_owed: delivered.comm - paid,
+    commission_earned: delivered.comm, commission_paid: owed.paid, commission_owed: owed.available, commission_soon: owed.soon, commission_pending: owed.pending, commission_back: owed.back,
+    to_approve: toApprove.n,
     delivered_orders: delivered.n,
     open_revenue: open.rev, open_profit: open.rev - open.cost - open.comm, open_commission: open.comm, open_orders: open.n,
     month_revenue: month.rev, month_profit: month.profit, month_orders: month.n,
@@ -1482,7 +1528,7 @@ route('GET', '/api/admin/products', { role: 'admin' }, async () => {
   const plans = await plansByProduct(false);
   const counts = await keyCounts();
   const used = new Map((await db.prepare('SELECT product_id, COUNT(*) n FROM license_keys WHERE order_item_id IS NOT NULL GROUP BY product_id').all()).map((r) => [r.product_id, r.n]));
-  const sold = new Map((await db.prepare("SELECT oi.product_id, SUM(oi.qty) n FROM order_items oi JOIN orders o ON o.id=oi.order_id WHERE o.status!='cancelled' GROUP BY oi.product_id").all()).map((r) => [r.product_id, r.n]));
+  const sold = new Map((await db.prepare("SELECT oi.product_id, SUM(oi.qty) n FROM order_items oi JOIN orders o ON o.id=oi.order_id WHERE o.status NOT IN ('cancelled','refunded') GROUP BY oi.product_id").all()).map((r) => [r.product_id, r.n]));
   return (await db.prepare(`${PRODUCT_SELECT} ORDER BY p.id DESC`).all()).map((p) => {
     const pls = (plans.get(p.id) || []).map((pl) => {
       const pr = priceFor(pl, { commission_rate: null }, null);
@@ -1707,7 +1753,7 @@ route('GET', '/api/admin/orders', { role: 'admin' }, async ({ query }) => {
   const day = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(String(v || '')) ? String(v) : '');
   if (day(query.get('from'))) { conds.push('substr(o.created_at, 1, 10) >= ?'); args.push(day(query.get('from'))); }
   if (day(query.get('to'))) { conds.push('substr(o.created_at, 1, 10) <= ?'); args.push(day(query.get('to'))); }
-  const orders = await db.prepare(`SELECT o.*, u.name AS agent_name, u.agent_code, u.district AS agent_district, u.parent_id AS agent_parent_id, t.name AS assigned_name
+  const orders = await db.prepare(`SELECT o.*, ${PROFIT} AS net_profit, ${COST} AS net_cost, u.name AS agent_name, u.agent_code, u.district AS agent_district, u.parent_id AS agent_parent_id, t.name AS assigned_name
      FROM orders o LEFT JOIN users u ON u.id = o.agent_id LEFT JOIN users t ON t.id = o.assigned_to
      ${conds.length ? `WHERE ${conds.join(' AND ')}` : ''} ORDER BY o.id DESC LIMIT 2000`).all(...args);
   const by = new Map();
@@ -1721,12 +1767,13 @@ route('GET', '/api/admin/orders', { role: 'admin' }, async ({ query }) => {
   const splits = new Map();
   if (orders.length) {
     const ids = orders.map((o) => o.id);
-    for (const s of await db.prepare(`SELECT oc.order_id, oc.role, oc.amount, u.name, u.agent_code FROM order_commissions oc JOIN users u ON u.id = oc.agent_id
+    for (const s of await db.prepare(`SELECT oc.order_id, oc.role, oc.gross, oc.amount, oc.ok, u.name, u.agent_code FROM ${OC} oc JOIN users u ON u.id = oc.agent_id
         WHERE oc.order_id = ANY(?) ORDER BY oc.id`).all(ids)) {
       if (!splits.has(s.order_id)) splits.set(s.order_id, []);
       splits.get(s.order_id).push(s);
     }
   }
+  const backs = orders.some((o) => o.refunded) ? await db.prepare('SELECT * FROM refunds WHERE order_id = ANY(?) ORDER BY id').all(orders.filter((o) => o.refunded).map((o) => o.id)) : [];
   const counts = {};
   for (const r of await db.prepare('SELECT status, COUNT(*) n FROM orders GROUP BY status').all()) counts[r.status] = r.n;
   counts.slip = (await db.prepare("SELECT COUNT(*) n FROM orders WHERE status='awaiting_payment' AND slip != ''").get()).n;
@@ -1734,8 +1781,8 @@ route('GET', '/api/admin/orders', { role: 'admin' }, async ({ query }) => {
     counts, limited: orders.length >= 2000,
     orders: orders.map((o) => {
       const { token, ...rest } = o;
-      return { ...rest, link: `/order?no=${o.order_no}&t=${token}`, profit: o.subtotal - o.total_cost - o.total_commission,
-        items: by.get(o.id) || [], splits: splits.get(o.id) || [] };
+      return { ...rest, link: `/order?no=${o.order_no}&t=${token}`, profit: o.net_profit, cost: o.net_cost,
+        refunds: o.refunded ? backs.filter((x) => x.order_id === o.id) : [], items: by.get(o.id) || [], splits: splits.get(o.id) || [] };
     }),
   };
 });
@@ -1787,7 +1834,36 @@ route('PUT', '/api/admin/orders/:id/assign', { role: 'admin' }, async ({ params,
   const sent = to && to.id !== user.id ? await assignedEmail(o, to, user.name) : { sent: false };
   return { ok: true, assigned_name: to ? to.name : '', emailed: sent.sent, email_error: sent.error || '' };
 });
-route('PUT', '/api/admin/orders/:id', { role: 'admin' }, async ({ body, params, log }) => {
+// Give money back to the customer: all of it or a part. The commission goes back by the same part. If an agent was already paid,
+// their balance goes below zero and their next commission fills it up. The admin sends the money at the bank; this records it.
+route('POST', '/api/admin/orders/:id/refund', { role: 'admin' }, async ({ body, params, user, req, log }) => {
+  const id = Number(params.id);
+  const amount = int(body.amount, { min: 1, name: 'Amount' });
+  const reason = str(body.reason, { min: 3, max: 200, name: 'Reason' });
+  const ref = str(body.ref, { max: 60, name: 'Bank reference' });
+  const out = await tx(async () => {
+    const o = await db.prepare('SELECT * FROM orders WHERE id = ?').get(id);
+    if (!o) throw new HttpError(404, 'Order not found');
+    if (!['paid', 'in_progress', 'delivered'].includes(o.status)) throw bad(o.status === 'refunded' ? 'This order is already refunded' : 'Only a paid order can be refunded');
+    // Pressed twice, or refunded in another window meanwhile: do not give the same money back again.
+    if (body.before !== undefined && Number(body.before) !== o.refunded) throw bad('This order was refunded a moment ago. Open it again to see it.');
+    const left = o.total - o.refunded;
+    if (amount > left) throw bad(`At most ${await rupees(left)} is left to give back`);
+    await syncLedger(o.id);
+    const refundId = Number((await db.prepare('INSERT INTO refunds (order_id, amount, reason, ref, who) VALUES (?,?,?,?,?)').run(id, amount, reason, ref, user.name)).lastInsertRowid);
+    const commission = await ledger.reverse(id, o.refunded + amount, o.total, { refundId, note: reason, who: user.name });
+    await db.prepare('UPDATE refunds SET commission = ? WHERE id = ?').run(commission, refundId);
+    const full = amount === left;
+    await db.prepare(`UPDATE orders SET refunded = refunded + ?, comm_back = comm_back + ?, updated_at = ${NOW}${full ? ", status = 'refunded'" : ''} WHERE id = ?`).run(amount, commission, id);
+    return { ok: true, order_no: o.order_no, full, commission };
+  });
+  await log({ kind: 'orders', what: `Refunded order ${out.order_no}${out.full ? '' : ' in part'}`, now: `${await rupees(amount)}, ${reason}`, level: 'warn' });
+  await alertAdmins('alert_money', req, `${user.name} refunded order ${out.order_no}`, [['Amount', await rupees(amount)], ['Reason', reason]], 'If this was not you or your team, open Security and check who did it.');
+  const em = await orderEmail(id, 'refunded', amount);
+  return { ...out, emailed: em.sent, email_error: !em.sent && mail.mailStatus().configured ? em.error : undefined };
+});
+
+route('PUT', '/api/admin/orders/:id', { role: 'admin' }, async ({ body, params, user, log }) => {
   const action = String(body.action || '');
   const before = await db.prepare('SELECT status, order_no FROM orders WHERE id = ?').get(Number(params.id));
   const out = await tx(async () => {
@@ -1802,6 +1878,7 @@ route('PUT', '/api/admin/orders/:id', { role: 'admin' }, async ({ body, params, 
       await assignKeys(o.id);
       if (hasManual) await set('in_progress', `, paid_at=${NOW}`);
       else await set('delivered', `, paid_at=${NOW}, delivered_at=${NOW}`);
+      await syncLedger(o.id);
       return { ok: true, status: hasManual ? 'in_progress' : 'delivered' };
     }
     if (action === 'deliver') {
@@ -1811,6 +1888,7 @@ route('PUT', '/api/admin/orders/:id', { role: 'admin' }, async ({ body, params, 
       await assignKeys(o.id);
       await db.prepare('UPDATE orders SET delivery_note=? WHERE id=?').run(note, o.id);
       if (o.status !== 'delivered') await set('delivered', `, delivered_at=${NOW}`);
+      await syncLedger(o.id);
       return { ok: true, status: 'delivered' };
     }
     if (action === 'note') {
@@ -1820,7 +1898,14 @@ route('PUT', '/api/admin/orders/:id', { role: 'admin' }, async ({ body, params, 
     }
     if (action === 'cancel') {
       if (o.status === 'cancelled') return { ok: true };
-      if (o.status === 'delivered') throw bad('A delivered order cannot be cancelled. Record a refund outside the system if needed.');
+      if (o.status === 'delivered') throw bad('A delivered order cannot be cancelled. Use Refund instead.');
+      if (o.status === 'refunded') throw bad('This order is already refunded');
+      if (o.status !== 'awaiting_payment') {
+        // Its commission was already in the agents' wallets as pending: take it back.
+        await syncLedger(o.id);
+        const back = await ledger.reverse(o.id, o.total, o.total, { note: 'Order cancelled', who: user.name });
+        await db.prepare('UPDATE orders SET comm_back = comm_back + ? WHERE id = ?').run(back, o.id);
+      }
       await set('cancelled');
       return { ok: true, status: 'cancelled' };
     }
@@ -1847,15 +1932,15 @@ route('PUT', '/api/admin/orders/:id', { role: 'admin' }, async ({ body, params, 
 route('GET', '/api/admin/agents', { role: 'admin' }, async () => {
   const agents = await db.prepare("SELECT * FROM users WHERE role='agent' ORDER BY CASE status WHEN 'pending' THEN 0 ELSE 1 END, id DESC").all();
   const ovCount = new Map((await db.prepare('SELECT agent_id, COUNT(*) n FROM agent_overrides GROUP BY agent_id').all()).map((r) => [r.agent_id, r.n]));
-  const orderCount = new Map((await db.prepare("SELECT agent_id, COUNT(*) n, SUM(subtotal) s FROM orders WHERE status!='cancelled' AND agent_id IS NOT NULL GROUP BY agent_id").all())
+  const orderCount = new Map((await db.prepare(`SELECT o.agent_id, COUNT(*) n, SUM(${REV}) s FROM orders o WHERE o.status!='cancelled' AND o.agent_id IS NOT NULL GROUP BY o.agent_id`).all())
     .map((r) => [r.agent_id, r]));
   const names = new Map(agents.map((a) => [a.id, a.name]));
   const ts = await teamSettings();
   const ids = agents.map((a) => a.id);
   const [stats, counts] = await Promise.all([agentStatsMany(ids), teamCounts(ids)]);
-  // Team shares from delivered orders: what each seller passed up, and what each leader got from each seller.
-  const shares = await db.prepare(`SELECT oc.agent_id receiver, o.agent_id seller, SUM(oc.amount) v FROM order_commissions oc JOIN orders o ON o.id = oc.order_id
-     WHERE o.status = 'delivered' AND oc.role != 'seller' GROUP BY oc.agent_id, o.agent_id`).all();
+  // Team shares that are approved: what each seller passed up, and what each leader got from each seller.
+  const shares = await db.prepare(`SELECT oc.agent_id receiver, o.agent_id seller, SUM(oc.amount) v FROM ${OC} oc JOIN orders o ON o.id = oc.order_id
+     WHERE oc.ok AND oc.role != 'seller' GROUP BY oc.agent_id, o.agent_id`).all();
   const gaveUp = new Map();
   const fromTeam = new Map();
   for (const r of shares) {
@@ -1865,7 +1950,7 @@ route('GET', '/api/admin/agents', { role: 'admin' }, async () => {
   }
   return agents.map((a) => {
     const oc = orderCount.get(a.id);
-    return { ...publicUser(a), commission_rate: a.commission_rate, overrides: ovCount.get(a.id) || 0, request_note: a.request_note || '',
+    return { ...publicUser(a), bank_checked: a.bank_checked, commission_rate: a.commission_rate, overrides: ovCount.get(a.id) || 0, request_note: a.request_note || '',
       orders: oc ? oc.n : 0, sales: oc ? oc.s : 0, stats: { ...stats.get(a.id), gave_up: gaveUp.get(a.id) || 0 },
       from_team: fromTeam.get(a.id) || {},
       parent_name: a.parent_id ? names.get(a.parent_id) || '' : '', team_size: counts.get(a.id) || 0, team_limit: teamLimit(a, ts) };
@@ -2076,6 +2161,7 @@ route('PUT', '/api/admin/agents/:id', { role: 'admin' }, async ({ body, params, 
   }
   await logChanges(log, 'users', name, { name: 'name', email: 'email', phone: 'phone', city: 'city', district: 'district', commission_rate: 'commission' }, a,
     { name, email, phone, city, district, commission_rate: rate }, (k, v) => (k === 'commission_rate' ? (v === '' ? 'Plan default' : `${v}%`) : v));
+  if (bank !== (a.bank_details || '')) await db.prepare("UPDATE users SET bank_checked = '' WHERE id = ?").run(id); // to check again before the next payout
   if (bank !== (a.bank_details || '')) await bankChanged(req, user, log, `the bank details of ${name}`, a.bank_details, bank);
   if (status === 'suspended') await db.prepare('DELETE FROM sessions WHERE user_id=?').run(id);
   if (body.password) {
@@ -2105,13 +2191,13 @@ async function districtData(query) {
     db.prepare(`SELECT u.id, u.name, u.agent_code, u.level, u.status, u.district, u.created_at, u.parent_id, p.name parent, p.district parent_district
       FROM users u LEFT JOIN users p ON p.id = u.parent_id WHERE u.role = 'agent' ORDER BY u.level, u.name`).all(),
     teamSettings(),
-    db.prepare(`SELECT o.agent_id id, COUNT(*) n, SUM(o.subtotal) s FROM orders o WHERE ${PAID} AND o.agent_id IS NOT NULL
+    db.prepare(`SELECT o.agent_id id, COUNT(*) n, SUM(${REV}) s FROM orders o WHERE ${PAID} AND o.agent_id IS NOT NULL
       AND (? = '' OR substr(o.created_at, 1, 10) >= ?) AND (? = '' OR substr(o.created_at, 1, 10) <= ?) GROUP BY o.agent_id`).all(from, from, to, to),
   ]);
   const money = await agentStatsMany(people.map((x) => x.id));
   const S = new Map(sales.map((x) => [x.id, x]));
   const cap = { agents: ts.l1, partners: ts.l1 * ts.l2 };
-  for (const x of people) Object.assign(x, { orders: S.get(x.id)?.n || 0, sales: S.get(x.id)?.s || 0, owed: money.get(x.id)?.balance || 0 });
+  for (const x of people) Object.assign(x, { orders: S.get(x.id)?.n || 0, sales: S.get(x.id)?.s || 0, owed: Math.max(0, money.get(x.id)?.balance || 0) });
   const districts = [...DISTRICTS, ''].map((name) => {
     const all = people.filter((x) => (x.district || '') === name);
     const on = (level) => all.filter((x) => x.level === level && x.status === 'active').length;
@@ -2312,38 +2398,115 @@ route('DELETE', '/api/admin/agents/:id/plans/:pid', { role: 'admin' }, async ({ 
 route('GET', '/api/admin/payouts', { role: 'admin' }, async () =>
   await db.prepare(`SELECT p.*, u.name AS agent_name, u.agent_code FROM payouts p JOIN users u ON u.id = p.agent_id ORDER BY p.id DESC LIMIT 500`).all());
 
+const isBank = (method) => /^bank/i.test(method);
 route('POST', '/api/admin/payouts', { role: 'admin' }, async ({ body, user, req, log }) => {
   const agentId = int(body.agent_id, { min: 1, name: 'Agent' });
-  if (!await db.prepare("SELECT 1 FROM users WHERE id=? AND role='agent'").get(agentId)) throw bad('Agent not found');
   const amount = int(body.amount, { min: 1, name: 'Amount' });
   const method = str(body.method, { max: 40, name: 'Method' });
+  const ref = str(body.ref, { max: 60, name: 'Bank reference' });
   const note = str(body.note, { max: 200, name: 'Note' });
-  const currency = (await getSettings()).currency;
-  // Only pay what the agent has earned from delivered orders, so a typo cannot overpay.
+  const settings = await getSettings();
+  const r = ledger.rules(settings);
+  if (r.max && amount > r.max) throw bad(`One payout can be at most ${await rupees(r.max)} (Settings, Commission and payouts)`);
+  await syncLedger();
+  // Only pay what is approved, so a typo cannot overpay.
   // Checked and saved in one transaction, so two payouts at the same moment cannot both pass.
   const out = await tx(async () => {
+    const a = await db.prepare("SELECT * FROM users WHERE id=? AND role='agent'").get(agentId);
+    if (!a) throw bad('Agent not found');
     const { balance } = await agentStats(agentId);
     if (amount > balance) {
-      throw bad(balance > 0 ? `This agent's balance is ${currency} ${balance.toLocaleString('en-US')}. You can pay at most that.`
-        : 'This agent has no balance to pay yet. Commission becomes payable when their orders are delivered.');
+      throw bad(balance > 0 ? `This agent's balance is ${await rupees(balance)}. You can pay at most that.`
+        : 'This agent has no balance to pay yet. Commission can be paid when it is approved, after the order is delivered.');
     }
-    const info = await db.prepare('INSERT INTO payouts (agent_id, amount, method, note) VALUES (?,?,?,?)').run(agentId, amount, method, note);
-    return { id: Number(info.lastInsertRowid) };
+    if (amount < r.min) throw bad(`One payout is at least ${await rupees(r.min)} (Settings, Commission and payouts)`);
+    if (isBank(method)) {
+      if (!a.bank_details) throw bad("Add the agent's bank details first (Agents, Edit)");
+      if (!a.bank_checked && body.bank_ok !== true) throw bad("Check the bank details with the agent, then tick the box");
+      if (!ref) throw bad('Write the reference number of the bank transfer');
+      if (await db.prepare('SELECT 1 FROM payouts WHERE lower(ref) = lower(?) AND undone_at IS NULL').get(ref)) throw bad('A payout with this reference number is already recorded');
+      if (!a.bank_checked) await db.prepare(`UPDATE users SET bank_checked = ${NOW} WHERE id = ?`).run(agentId);
+    }
+    const info = await db.prepare('INSERT INTO payouts (agent_id, amount, method, ref, note, who) VALUES (?,?,?,?,?,?)').run(agentId, amount, method, ref, note, user.name);
+    const id = Number(info.lastInsertRowid);
+    await ledger.add({ agent_id: agentId, kind: 'payout', amount: -amount, payout_id: id, note, who: user.name });
+    return { id };
   });
   const agentName = await nameOf('users', agentId);
   const paid = await rupees(amount);
-  await log({ kind: 'payouts', what: `Recorded a payout to ${agentName}`, now: paid });
-  await alertAdmins('alert_money', req, `${user.name} recorded a payout to ${agentName}`, [['Amount', paid], ['Method', method]], 'If this was not you or your team, open Security and check who did it.');
+  await log({ kind: 'payouts', what: `Recorded a payout to ${agentName}`, now: ref ? `${paid}, ${ref}` : paid });
+  await alertAdmins('alert_money', req, `${user.name} recorded a payout to ${agentName}`, [['Amount', paid], ['Method', method], ['Reference', ref]], 'If this was not you or your team, open Security and check who did it.');
   return out;
 });
 
-route('DELETE', '/api/admin/payouts/:id', { role: 'admin' }, async ({ params, user, req, log }) => {
-  const p = await db.prepare('SELECT p.amount, u.name FROM payouts p JOIN users u ON u.id = p.agent_id WHERE p.id = ?').get(Number(params.id));
-  const gone = await db.prepare('DELETE FROM payouts WHERE id=?').run(Number(params.id));
-  if (p && gone.changes) {
-    await log({ kind: 'payouts', what: `Deleted a payout to ${p.name}`, old: await rupees(p.amount), now: 'Deleted', level: 'warn' });
-    await alertAdmins('alert_money', req, `${user.name} deleted a payout to ${p.name}`, [['Amount', await rupees(p.amount)]], 'If this was not you or your team, open Security and check who did it.');
+// A payout recorded by mistake is undone, never deleted: the amount goes back to the agent's balance with a line of its own.
+route('POST', '/api/admin/payouts/:id/undo', { role: 'admin' }, async ({ params, body, user, req, log }) => {
+  const why = str(body.note, { min: 3, max: 200, name: 'Reason' });
+  const p = await tx(async () => {
+    const x = await db.prepare('SELECT p.*, u.name FROM payouts p JOIN users u ON u.id = p.agent_id WHERE p.id = ?').get(Number(params.id));
+    if (!x) throw new HttpError(404, 'Payout not found');
+    if (x.undone_at) throw bad('This payout is already undone');
+    await db.prepare(`UPDATE payouts SET undone_at = ${NOW}, undone_note = ? WHERE id = ?`).run(why, x.id);
+    await ledger.add({ agent_id: x.agent_id, kind: 'payout_back', amount: x.amount, payout_id: x.id, note: why, who: user.name });
+    return x;
+  });
+  await log({ kind: 'payouts', what: `Undid a payout to ${p.name}`, old: await rupees(p.amount), now: why, level: 'warn' });
+  await alertAdmins('alert_money', req, `${user.name} undid a payout to ${p.name}`, [['Amount', await rupees(p.amount)], ['Reason', why]], 'If this was not you or your team, open Security and check who did it.');
+  return { ok: true };
+});
+
+// ---------------------------------------------------------------- admin: commission and its ledger
+// Orders the customer paid for whose commission is not approved yet. due = the day it is approved by itself.
+route('GET', '/api/admin/commissions', { role: 'admin' }, async () => {
+  await syncLedger();
+  const r = ledger.rules(await getSettings());
+  const rows = await db.prepare(`SELECT o.id, o.order_no, o.customer_name, o.status, o.total, o.refunded, o.paid_at, o.delivered_at, substr(COALESCE(o.delivered_at, o.updated_at), 1, 10) AS day,
+      oc.role, oc.amount, u.name, u.id AS agent_id FROM ${OC} oc JOIN orders o ON o.id = oc.order_id JOIN users u ON u.id = oc.agent_id
+    WHERE NOT oc.ok AND oc.amount > 0 AND ${PAID} ORDER BY o.delivered_at NULLS LAST, o.id, oc.id`).all();
+  const by = new Map();
+  for (const { role, amount, name, agent_id, day, ...o } of rows) {
+    if (!by.has(o.id)) by.set(o.id, { ...o, due: o.status === 'delivered' ? ledger.addDays(day, r.days) : '', amount: 0, split: [] });
+    const x = by.get(o.id);
+    x.amount += amount;
+    x.split.push({ role, amount, name, agent_id });
   }
+  const today = localNow().slice(0, 10);
+  return { orders: [...by.values()], today, days: r.days, auto: r.auto, payday: ledger.nextPayday(today, r.payday), min: r.min, max: r.max };
+});
+route('POST', '/api/admin/commissions/approve', { role: 'admin' }, async ({ body, user, log }) => {
+  const ids = [...new Set((Array.isArray(body.orders) ? body.orders : []).slice(0, 500).map((x) => int(x, { min: 1, name: 'Order' })))];
+  if (!ids.length) throw bad('Choose an order');
+  await syncLedger();
+  const n = await ledger.approve(await getSettings(), ids, user.name, localNow().slice(0, 10));
+  if (!n) throw bad('Nothing to approve. The order has to be delivered first.');
+  const nos = (await db.prepare('SELECT order_no FROM orders WHERE id = ANY(?) ORDER BY id').all(ids)).map((x) => x.order_no);
+  await log({ kind: 'payouts', what: `Approved the commission of ${n} order${n === 1 ? '' : 's'}`, now: nos.slice(0, 10).join(', ') + (nos.length > 10 ? ` and ${nos.length - 10} more` : '') });
+  return { ok: true, count: n };
+});
+// Every line of the ledger (or of one agent), newest first.
+route('GET', '/api/admin/ledger', { role: 'admin' }, async ({ query }) => {
+  await syncLedger();
+  const id = Number(query.get('agent')) || 0;
+  const rows = await db.prepare(`SELECT x.*, u.name AS agent_name, u.agent_code FROM (${LEDGER_ROWS} ${id ? 'WHERE l.agent_id = ?' : ''}) x JOIN users u ON u.id = x.agent_id
+    ORDER BY x.at DESC, x.id DESC LIMIT 2000`).all(...(id ? [id] : []));
+  return { rows, limited: rows.length >= 2000 };
+});
+// An agent who was paid for an order that was refunded later: they gave the money back, or the store lets it go.
+route('POST', '/api/admin/agents/:id/settle', { role: 'admin' }, async ({ params, body, user, req, log }) => {
+  const id = Number(params.id);
+  const amount = int(body.amount, { min: 1, name: 'Amount' });
+  const way = body.way === 'forgiven' ? 'Let go by the store' : 'Paid back by the agent';
+  const note = str(body.note, { max: 200, name: 'Note' });
+  await tx(async () => {
+    if (!await db.prepare("SELECT 1 FROM users WHERE id=? AND role='agent'").get(id)) throw new HttpError(404, 'Agent not found');
+    const { balance } = await agentStats(id);
+    if (balance >= 0) throw bad('This agent does not owe anything');
+    if (amount > -balance) throw bad(`This agent owes ${await rupees(-balance)}. You can settle at most that.`);
+    await ledger.add({ agent_id: id, kind: 'settle', amount, note: note ? `${way}: ${note}` : way, who: user.name });
+  });
+  const name = await nameOf('users', id);
+  await log({ kind: 'payouts', what: `Settled what ${name} owed`, now: `${await rupees(amount)}, ${way}`, level: 'warn' });
+  await alertAdmins('alert_money', req, `${user.name} settled what ${name} owed`, [['Amount', await rupees(amount)], ['How', way]], 'If this was not you or your team, open Security and check who did it.');
   return { ok: true };
 });
 
@@ -2535,13 +2698,24 @@ route('PUT', '/api/admin/settings', { role: 'admin' }, async ({ body, user, req,
     team_limit_l1: String(int(body.team_limit_l1 ?? 10, { min: 0, max: 1000, name: 'Sub-agents per main agent' })),
     team_limit_l2: String(int(body.team_limit_l2 ?? 5, { min: 0, max: 1000, name: 'Sub-agents per sub-agent' })),
   };
+  // Commission rules. A page that was open since before they existed does not send them.
+  const has = (k) => body[k] !== undefined;
+  if (has('refund_days')) s.refund_days = String(int(body.refund_days, { min: 0, max: 90, name: 'Days for refunds' }));
+  if (has('commission_approval')) s.commission_approval = body.commission_approval === 'admin' ? 'admin' : 'auto';
+  if (has('payout_days')) s.payout_days = ledger.RULES[body.payout_days] ? body.payout_days : '';
+  if (has('payout_min')) s.payout_min = String(int(body.payout_min || 0, { min: 0, name: 'Smallest payout' }));
+  if (has('payout_max')) s.payout_max = String(int(body.payout_max || 0, { min: 0, name: 'Largest payout' }));
+  if (has('vacant_share')) s.vacant_share = body.vacant_share === 'company' ? 'company' : 'seller';
+  if (Number(s.payout_max) && Number(s.payout_min) > Number(s.payout_max)) throw bad('The smallest payout cannot be more than the largest');
   if (Number(s.team_parent_pct) + Number(s.team_grand_pct) > 90) throw bad('The two team shares together can be at most 90%, so the seller always keeps some commission');
   const before = await getSettings();
   const up = db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value');
   await tx(async () => { for (const [k, v] of Object.entries(s)) await up.run(k, v); });
   await logChanges(log, 'settings', '', { store_name: 'store name', tagline: 'tagline', currency: 'currency', whatsapp: 'WhatsApp number', hotline: 'hotline', company: 'company name', address: 'address', contact_phone: 'contact number', palette: 'colour theme',
-    team_parent_pct: "team leader's share", team_grand_pct: "top leader's share", team_limit_l1: 'sub-agent limit of main agents', team_limit_l2: 'sub-agent limit of sub-agents' }, before, s,
-  (k, v) => (/_pct$/.test(k) && v !== '' ? `${v}%` : v));
+    team_parent_pct: "team leader's share", team_grand_pct: "top leader's share", team_limit_l1: 'sub-agent limit of main agents', team_limit_l2: 'sub-agent limit of sub-agents',
+    ...Object.fromEntries([['refund_days', 'days for refunds before commission is approved'], ['commission_approval', 'way commission is approved'], ['payout_days', 'payout days'], ['payout_min', 'smallest payout'],
+      ['payout_max', 'largest payout'], ['vacant_share', 'share of a missing leader']].filter(([k]) => s[k] !== undefined)) }, before, s,
+  (k, v) => (k === 'payout_days' ? ledger.RULES[v] || v : k === 'commission_approval' ? (v === 'admin' ? 'An admin approves' : 'By itself') : k === 'vacant_share' ? (v === 'company' ? 'The company' : 'The seller') : /_pct$/.test(k) && v !== '' ? `${v}%` : v));
   if (s.bank_details !== (before.bank_details || '')) await bankChanged(req, user, log, 'the bank details shown to customers', before.bank_details, s.bank_details);
   return { ok: true };
 });
@@ -2568,7 +2742,7 @@ route('PUT', '/api/admin/questions', { role: 'admin' }, async ({ body, log }) =>
 // ---------------------------------------------------------------- admin: security
 // The audit log can only be read here: there is no route that changes or deletes a line.
 const LOG_KINDS = ['signin', 'orders', 'products', 'payouts', 'users', 'settings'];
-const ALERTS = { alert_device: 'An admin signs in from a new device', alert_tries: 'There are many wrong passwords', alert_money: 'Bank details or payouts change' };
+const ALERTS = { alert_device: 'An admin signs in from a new device', alert_tries: 'There are many wrong passwords', alert_money: 'Bank details, payouts or refunds change' };
 const LOG_COLUMNS = 'id, at, user_id, who, kind, what, old_value, new_value, n, level, device, ip, place';
 const roleOf = (u) => (u.role === 'admin' ? 'Admin' : u.level === 1 ? 'Main agent' : u.level === 2 ? 'Sub agent' : `Level ${u.level} agent`);
 const isDay = (v) => /^\d{4}-\d{2}-\d{2}$/.test(v || '');

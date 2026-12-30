@@ -39,7 +39,7 @@ const als = new AsyncLocalStorage();
 // "?" placeholders -> $1, $2, ... (the shop's SQL never uses a literal "?").
 const toPg = (sql) => { let i = 0; return sql.replace(/\?/g, () => `$${++i}`); };
 // Tables with an id column: INSERTs return it as lastInsertRowid.
-const ID_TABLES = new Set(['users', 'categories', 'products', 'plans', 'license_keys', 'orders', 'order_items', 'payouts', 'order_commissions', 'conversations', 'messages', 'tries']);
+const ID_TABLES = new Set(['users', 'categories', 'products', 'plans', 'license_keys', 'orders', 'order_items', 'payouts', 'order_commissions', 'conversations', 'messages', 'tries', 'refunds']);
 
 const isTransientPoolErr = (e) => !!e && (
   e.code === '53300' || e.code === 'ECONNRESET' || e.code === 'ETIMEDOUT'
@@ -108,6 +108,60 @@ const ADD_CODES = "ALTER TABLE products ADD COLUMN IF NOT EXISTS code TEXT NOT N
 const ADD_ASSIGNED = 'ALTER TABLE orders ADD COLUMN IF NOT EXISTS assigned_to INTEGER REFERENCES users(id) ON DELETE SET NULL';
 // When the person ticked that they agree to the Terms and the Privacy Policy ('' = before there was a tick, or added by an admin).
 const ADD_AGREED = "ALTER TABLE orders ADD COLUMN IF NOT EXISTS agreed_at TEXT NOT NULL DEFAULT ''; ALTER TABLE users ADD COLUMN IF NOT EXISTS agreed_at TEXT NOT NULL DEFAULT ''";
+// The commission ledger (backend/src/ledger.js), refunds, and what a payout needs: the bank's reference, who paid, and undoing it without deleting it.
+// LEDGER_FILL writes the lines for what was earned and paid before the ledger existed, so nobody's balance changes.
+const LEDGER_FILL = `
+INSERT INTO ledger (agent_id, kind, amount, oc_id, order_id, at) SELECT c.agent_id, 'earn', c.amount, c.id, c.order_id, COALESCE(o.paid_at, o.created_at)
+  FROM order_commissions c JOIN orders o ON o.id = c.order_id WHERE o.status IN ('paid','in_progress','delivered') ORDER BY c.id;
+INSERT INTO ledger (agent_id, kind, base, oc_id, order_id, at) SELECT c.agent_id, 'approve', c.amount, c.id, c.order_id, COALESCE(o.delivered_at, o.updated_at)
+  FROM order_commissions c JOIN orders o ON o.id = c.order_id WHERE o.status = 'delivered' ORDER BY c.id;
+INSERT INTO ledger (agent_id, kind, amount, payout_id, note, at) SELECT agent_id, 'payout', -amount, id, note, created_at FROM payouts ORDER BY id;`;
+const ADD_LEDGER = `
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS refunded INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS comm_back INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS bank_checked TEXT NOT NULL DEFAULT '';
+ALTER TABLE payouts ADD COLUMN IF NOT EXISTS ref TEXT NOT NULL DEFAULT '';
+ALTER TABLE payouts ADD COLUMN IF NOT EXISTS who TEXT NOT NULL DEFAULT '';
+ALTER TABLE payouts ADD COLUMN IF NOT EXISTS undone_at TEXT;
+ALTER TABLE payouts ADD COLUMN IF NOT EXISTS undone_note TEXT NOT NULL DEFAULT '';
+CREATE TABLE IF NOT EXISTS refunds (
+  id SERIAL PRIMARY KEY,
+  order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+  amount INTEGER NOT NULL CHECK (amount > 0),
+  commission INTEGER NOT NULL DEFAULT 0,
+  reason TEXT NOT NULL DEFAULT '',
+  ref TEXT NOT NULL DEFAULT '',
+  who TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT (${T})
+);
+CREATE INDEX IF NOT EXISTS idx_refunds_order ON refunds(order_id);
+ALTER TABLE refunds ENABLE ROW LEVEL SECURITY;
+CREATE OR REPLACE FUNCTION ledger_locked() RETURNS trigger LANGUAGE plpgsql SET search_path = '' AS $f$
+  BEGIN RAISE EXCEPTION 'A ledger line cannot be changed or deleted. Add a new line that puts it right.'; END $f$;
+DO $do$ BEGIN
+IF to_regclass('ledger') IS NULL THEN
+CREATE TABLE ledger (
+  id SERIAL PRIMARY KEY,
+  agent_id INTEGER NOT NULL REFERENCES users(id),
+  kind TEXT NOT NULL CHECK (kind IN ('earn','approve','reverse','payout','payout_back','settle')),
+  amount INTEGER NOT NULL DEFAULT 0,
+  base INTEGER NOT NULL DEFAULT 0,
+  oc_id INTEGER REFERENCES order_commissions(id),
+  order_id INTEGER REFERENCES orders(id),
+  refund_id INTEGER REFERENCES refunds(id),
+  payout_id INTEGER REFERENCES payouts(id),
+  ready_at TEXT NOT NULL DEFAULT '',
+  note TEXT NOT NULL DEFAULT '',
+  who TEXT NOT NULL DEFAULT '',
+  at TEXT NOT NULL DEFAULT (${T})
+);
+CREATE UNIQUE INDEX ledger_once ON ledger (oc_id, kind, COALESCE(refund_id, 0)) WHERE oc_id IS NOT NULL;
+CREATE UNIQUE INDEX ledger_payout ON ledger (payout_id, kind) WHERE payout_id IS NOT NULL;
+CREATE INDEX idx_ledger_agent ON ledger (agent_id, id);
+ALTER TABLE ledger ENABLE ROW LEVEL SECURITY;
+${LEDGER_FILL}
+CREATE TRIGGER ledger_locked BEFORE UPDATE OR DELETE ON ledger FOR EACH ROW EXECUTE FUNCTION ledger_locked();
+END IF; END $do$`;
 // Phone codes sent by SMS: one waiting code for each number.
 const ADD_PHONE = `CREATE TABLE IF NOT EXISTS phone_codes (
   phone TEXT PRIMARY KEY,
@@ -363,8 +417,9 @@ ${ADD_ASSIGNED};
 ${ADD_AGREED};
 ${ADD_CODES};
 ${ADD_PHONE};
+${ADD_LEDGER};
 ${ADD_SECURITY}`;
-const TABLES = ['users', 'sessions', 'categories', 'products', 'plans', 'agent_overrides', 'orders', 'order_items', 'license_keys', 'payouts', 'settings', 'order_commissions', 'files', 'password_tokens', 'conversations', 'messages', 'message_reads', 'tries', 'audit_log', 'phone_codes'];
+const TABLES = ['users', 'sessions', 'categories', 'products', 'plans', 'agent_overrides', 'orders', 'order_items', 'license_keys', 'payouts', 'settings', 'order_commissions', 'files', 'password_tokens', 'conversations', 'messages', 'message_reads', 'tries', 'audit_log', 'phone_codes', 'refunds', 'ledger'];
 
 // ---------- start / stop ----------
 function poolFor(url) {
@@ -478,6 +533,7 @@ function init() {
         // Tables added later (42P01 = not there yet). The lock lets one copy of the site do it at a time.
         try { await query('SELECT 1 FROM audit_log LIMIT 1'); } catch (e) { if (e.code !== '42P01') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_SECURITY}`); }
         try { await query('SELECT 1 FROM phone_codes LIMIT 1'); } catch (e) { if (e.code !== '42P01') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_PHONE}`); }
+        try { await query('SELECT 1 FROM ledger LIMIT 1'); } catch (e) { if (e.code !== '42P01') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_LEDGER}`); }
       }
     }
     if (!ready) {
@@ -550,6 +606,14 @@ const DEFAULT_SETTINGS = {
   team_grand_pct: '10',
   team_limit_l1: '10',
   team_limit_l2: '5',
+  // Commission: when it is approved (days after the delivery, by itself or by an admin), when it is paid (see RULES in ledger.js) and how much
+  // at a time (0 = no limit), and who gets a leader's share when there is no leader: 'seller' or 'company'.
+  refund_days: '7',
+  commission_approval: 'auto',
+  payout_days: '15,last',
+  payout_min: '0',
+  payout_max: '0',
+  vacant_share: 'seller',
   // Colour theme for the whole site: forest (the default, Gloma navy and gold), indigo, ocean, sunset, berry or royal.
   palette: 'forest',
   // Emails to the admins: a new device signed in, wrong passwords for an admin, bank details or payouts changed.
@@ -583,7 +647,7 @@ async function getSettings() {
   if (out.store_name === 'TechNest' || out.store_name === 'Gloma Nest') out.store_name = 'SmartTime';
   // The first version had a shorter company name and no address: a save from then gets the full ones.
   if (out.company === 'Gloma International') { delete out.company; if (!out.address) delete out.address; }
-  for (const k of ['company', 'address', 'contact_phone', 'questions']) if (out[k] === undefined) out[k] = DEFAULT_SETTINGS[k]; // added later
+  for (const k of ['company', 'address', 'contact_phone', 'questions', 'refund_days', 'commission_approval', 'payout_days', 'payout_min', 'payout_max', 'vacant_share']) if (out[k] === undefined) out[k] = DEFAULT_SETTINGS[k]; // added later
   // Same for the first tagline, unless the admin typed their own.
   if (out.tagline === 'Software, websites and digital tools. Delivered fast.') out.tagline = DEFAULT_SETTINGS.tagline;
   return out;
@@ -604,4 +668,4 @@ async function seed() {
   console.log(`\n  First run: the admin login was written to ${file}\n`);
 }
 
-module.exports = { db, tx, init, close, query, sqlTime, TABLES, hashPassword, verifyPassword, newAgentCode, getSettings, defaultSettings, ROOT, DATA_DIR };
+module.exports = { db, tx, init, close, query, sqlTime, TABLES, LEDGER_FILL, hashPassword, verifyPassword, newAgentCode, getSettings, defaultSettings, ROOT, DATA_DIR };

@@ -14,7 +14,7 @@ const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 
 process.env.SKIP_SEED = '1';
-const { db, tx, init, close, TABLES, DATA_DIR } = require('./src/db');
+const { db, tx, init, close, TABLES, LEDGER_FILL, DATA_DIR } = require('./src/db');
 const { saveFile, storageOnline, UPLOAD_DIR } = require('./src/storage');
 
 const SRC = path.join(DATA_DIR, 'shop.db');
@@ -55,6 +55,7 @@ const ORDER = ['users', 'categories', 'products', 'plans', 'agent_overrides', 'o
       if (pgCols.includes('id')) await db.exec(`SELECT setval(pg_get_serial_sequence('${t}', 'id'), COALESCE((SELECT MAX(id) FROM ${t}), 1), (SELECT COUNT(*) > 0 FROM ${t}))`);
       counts[t] = rows.length;
     }
+    await db.exec(LEDGER_FILL); // the old shop had no commission ledger
   });
   console.log(`\n  Copied into the ${target}:`);
   for (const [t, n] of Object.entries(counts)) console.log(`    ${t.padEnd(18)} ${n}`);

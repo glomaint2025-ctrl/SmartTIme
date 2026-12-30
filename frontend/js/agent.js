@@ -22,7 +22,8 @@
   const waLink = (text) => `https://wa.me/?text=${encodeURIComponent(text)}`;
   const cost = (p) => (p.billing === 'ask' ? TN.ASK_PRICE : `${money(p.price)}${p.billing === 'month' || p.billing === 'year' ? ` every ${p.billing}` : ''}`);
   const rateLabel = (p) => (p.commission_type === 'percent' ? `${+Number(p.commission_value).toFixed(2)}% of price` : 'Fixed per sale');
-  const commissionState = (s) => (s === 'delivered' ? '<span class="badge ok">Earned</span>' : s === 'cancelled' ? '<span class="badge bad">None</span>' : '<span class="badge warn">Pending</span>');
+  const commissionState = (o) => (o.status === 'cancelled' ? '<span class="badge bad">None</span>' : o.status === 'refunded' ? '<span class="badge bad">Taken back</span>'
+    : o.approved ? '<span class="badge ok">Earned</span>' : o.status === 'awaiting_payment' ? '<span class="badge">Not paid yet</span>' : '<span class="badge warn">Pending</span>');
   const canHaveTeam = (user.level || 1) < 3;
   const LEVEL_NAME = { 1: 'Main agent', 2: 'Sub-agent', 3: 'Sub-sub-agent' };
   // Who an order came from, for team sales.
@@ -39,7 +40,7 @@
     { key: 'messages', label: 'Messages', icon: 'chat' },
   ];
   if (canHaveTeam) nav.push({ key: 'team', label: 'My team', short: 'Team', icon: 'users' });
-  nav.push({ key: 'payouts', label: 'Payouts', icon: 'wallet' }, { key: 'profile', label: 'Profile', icon: 'user' });
+  nav.push({ key: 'payouts', label: 'Wallet', icon: 'wallet' }, { key: 'profile', label: 'Profile', icon: 'user' });
 
   // The bell. Each part of a line is a text of its own, so it can be translated.
   let showOrder = ''; // the order to show when the orders page opens
@@ -47,7 +48,8 @@
     order: ['receipt', 'brand', 'orders', (x) => `New order ${x.order}`], slip: ['bank', 'warn', 'orders', (x) => `Payment slip sent for ${x.order}`],
     paid: ['wallet', 'ok', 'orders', (x) => `Payment confirmed for ${x.order}`], delivered: ['check', 'ok', 'orders', (x) => `Order ${x.order} is delivered`],
     cancelled: ['x', 'bad', 'orders', (x) => `Order ${x.order} is cancelled`], message: ['chat', 'info', 'messages', (x) => `Message from ${x.who}`],
-    payout: ['wallet', 'accent', 'payouts', () => 'We paid your commission'], team: ['users', 'info', canHaveTeam ? 'team' : 'overview', () => 'New person in your team'],
+    payout: ['wallet', 'accent', 'payouts', () => 'We paid your commission'], approve: ['check', 'ok', 'payouts', (x) => `Commission approved for ${x.order}`],
+    reverse: ['refresh', 'bad', 'payouts', (x) => `Commission taken back for ${x.order}`], team: ['users', 'info', canHaveTeam ? 'team' : 'overview', () => 'New person in your team'],
     device: ['shield', 'warn', 'profile', () => 'Your account was opened on a new device'], wrong: ['shield', 'bad', 'profile', () => 'Many wrong passwords for your account'],
   };
   async function bellItems() {
@@ -61,7 +63,7 @@
       return { icon: ic, tone, t: x.t, href: `#${page}`, label: text(x),
         sub: [x.kind !== 'message' && x.who, x.share && `Your share ${money(x.share)}`, x.seller && `Sold by ${x.seller}`, x.amount && money(x.amount), x.method,
           x.parent && `under ${x.parent}`, x.pending && 'Waiting for approval', x.kind === 'wrong' && `${x.n} tries`, x.place].filter(Boolean),
-        go: x.order ? () => { showOrder = x.order; if (location.hash === '#orders') shell.refresh(); else location.hash = 'orders'; } : null };
+        go: x.order && page === 'orders' ? () => { showOrder = x.order; if (location.hash === '#orders') shell.refresh(); else location.hash = 'orders'; } : null };
     }) };
   }
 
@@ -123,11 +125,11 @@
     view.innerHTML = `
       <header class="agent-overview-head">
         <div><h2>Agent Dashboard</h2><p>Track your sales and earnings</p></div>
-        <div class="agent-balance"><small>Available balance</small><b>${money(s.balance)}</b></div>
+        <div class="agent-balance"><small>Available balance</small><b>${money(s.available)}</b></div>
       </header>
       <div class="stats agent-metrics">
         ${TN.statCard({ label: 'Total sales', value: money(s.delivered_sales), sub: `${s.delivered_orders} delivered order${s.delivered_orders === 1 ? '' : 's'}`, ic: 'bag', tone: 'info' })}
-        ${TN.statCard({ label: 'Your commission', value: money(s.earned), sub: `${s.delivered_orders} delivered`, ic: 'wallet', tone: 'ok' })}
+        ${TN.statCard({ label: 'Your commission', value: money(s.earned), sub: `${money(s.pending)} pending`, ic: 'wallet', tone: 'ok' })}
         ${canHaveTeam
           ? TN.statCard({ label: 'Team sales', value: money(d.team_sales), sub: `${d.team_size} sub-agent${d.team_size === 1 ? '' : 's'} &middot; <a href="#team">View team</a>`, ic: 'users', tone: 'accent' })
           : TN.statCard({ label: 'Sales delivered', value: money(s.delivered_sales), sub: 'Value of your delivered orders', ic: 'chart', tone: 'brand' })}
@@ -153,7 +155,7 @@
             <div class="list-rows">${d.to_leaders.map((l) => `<div><span class="avatar" style="width:34px;height:34px;font-size:12px">${esc(TN.initials(l.name))}</span>
               <div style="flex:1;min-width:0"><b>${esc(l.name)}</b><div class="small muted">${l.role === 'parent' ? 'Your leader' : 'Your top leader'} &middot; from ${l.n} of your order${l.n === 1 ? '' : 's'}</div></div>
               <div style="text-align:right"><b class="tnum">${money(l.earned)}</b><div class="small muted">${l.pending ? `+ ${money(l.pending)} pending` : 'earned'}</div></div></div>`).join('')}</div>
-            <div class="small" style="margin-top:10px">You kept <b>${money(s.earned - s.team_earned)}</b> from your delivered sales.</div></div>` : ''}
+            <div class="small" style="margin-top:10px">You kept <b>${money(s.earned - s.team_earned)}</b> from your sales.</div></div>` : ''}
           <div class="card ref-card">
             <h3 style="margin:0">Your personal link</h3>
             <p class="muted small" style="margin:0">Anyone who orders through this link is credited to you automatically for ${30} days.</p>
@@ -175,8 +177,8 @@
             <div class="list-rows small">
               <div>${icon('tag', 'sm')}<span>Each product shows your commission in <a href="#products" style="color:var(--brand);font-weight:600">Products</a>.</span></div>
               ${canHaveTeam ? `<div>${icon('users', 'sm')}<span>You also earn a share when people in <a href="#team" style="color:var(--brand);font-weight:600">your team</a> sell.</span></div>` : ''}
-              <div>${icon('clock', 'sm')}<span>New orders are <b>pending</b> until delivered.</span></div>
-              <div>${icon('check', 'sm')}<span>Delivered orders move to your <b>balance</b>.</span></div>
+              <div>${icon('clock', 'sm')}<span>When your customer pays, the commission is <b>pending</b>.</span></div>
+              <div>${icon('check', 'sm')}<span>${d.refund_days ? `${d.refund_days} days after the delivery it moves to your <b>balance</b>.` : 'After the delivery it moves to your <b>balance</b>.'}</span></div>
               <div>${icon('wallet', 'sm')}<span>We pay your balance to the bank account in your profile.</span></div>
             </div>
           </div>
@@ -196,7 +198,7 @@
     const cats = [...new Set(list.map((p) => p.category_name).filter(Boolean))];
     const state = { q: '', cat: '', sort: 'comm' };
     view.innerHTML = `
-      <div class="notice" style="margin-bottom:16px">${icon('info')}<div>Each row is one plan: the price your customer pays and the commission you earn. Commission is added to your balance when the order is delivered. Share the product link: it has the preview video and photos.</div></div>
+      <div class="notice" style="margin-bottom:16px">${icon('info')}<div>Each row is one plan: the price your customer pays and the commission you earn. Commission is added to your balance after the delivery, when the time for refunds is over. Share the product link: it has the preview video and photos.</div></div>
       <div class="toolbar">
         <div class="input-group">${icon('search', 'sm')}<input class="input" id="q" type="search" placeholder="Search products" aria-label="Search"></div>
         <select class="select" id="type" aria-label="Type"><option value="">All types</option><option value="software">Software</option><option value="website">Websites</option><option value="digital">Downloads</option></select>
@@ -249,7 +251,7 @@
     const counts = list.reduce((m, o) => { m[o.status] = (m[o.status] || 0) + 1; return m; }, {});
     view.innerHTML = `<div class="chips" id="chips" style="margin-bottom:16px"></div><div id="list"></div>`;
     const render = () => {
-      $('#chips').innerHTML = [['', 'All', list.length], ...['awaiting_payment', 'in_progress', 'delivered', 'cancelled'].map((s) => [s, TN.STATUS_LABEL[s], (counts[s] || 0) + (s === 'in_progress' ? counts.paid || 0 : 0)])]
+      $('#chips').innerHTML = [['', 'All', list.length], ...['awaiting_payment', 'in_progress', 'delivered', ...(counts.refunded ? ['refunded'] : []), 'cancelled'].map((s) => [s, TN.STATUS_LABEL[s], (counts[s] || 0) + (s === 'in_progress' ? counts.paid || 0 : 0)])]
         .map(([k, l, n]) => `<button class="chip ${filter === k ? 'active' : ''}" data-f="${k}">${l} <span class="count">${n}</span></button>`).join('');
       const rows = list.filter((o) => !filter || o.status === filter || (filter === 'in_progress' && o.status === 'paid'));
       if (!rows.length) {
@@ -262,11 +264,11 @@
           <td class="small">${o.items.map((i) => `${esc(i.product_name)} <span class="muted">${esc(i.plan_name)}${i.qty > 1 ? ` &times;${i.qty}` : ''}</span>`).join('<br>')}</td>
           <td class="num">${money(o.subtotal)}<div class="small muted">commission ${money(o.total_commission)}</div></td>
           <td>${splitLine(o) || '<span class="small muted">All yours</span>'}</td>
-          <td class="num"><span class="comm"><b style="${o.status === 'cancelled' ? 'color:var(--ink-3);text-decoration:line-through' : ''}">${money(o.my_share)}</b>${commissionState(o.status)}</span></td>
+          <td class="num"><span class="comm"><b style="${o.status === 'cancelled' ? 'color:var(--ink-3);text-decoration:line-through' : ''}">${money(o.my_share)}</b>${commissionState(o)}</span></td>
           <td><div class="stack" style="gap:4px">${TN.statusPill(o.status)}${fromLabel(o)}</div></td></tr>`).join('')}</tbody></table></div>
         <div class="m-list m-only">${rows.map((o) => `<div class="m-item" data-no="${esc(o.order_no)}"><div class="grow"><b>${esc(o.customer_name)}</b>
           <small>${esc(o.order_no)} &middot; ${TN.fmtDate(o.created_at)}</small><div class="row wrap-row" style="margin-top:6px;gap:6px">${TN.statusPill(o.status)}${fromLabel(o)}</div>${splitLine(o)}</div>
-          <div class="end"><div class="small muted">${money(o.subtotal)}</div><div class="tnum" style="font-weight:800;color:${o.status === 'cancelled' ? 'var(--ink-3)' : 'var(--ok)'}">+${money(o.my_share)}</div></div></div>`).join('')}</div>`;
+          <div class="end"><div class="small muted">${money(o.subtotal)}</div><div class="tnum" style="font-weight:800;color:${o.status === 'cancelled' ? 'var(--ink-3)' : 'var(--ok)'}">+${money(o.my_share)}</div>${commissionState(o)}</div></div>`).join('')}</div>`;
     };
     $('#chips').addEventListener('click', (e) => { const c = e.target.closest('[data-f]'); if (c) { filter = c.dataset.f; render(); } });
     render();
@@ -463,8 +465,8 @@
     view.innerHTML = `
       <div class="stats">
         ${TN.statCard({ label: 'Team size', value: `${t.used} / ${t.limit}`, sub: `<div class="progress" style="margin-top:4px"><i style="width:${pct}%"></i></div>`, ic: 'users', hl: true })}
-        ${TN.statCard({ label: 'Earned from team', value: money(earnedFromTeam), sub: 'From delivered team orders', ic: 'chart' })}
-        ${TN.statCard({ label: 'Pending from team', value: money(pendingFromTeam), sub: 'Becomes earned when delivered', ic: 'clock' })}
+        ${TN.statCard({ label: 'Earned from team', value: money(earnedFromTeam), sub: 'Approved commission', ic: 'chart' })}
+        ${TN.statCard({ label: 'Pending from team', value: money(pendingFromTeam), sub: 'Becomes earned after the delivery', ic: 'clock' })}
         ${TN.statCard({ label: 'Your level', value: LEVEL_NAME[t.level], sub: t.upline ? `Your leader: ${esc(t.upline.name)}` : 'You lead your own team', ic: 'target' })}
       </div>
       <div class="dash-grid">
@@ -673,23 +675,51 @@
     }, 12000);
   }
 
-  // ------------------------------------------------------------ payouts
+  // ------------------------------------------------------------ wallet
+  // Every line of the ledger that is about this agent. The rules are in backend/src/ledger.js.
+  const day = (d) => TN.fmtDate(`${d} 00:00:00`);
+  const LINE = {
+    earn: ['Your customer paid', 'clock', 'warn'], approve: ['Commission approved', 'check', 'ok'], reverse: ['Commission taken back', 'refresh', 'bad'],
+    payout: ['Paid to you', 'wallet', 'brand'], payout_back: ['Payment undone', 'refresh', 'bad'], settle: ['Owed money settled', 'check', 'ok'],
+  };
   async function payouts(view) {
-    const [list, d] = await Promise.all([api('/api/agent/payouts'), api('/api/agent/dashboard')]);
-    const s = d.stats;
-    view.innerHTML = `<div class="stats">
-        ${TN.statCard({ label: 'Available balance', value: money(s.balance), sub: 'Ready to be paid', ic: 'wallet', hl: true })}
-        ${TN.statCard({ label: 'Pending', value: money(s.pending), sub: 'Waiting for delivery', ic: 'clock' })}
-        ${TN.statCard({ label: 'Total earned', value: money(s.earned), sub: 'From delivered orders', ic: 'chart' })}
-        ${TN.statCard({ label: 'Paid to you', value: money(s.paid), sub: `${list.length} payment${list.length === 1 ? '' : 's'}`, ic: 'check' })}
-      </div>
-      ${user.bank_details ? '' : `<div class="notice warn" style="margin-top:14px">${icon('alert')}<div><b>The store doesn't have your bank details yet.</b> Send them so they can pay you.
+    const w = await api('/api/agent/wallet');
+    const s = w.stats;
+    const owes = s.balance < 0 ? -s.balance : 0;
+    const step = (ic, tone, label, value, sub) => `<div class="w-step tone-${tone}"><span class="si">${icon(ic, 'sm')}</span><small>${label}</small><b class="tnum">${money(value)}</b><p>${sub}</p></div>`;
+    view.innerHTML = `<div class="wallet">
+      <section class="w-main"><small>${owes ? 'You owe the store' : 'Ready to be paid'}</small><b class="tnum">${money(owes || s.available)}</b>
+        <p>${owes ? 'An order was refunded after we paid you. Your next commission fills it up.' : w.payday ? `${icon('calendar', 'sm')}<span>Next payout day: ${day(w.payday)}</span>` : 'We pay it to your bank account.'}</p></section>
+      <section class="w-steps">
+        ${step('clock', 'warn', 'Pending', s.pending, 'Your customer paid')}
+        ${step('check', 'info', 'Approved', s.soon, s.soon_at ? `Ready on ${day(s.soon_at)}` : 'Waits for the payout day')}
+        ${step('wallet', 'ok', 'Paid to you', s.paid, 'Up to now')}
+        ${step('refresh', 'bad', 'Taken back', s.reversed, 'Refunded orders')}
+      </section></div>
+      ${w.bank ? '' : `<div class="notice warn" style="margin-top:14px">${icon('alert')}<div><b>The store doesn't have your bank details yet.</b> Send them so they can pay you.
         <button type="button" class="linkish" data-chat-ask="Please add my bank details for payouts:&#10;Account name: &#10;Bank and branch: &#10;Account number: ">Message the store</button></div></div>`}
-      <div class="card" style="margin-top:14px"><h3>Payment history</h3>
-        ${list.length ? `<div class="list-rows">${list.map((p) => `<div><span class="rank" style="background:var(--ok-soft);color:var(--ok)">${icon('check', 'sm')}</span>
-          <div style="flex:1;min-width:0"><b>${money(p.amount)}</b><div class="small muted">${TN.fmtDate(p.created_at)}${p.method ? ` &middot; ${esc(p.method)}` : ''}${p.note ? ` &middot; ${esc(p.note)}` : ''}</div></div></div>`).join('')}</div>`
-          : '<p class="muted small">No payments yet. Payments made to you will be listed here.</p>'}
-      </div>`;
+      <div class="notice" style="margin-top:14px">${icon('info')}<div><span>${w.auto && w.refund_days ? `Commission is approved ${w.refund_days} days after the delivery.` : w.auto ? 'Commission is approved when the order is delivered.' : 'The store approves commission after the delivery.'}</span>
+        <span>If the money goes back to the customer, the commission goes back too.</span>${w.payout_min ? ` <span>The smallest payout is ${money(w.payout_min)}.</span>` : ''}</div></div>
+      <div class="card" style="margin-top:14px"><div class="card-title"><h3>Wallet history</h3></div>
+        <div class="chips" id="wTabs" style="margin-bottom:8px"></div><div id="wList"></div></div>`;
+    let tab = '';
+    const TABS = [['', 'All'], ['earn', 'Customer paid'], ['approve', 'Approved'], ['payout', 'Paid to you'], ['reverse', 'Taken back']];
+    const kinds = { payout: ['payout', 'payout_back', 'settle'] };
+    const inTab = (x, k) => !k || (kinds[k] || [k]).includes(x.kind);
+    const sub = (x) => [TN.fmtDate(x.at), x.order_no, x.seller && `Sold by ${x.seller}`, x.kind === 'approve' && x.ready_at && `Ready on ${day(x.ready_at)}`, x.method, x.ref, x.kind !== 'approve' && x.note].filter(Boolean)
+      .map((t) => `<span>${esc(t)}</span>`).join(' &middot; ');
+    const render = () => {
+      $('#wTabs').innerHTML = TABS.map(([k, l]) => `<button type="button" class="chip ${tab === k ? 'active' : ''}" data-w="${k}">${l} <span class="count">${w.lines.filter((x) => inTab(x, k)).length}</span></button>`).join('');
+      const rows = w.lines.filter((x) => inTab(x, tab));
+      $('#wList').innerHTML = rows.length ? `<div class="list-rows">${rows.map((x) => {
+        const [text, ic, tone] = LINE[x.kind];
+        const v = x.kind === 'approve' ? x.base : x.amount;
+        return `<div><span class="w-ic tone-${tone}">${icon(ic, 'sm')}</span><div style="flex:1;min-width:0"><b>${x.kind === 'earn' && x.seller ? 'Your team made a sale' : text}</b><div class="small muted" style="overflow-wrap:anywhere">${sub(x)}</div></div>
+          <b class="tnum ${x.kind === 'approve' ? 'muted' : ''}" style="white-space:nowrap${x.kind === 'approve' ? '' : `;color:var(--${v < 0 ? (x.kind === 'payout' ? 'ink' : 'bad') : 'ok'})`}">${x.kind === 'approve' ? '' : v < 0 ? '&minus; ' : '+ '}${money(Math.abs(v))}</b></div>`;
+      }).join('')}</div>` : '<p class="muted small">Nothing here yet.</p>';
+    };
+    $('#wTabs').addEventListener('click', (e) => { const c = e.target.closest('[data-w]'); if (c) { tab = c.dataset.w; render(); } });
+    render();
   }
 
   // ------------------------------------------------------------ profile
