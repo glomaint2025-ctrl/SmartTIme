@@ -9,6 +9,7 @@ const { DISTRICTS, cleanDistrict, districtFromCity } = require('./src/districts'
 const gloma = require('./src/gloma');
 const ledger = require('./src/ledger');
 const subs = require('./src/subs');
+const reports = require('./src/reports');
 const mail = require('./src/mail');
 const sms = require('./src/sms');
 const robot = require('./src/robot');
@@ -1479,6 +1480,15 @@ route('GET', '/api/admin/overview', { role: 'admin' }, async ({ query }) => {
     slips_to_check: slipsRow.n, to_deliver: deliverRow.n, pending_agents: pendingRow.n, active_agents: activeRow.n, total_customers: customerRow.n,
     series, top_products: topProducts, top_agents: topAgents, low_keys: lowKeys.slice(0, 8),
   };
+});
+
+// ---------------------------------------------------------------- admin: reports (backend/src/reports.js)
+route('GET', '/api/admin/reports', { role: 'admin' }, async ({ query }) => {
+  let [from, to] = ['from', 'to'].map((k) => (isDay(query.get(k)) ? query.get(k) : ''));
+  if (from && to && from > to) [from, to] = [to, from];
+  await tx(() => startPlans());
+  await syncLedger();
+  return await reports.build({ from, to, today: localNow().slice(0, 10), money: MONEY, cost: COST });
 });
 
 // ---------------------------------------------------------------- admin: products

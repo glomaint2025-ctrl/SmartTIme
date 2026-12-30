@@ -2558,8 +2558,8 @@ html:is([lang="si"], [lang="ta"]) :is(h1, h2, h3, h4) { line-height: 1.35; }
 .ds-link { display: flex; align-items: center; gap: 12px; flex: 1 1 200px; min-width: 0; padding: 0; border: 0; background: none; color: var(--ink); text-align: left; font: inherit; cursor: pointer; } .ds-link:hover b { text-decoration: underline; }
 #dsSide { scroll-margin-top: 84px; } @media (min-width: 1024px) { #dsSide { scroll-margin-top: 150px; } }
 @media (max-width: 560px) { .ds-link { flex-basis: 150px; } .ds-row { flex-wrap: wrap; row-gap: 6px; } .ds-row .ds-who { flex-basis: calc(100% - 180px); } .ds-row .ds-num.wide { display: none; } .ds-row .ds-pill { width: 100%; } }
-/* Nine admin sections on one line on a small laptop. */
-@media (min-width: 1024px) and (max-width: 1199px) { .top-nav-wrap { padding-inline: 12px; } .top-nav { gap: 1px; } .top-nav-link { padding: 0 10px; gap: 5px; font-size: 13px; } .top-nav-link > svg { display: none; } }
+/* Eleven admin sections on one line on a laptop: without the icons. */
+@media (min-width: 1024px) and (max-width: 1399px) { .top-nav-wrap { padding-inline: 12px; } .top-nav { gap: 1px; } .top-nav-link { padding: 0 10px; gap: 5px; font-size: 13px; } .top-nav-link > svg { display: none; } }
 
 /* Prices on request, plans paid every month, and Admin -> Products -> Gloma products */
 .pdp-price .per { color: var(--ink-3); font-size: 16px; } .p-price .price.ask { font-size: 18px; }
@@ -2604,3 +2604,14 @@ html:is([lang="si"], [lang="ta"]) :is(h1, h2, h3, h4) { line-height: 1.35; }
 /* The sign-up page is always navy, so the chosen role gets a soft gold on navy. */
 .roles .pick:has(input:checked) { background: rgba(224, 172, 78, .16); }
 .roles .pick small { display: block; }
+
+/* Admin -> Reports */
+.rp-dates { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; margin-bottom: 16px; } .rp-dates label { flex: 0 1 200px; min-width: 150px; }
+.rp-pick { display: flex; align-items: center; gap: 8px; min-width: 0; } .rp-pick[hidden] { display: none; } .rp-pick .input { min-width: 0; }
+.rp-t tfoot td { font-weight: 700; border-top: 2px solid var(--line-2); border-bottom: 0; } .rp-t.t th, .rp-t.t td { padding-inline: 14px; }
+.rp-zero { color: var(--ink-3); } .rp-minus { color: var(--bad); }
+.rp-note { margin: 14px 2px 0; } .rp-lead { margin: 0 2px 14px; font-size: 16px; }
+.rp-chart { margin-bottom: 14px; } .rp-chart svg { width: 100%; height: 220px; }
+.rp-key { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--ink-3); } .rp-key i { width: 10px; height: 10px; border-radius: 3px; background: var(--brand); } .rp-key i.b { margin-left: 8px; background: var(--chart-2); }
+.rp-card { display: block; } .rp-card > b { display: block; font-size: 15px; } .rp-card.all { border-color: var(--line-2); }
+.rp-card dl { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 14px; margin: 10px 0 0; } .rp-card dt { font-size: 12.5px; color: var(--ink-3); } .rp-card dd { margin: 0; font-size: 14px; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
