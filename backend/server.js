@@ -584,7 +584,7 @@ async function orderForCustomer(o) {
   const show = !['cancelled', 'refunded'].includes(o.status);
   return {
     order_no: o.order_no, status: o.status, customer_name: o.customer_name, phone: o.phone, email: o.email,
-    total: o.total, refunded: o.refunded, slip: o.slip ? true : false, slip_url: o.slip, created_at: o.created_at, paid_at: o.paid_at, delivered_at: o.delivered_at,
+    total: o.total, asked: o.asked, received: o.status === 'awaiting_payment' ? o.received || 0 : 0, refunded: o.refunded, slip: o.slip ? true : false, slip_url: o.slip, created_at: o.created_at, paid_at: o.paid_at, delivered_at: o.delivered_at,
     delivery_note: show && (o.status === 'delivered' || o.status === 'in_progress') ? o.delivery_note : '',
     items: items.map((i) => ({ ...i, delivered: show ? i.delivered : '' })),
   };
@@ -995,6 +995,7 @@ async function orderEmail(orderId, kind, back = 0, nextDay = '') {
     const list = `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;margin:6px 0 14px;font-size:14px">
       ${items.map((i) => `<tr><td style="padding:8px 0;border-bottom:1px solid #e5e7eb">${mail.esc(i.product_name)}${i.plan_name ? ` <span style="color:#6b7280">(${mail.esc(i.plan_name)})</span>` : ''}${i.qty > 1 ? ` &times; ${i.qty}` : ''}</td>
         <td align="right" style="padding:8px 0;border-bottom:1px solid #e5e7eb;white-space:nowrap">${mail.esc(money(i.unit_price * i.qty))}</td></tr>`).join('')}
+      ${o.asked ? `<tr><td style="padding:8px 0">Price reduced</td><td align="right" style="padding:8px 0;white-space:nowrap">- ${mail.esc(money(o.asked - o.total))}</td></tr>` : ''}
       <tr><td style="padding:10px 0;font-weight:bold">Total</td><td align="right" style="padding:10px 0;font-weight:bold">${mail.esc(money(o.total))}</td></tr></table>`;
     const textItems = items.map((i) => `- ${i.product_name}${i.plan_name ? ` (${i.plan_name})` : ''}${i.qty > 1 ? ` x${i.qty}` : ''}: ${money(i.unit_price * i.qty)}`).join('\n');
     const T = {
@@ -1006,6 +1007,12 @@ async function orderEmail(orderId, kind, back = 0, nextDay = '') {
               + (s.bank_details ? `<div style="background:#f3f4f6;border-radius:10px;padding:12px 14px;margin:0 0 12px;font-size:14px;white-space:pre-line">${mail.esc(s.bank_details)}</div>` : ''))
           + mail.button(link, 'View my order'),
         text: `Hi ${o.customer_name},\n\nWe got your order ${o.order_no}.\n${textItems}\nTotal: ${money(o.total)}\n\n${o.slip ? 'We received your payment slip and will check it soon.' : `Please pay by bank transfer and upload the slip on your order page.${s.bank_details ? `\n\n${s.bank_details}` : ''}`}\n\nYour order page: ${link}`,
+      },
+      part: {
+        subject: `We got ${money(back)} for order ${o.order_no}`, title: 'We got a part of your payment',
+        html: mail.p(`Hi ${first}, we got <b>${mail.esc(money(back))}</b> for order <b>${mail.esc(o.order_no)}</b>. <b>${mail.esc(money(o.total - o.received))}</b> is still to pay.`)
+          + mail.p('Please transfer the rest and upload the slip on your order page. We start when the full payment is here.') + mail.button(link, 'View my order'),
+        text: `Hi ${o.customer_name},\n\nWe got ${money(back)} for order ${o.order_no}. ${money(o.total - o.received)} is still to pay.\nPlease transfer the rest and upload the slip on your order page. We start when the full payment is here.\n\n${link}`,
       },
       paid: {
         subject: `Payment confirmed for ${o.order_no}`, title: 'Payment confirmed',
@@ -1067,6 +1074,8 @@ const REV = '(o.subtotal - o.refunded)';
 const COMM = '(o.total_commission - o.comm_back)';
 const COST = "(CASE WHEN o.status = 'refunded' AND o.delivered_at IS NULL THEN 0 ELSE o.total_cost END)";
 const PROFIT = `(${REV} - ${COST} - ${COMM})`;
+// The part of the prices of an order's lines that was really paid (less than 1 when it was accepted for less).
+const PART = '(CASE WHEN o.asked > 0 THEN o.total::float8 / o.asked ELSE 1 END)';
 // Stats for many agents in a few queries (an online database is slow with one query per agent).
 async function agentStatsMany(ids) {
   const out = new Map();
@@ -1120,7 +1129,7 @@ route('GET', '/api/agent/dashboard', { role: 'agent' }, async ({ user }) => {
      SELECT id FROM users WHERE parent_id = ? AND role = 'agent'
      UNION SELECT id FROM users WHERE parent_id IN (SELECT id FROM users WHERE parent_id = ? AND role = 'agent') AND role = 'agent'
    )`).get(user.id, user.id);
-  const top = await db.prepare(`SELECT oi.product_name AS name, SUM(oi.qty) qty, SUM(oi.qty*oi.unit_price) sales FROM order_items oi
+  const top = await db.prepare(`SELECT oi.product_name AS name, SUM(oi.qty) qty, ROUND(SUM(oi.qty*oi.unit_price*${PART}))::int sales FROM order_items oi
      JOIN orders o ON o.id = oi.order_id WHERE o.agent_id = ? AND o.status NOT IN ('cancelled','refunded')
      GROUP BY oi.product_name ORDER BY sales DESC LIMIT 5`).all(user.id);
   const recent = await db.prepare(`SELECT o.id, o.order_no, o.customer_name, o.status, o.subtotal, COALESCE(CASE WHEN o.status = 'cancelled' THEN oc.gross ELSE oc.amount END, 0) AS my_share,
@@ -1491,8 +1500,8 @@ route('GET', '/api/admin/overview', { role: 'admin' }, async ({ query }) => {
     one("SELECT COUNT(DISTINCT COALESCE(NULLIF(lower(trim(email)), ''), NULLIF(trim(phone), ''))) n FROM orders"),
     all(`SELECT substr(o.created_at, 1, 10) d, SUM(${REV}) rev, SUM(${PROFIT}) profit, COUNT(*) n
          FROM orders o WHERE o.status != 'cancelled' AND substr(o.created_at, 1, 10) >= ${daysAgo(13)} GROUP BY d ORDER BY d`),
-    all(`SELECT oi.product_name AS name, SUM(oi.qty) qty, SUM(oi.qty*oi.unit_price) rev,
-         SUM(oi.qty*(oi.unit_price-oi.unit_cost-oi.unit_commission)) profit FROM order_items oi JOIN orders o ON o.id=oi.order_id
+    all(`SELECT oi.product_name AS name, SUM(oi.qty) qty, ROUND(SUM(oi.qty*oi.unit_price*${PART}))::int rev,
+         ROUND(SUM(oi.qty*(oi.unit_price*${PART}-oi.unit_cost-oi.unit_commission)))::int profit FROM order_items oi JOIN orders o ON o.id=oi.order_id
          WHERE o.status NOT IN ('cancelled','refunded') GROUP BY oi.product_name ORDER BY rev DESC LIMIT 5`),
     all(`SELECT u.id, u.name, u.agent_code, COUNT(o.id) orders, COALESCE(SUM(${REV}),0) sales,
          COALESCE(SUM(${COMM}),0) comm FROM users u JOIN orders o ON o.agent_id = u.id AND o.status != 'cancelled'
@@ -1512,7 +1521,7 @@ route('GET', '/api/admin/overview', { role: 'admin' }, async ({ query }) => {
          SUM(CASE WHEN o.paid_at IS NOT NULL THEN 1 ELSE 0 END) paid, SUM(CASE WHEN o.status = 'delivered' THEN 1 ELSE 0 END) delivered,
          COALESCE(SUM(CASE WHEN o.status != 'cancelled' THEN ${REV} END),0) AS value FROM orders o WHERE ${R.cur}`),
     all(`SELECT o.status, COUNT(*) n FROM orders o WHERE ${R.cur} GROUP BY o.status`),
-    all(`SELECT oi.type, SUM(oi.qty * oi.unit_price) sales, SUM(oi.qty) qty FROM order_items oi JOIN orders o ON o.id = oi.order_id
+    all(`SELECT oi.type, ROUND(SUM(oi.qty * oi.unit_price * ${PART}))::int sales, SUM(oi.qty) qty FROM order_items oi JOIN orders o ON o.id = oi.order_id
          WHERE ${PAID} AND ${R.cur} GROUP BY oi.type ORDER BY sales DESC`),
     all(`SELECT substr(o.created_at, 1, 7) m, SUM(${REV}) rev, SUM(${PROFIT}) profit, COUNT(*) FILTER (WHERE ${PAID}) n
          FROM orders o WHERE ${MONEY} AND substr(o.created_at, 1, 7) >= ${monthsAgo(5)} GROUP BY m ORDER BY m`),
@@ -2054,6 +2063,7 @@ route('GET', '/api/admin/orders', { role: 'admin' }, async ({ query }) => {
   // Orders to confirm of a customer who already has the same plan: the admin says if it is the next payment of it.
   const again = orders.some((o) => o.status === 'awaiting_payment') ? await sameplan(orders.filter((o) => o.status === 'awaiting_payment').map((o) => o.id)) : [];
   const backs = orders.some((o) => o.refunded) ? await db.prepare('SELECT * FROM refunds WHERE order_id = ANY(?) ORDER BY id').all(orders.filter((o) => o.refunded).map((o) => o.id)) : [];
+  const came = orders.some((o) => o.received !== null) ? await db.prepare('SELECT * FROM order_payments WHERE order_id = ANY(?) ORDER BY id').all(orders.filter((o) => o.received !== null).map((o) => o.id)) : [];
   const counts = {};
   for (const r of await db.prepare('SELECT status, COUNT(*) n FROM orders GROUP BY status').all()) counts[r.status] = r.n;
   counts.slip = (await db.prepare("SELECT COUNT(*) n FROM orders WHERE status='awaiting_payment' AND slip != ''").get()).n;
@@ -2062,7 +2072,7 @@ route('GET', '/api/admin/orders', { role: 'admin' }, async ({ query }) => {
     orders: orders.map((o) => {
       const { token, ...rest } = o;
       return { ...rest, link: `/order?no=${o.order_no}&t=${token}`, profit: o.net_profit, cost: o.net_cost,
-        refunds: o.refunded ? backs.filter((x) => x.order_id === o.id) : [], items: by.get(o.id) || [], splits: splits.get(o.id) || [], again: again.filter((x) => x.for_order === o.id) };
+        payments: came.filter((x) => x.order_id === o.id), refunds: o.refunded ? backs.filter((x) => x.order_id === o.id) : [], items: by.get(o.id) || [], splits: splits.get(o.id) || [], again: again.filter((x) => x.for_order === o.id) };
     }),
   };
 });
@@ -2587,6 +2597,53 @@ route('POST', '/api/admin/orders/:id/refund', { role: 'admin' }, async ({ body, 
   return { ...out, emailed: em.sent, email_error: !em.sent && mail.mailStatus().configured ? em.error : undefined };
 });
 
+// The commission of an order when "got" was paid instead of its total: the same part of it, and never over the limit after your cost.
+// old = { commission, split } for the full price. A leader's share is rounded, the seller has the rest, like in splitCommission().
+function commissionFor(items, total, got, old, cap) {
+  if (got >= total || !old.commission) return old;
+  let full = 0, now = 0;
+  for (const i of items) {
+    const comm = i.qty * i.unit_commission;
+    const part = comm * got / total;
+    full += comm;
+    now += cap && (i.unit_cost > 0 || i.cost_free) ? Math.max(0, Math.min(part, Math.floor((i.qty * i.unit_price * got / total - i.qty * i.unit_cost) * cap / 100))) : part;
+  }
+  const commission = Math.min(old.commission, Math.round(full ? old.commission * now / full : old.commission * got / total));
+  const split = old.split.map((x) => ({ ...x, amount: Math.round(x.amount * commission / old.commission) }));
+  const seller = split.find((x) => x.role === 'seller') || split[0];
+  if (seller) seller.amount += commission - split.reduce((t, x) => t + x.amount, 0);
+  return { commission, split };
+}
+// The order was accepted for less: what was paid is its price from now on, so commission, reports and refunds count with it. Call inside tx().
+async function acceptLess(orderId, got) {
+  const o = await db.prepare('SELECT * FROM orders WHERE id = ?').get(orderId);
+  const items = await db.prepare('SELECT * FROM order_items WHERE order_id = ? ORDER BY id').all(o.id);
+  const split = await db.prepare('SELECT * FROM order_commissions WHERE order_id = ? ORDER BY id').all(o.id);
+  const cap = capPct(await getSettings(), o.sub_id ? 'comm_cap_renew' : 'comm_cap_first');
+  const next = commissionFor(items, o.total, got, { commission: o.total_commission, split }, cap);
+  for (const x of next.split) await db.prepare('UPDATE order_commissions SET amount = ? WHERE id = ?').run(x.amount, x.id);
+  if (o.total_commission) for (const i of items) await db.prepare('UPDATE order_items SET unit_commission = ? WHERE id = ?').run(next.commission && i.unit_commission ? Math.max(1, Math.round(i.unit_commission * next.commission / o.total_commission)) : 0, i.id);
+  await db.prepare('UPDATE orders SET asked = total, subtotal = ?, total = ?, total_commission = ? WHERE id = ?').run(got, got, next.commission, o.id);
+}
+// What each agent gets when this amount comes in, to see before it is saved. Nothing is written.
+route('GET', '/api/admin/orders/:id/commission', { role: 'admin' }, async ({ params, query }) => {
+  const o = await db.prepare('SELECT * FROM orders WHERE id = ?').get(Number(params.id));
+  if (!o || o.status !== 'awaiting_payment') throw bad('Payment is already confirmed for this order');
+  const got = (o.received || 0) + int(query.get('amount'), { min: 0, name: 'Amount' });
+  const items = await db.prepare('SELECT * FROM order_items WHERE order_id = ? ORDER BY id').all(o.id);
+  let old = { commission: o.total_commission, split: await db.prepare('SELECT * FROM order_commissions WHERE order_id = ? ORDER BY id').all(o.id) };
+  const sub = query.get('renew') ? (await sameplan([o.id])).find((x) => x.id === Number(query.get('renew'))) : null;
+  if (sub) {
+    sub.qty = sub.for_qty;
+    const split = await renewalSplit(sub, o.total, 1);
+    old = { split, commission: split.reduce((t, x) => t + x.amount, 0) };
+    items[0].unit_commission = Math.round(old.commission / items[0].qty);
+  }
+  const { commission, split } = commissionFor(items, o.total, got, old, capPct(await getSettings(), sub ? 'comm_cap_renew' : 'comm_cap_first'));
+  const names = new Map((await db.prepare('SELECT id, name FROM users WHERE id = ANY(?)').all(split.map((x) => x.agent_id))).map((x) => [x.id, x.name]));
+  return { commission, full: old.commission, split: split.map((x) => ({ name: names.get(x.agent_id) || '', role: x.role, amount: x.amount })) };
+});
+
 route('PUT', '/api/admin/orders/:id', { role: 'admin' }, async ({ body, params, user, log }) => {
   const action = String(body.action || '');
   const before = await db.prepare('SELECT status, order_no FROM orders WHERE id = ?').get(Number(params.id));
@@ -2599,17 +2656,33 @@ route('PUT', '/api/admin/orders/:id', { role: 'admin' }, async ({ body, params, 
 
     if (action === 'confirm_payment') {
       if (o.status !== 'awaiting_payment') throw bad('Payment is already confirmed for this order');
+      // Pressed twice, or saved in another window meanwhile: do not count the same money again.
+      if (body.before !== undefined && Number(body.before) !== (o.received || 0)) throw bad('A payment was saved for this order a moment ago. Open it again to see it.');
+      const had = o.received || 0;
+      const amount = body.amount === undefined ? o.total - had : int(body.amount, { min: had ? 0 : 1, max: 1e8, name: 'Amount received' });
+      const got = had + amount;
+      const less = got < o.total;
+      if (less && !['accept', 'wait'].includes(body.less)) throw bad(`This is ${await rupees(o.total - got)} less than the price. Choose if you wait for the rest or accept it.`);
+      if (less && body.less === 'wait' && !amount) throw bad('Type the amount that came in');
+      if (amount) await db.prepare('INSERT INTO order_payments (order_id, amount, ref, slip, who) VALUES (?,?,?,?,?)').run(o.id, amount, str(body.ref, { max: 60, name: 'Bank reference' }), o.slip, user.name);
+      await db.prepare('UPDATE orders SET received = ? WHERE id = ?').run(got, o.id);
+      if (less && body.less === 'wait') {
+        // Nothing is delivered and nothing is earned yet. The slip was checked, so the customer can send the next one.
+        await db.prepare(`UPDATE orders SET slip = '', slip_at = NULL, updated_at = ${NOW} WHERE id = ?`).run(o.id);
+        return { ok: true, status: 'awaiting_payment', part: amount, left: o.total - got };
+      }
       const again = await sameplan([o.id]);
       if (again.length && body.renew === undefined) throw bad('This customer already has this plan. Open the order and choose if this is its next payment.');
       const sub = body.renew ? again.find((x) => x.id === Number(body.renew)) : null;
       if (body.renew && !sub) throw bad('That plan was changed a moment ago. Open the order again.');
       if (sub) await orderIsRenewal(o, sub);
+      if (less) await acceptLess(o.id, got);
       await assignKeys(o.id);
       if (hasManual) await set('in_progress', `, paid_at=${NOW}`);
       else await set('delivered', `, paid_at=${NOW}, delivered_at=${NOW}`);
       if (!sub) await startPlans(o.id);
       await syncLedger(o.id);
-      return { ok: true, status: hasManual ? 'in_progress' : 'delivered' };
+      return { ok: true, status: hasManual ? 'in_progress' : 'delivered', got, price: o.total };
     }
     if (action === 'deliver') {
       if (!['paid', 'in_progress', 'delivered'].includes(o.status)) throw bad('Confirm the payment first');
@@ -2642,6 +2715,13 @@ route('PUT', '/api/admin/orders/:id', { role: 'admin' }, async ({ body, params, 
     }
     throw bad('Unknown action');
   });
+  if (out.part) {
+    await log({ kind: 'orders', what: `Recorded a part payment of order ${before.order_no}`, now: `${await rupees(out.part)}, ${await rupees(out.left)} still to pay` });
+    const em = await orderEmail(Number(params.id), 'part', out.part);
+    return { ...out, emailed: em.sent, email_error: !em.sent && mail.mailStatus().configured ? em.error : undefined };
+  }
+  if (out.got !== undefined && out.got !== out.price) await log({ kind: 'orders', what: out.got < out.price ? `Accepted less than the price for order ${before.order_no}` : `Received more than the price for order ${before.order_no}`,
+    old: await rupees(out.price), now: await rupees(out.got), level: out.got < out.price ? 'warn' : '' });
   if (before && (out.status ? out.status !== before.status : action === 'note')) {
     await log({ kind: 'orders', what: action === 'note' ? `Changed the delivery message of order ${before.order_no}` : `Changed order ${before.order_no}`,
       old: out.status ? ORDER_STATUS[before.status] : '', now: out.status ? ORDER_STATUS[out.status] : '', level: out.status === 'cancelled' ? 'warn' : '' });

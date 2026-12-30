@@ -85,6 +85,11 @@ data/pg/                Built-in database (when there is no DATABASE_URL)
 uploads/                Photos, videos and payment slips (when Supabase Storage is not set up)
 ```
 
+### The money that really came
+
+"Payment received" asks for the amount in your bank. Less than the price: wait for the rest (nothing is delivered and nothing is earned yet), or
+accept it, and commission, reports and refunds count with what was paid. More than the price pays no extra commission. Each transfer is a line in `order_payments`.
+
 ## Payments from other products (OnlineXco)
 
 A product that bills its own customers can send its payments to SmartTime. Each payment becomes an order with its commission.

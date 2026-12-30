@@ -464,6 +464,7 @@
       : ['paid', 'in_progress'].includes(o.status) ? `<span class="badge info">${icon('code', 'sm')}Deliver</span>` : '');
     const who = (o) => (o.assigned_name ? `<span class="badge brand">${icon('user', 'sm')}${esc(o.assigned_name)}</span>`
       : ['delivered', 'cancelled', 'refunded'].includes(o.status) ? '' : '<span class="badge">Not assigned</span>');
+    const partLine = (o) => (o.status === 'awaiting_payment' && o.received ? `<div class="small" style="color:var(--warn)">${money(o.received)} came</div>` : '');
     const backLine = (o) => (o.refunded ? `<div class="small" style="color:var(--bad);white-space:nowrap">&minus; ${money(o.refunded)} back</div>` : '');
     // Everything except the status tabs (so the tab counts show what each tab would hold).
     const passes = (o) => {
@@ -510,19 +511,19 @@
           <td class="small">${o.items.map((i) => `${esc(i.product_name)} <span class="muted">${esc(i.plan_name)}${i.qty > 1 ? ` &times;${i.qty}` : ''}</span>`).join('<br>')}</td>
           <td>${o.agent_name ? `${esc(o.agent_name)}<div class="small muted">${esc(o.agent_code)}</div>` : '<span class="muted small">Direct</span>'}</td>
           <td>${who(o)}</td>
-          <td class="num"><b>${money(o.total)}</b>${backLine(o)}</td>
+          <td class="num"><b>${money(o.total)}</b>${partLine(o)}${backLine(o)}</td>
           <td class="num"><b style="color:${o.status === 'cancelled' ? 'var(--ink-3)' : o.profit < 0 ? 'var(--bad)' : 'var(--ok)'}">${money(o.profit)}</b></td>
           <td><div class="stack" style="gap:4px">${TN.statusPill(o.status)}${nextStep(o)}${o.sub_id ? `<span class="small muted">${o.sub_change ? 'Plan change' : 'Renewal'}</span>` : ''}</div></td></tr>`).join('')}</tbody></table></div>
         <div class="m-list m-only">${rows.map((o) => `<div class="m-item" data-open="${o.id}" style="cursor:pointer"><div class="grow"><b>${esc(o.customer_name)}</b>
           <small>${esc(o.order_no)} &middot; ${TN.timeAgo(o.created_at)}${o.agent_name ? ` &middot; ${esc(o.agent_name)} (${esc(o.agent_code)})` : ''}</small>
           <div class="row wrap-row" style="margin-top:6px;gap:6px">${TN.statusPill(o.status)}${nextStep(o)}${who(o)}</div></div>
-          <div class="end"><b class="tnum">${money(o.total)}</b>${backLine(o)}<div class="small" style="color:var(--${o.profit < 0 ? 'bad' : 'ok'});font-weight:700">${o.profit < 0 ? '' : '+'}${money(o.profit)}</div></div></div>`).join('')}</div>`;
+          <div class="end"><b class="tnum">${money(o.total)}</b>${partLine(o)}${backLine(o)}<div class="small" style="color:var(--${o.profit < 0 ? 'bad' : 'ok'});font-weight:700">${o.profit < 0 ? '' : '+'}${money(o.profit)}</div></div></div>`).join('')}</div>`;
     }
 
     async function act(o, action, extra, m) {
       try {
         const r = await api(`/api/admin/orders/${o.id}`, { method: 'PUT', body: { action, ...extra } });
-        const msg = action === 'confirm_payment' ? (r.status === 'delivered' ? 'Payment confirmed. Keys sent to the order page.' : 'Payment confirmed. Now deliver the work.')
+        const msg = r.part ? `${money(r.part)} saved. ${money(r.left)} is still to pay.` : action === 'confirm_payment' ? (r.status === 'delivered' ? 'Payment confirmed. Keys sent to the order page.' : 'Payment confirmed. Now deliver the work.')
           : action === 'deliver' ? 'Marked as delivered' : action === 'cancel' ? 'Order cancelled' : 'Saved';
         const ways = [r.emailed && 'email', r.texted && 'SMS'].filter(Boolean).join(' and ');
         const failed = [r.email_error && `The customer email failed: ${r.email_error}.`, r.sms_error && `The customer SMS failed: ${r.sms_error}.`].filter(Boolean).join(' ');
@@ -531,7 +532,8 @@
         await reload();
         const fresh = data.orders.find((x) => x.id === o.id);
         if (fresh && action !== 'cancel') openOrder(fresh);
-      } catch (e) { toast(e.message, 'error'); }
+        return '';
+      } catch (e) { if (action !== 'confirm_payment') toast(e.message, 'error'); return e.message; }
     }
 
     // Give money back: all or a part. Shows what each agent loses before it is saved.
@@ -576,22 +578,59 @@
       };
     }
 
-    // The customer already has this plan: is this its next payment, or one more plan? The commission is different.
-    function renewChoice(o, allAuto) {
+    // The money that came in. Less than the price: wait for the rest, or accept it and pay commission only for what came.
+    // When the customer already has this plan, it also asks if this is its next payment: the commission is different.
+    function payForm(o, allAuto) {
+      const had = o.received || 0; const due = o.total - had;
+      const pick = (name, value, on, title, text) => `<label class="pick"><input type="radio" name="${name}" value="${value}" ${on ? 'checked' : ''}><span><b>${title}</b><small>${text}</small></span></label>`;
       const m = TN.modal({
         title: `Payment for ${o.order_no}`,
-        body: `<div class="form-grid"><p style="margin:0">${esc(o.customer_name)} already has <b>${esc(o.items[0].product_name)}</b>. What is this payment for?</p>
-          <div class="stack" style="gap:10px">${o.again.map((x, i) => `<label class="pick"><input type="radio" name="rn" value="${x.id}" ${i ? '' : 'checked'}><span><b>${x.status === 'active' ? 'The next payment of that plan' : 'Start the stopped plan again'}</b>
-              <small>${x.status === 'active' ? `Due on ${niceDay(x.next_at)}` : `Stopped on ${niceDay(x.ended_at)}`}. Renewal commission${x.seller ? ` goes to ${esc(x.seller)}, who sold it first` : ''}.</small></span></label>`).join('')}
-            <label class="pick"><input type="radio" name="rn" value=""><span><b>One more plan</b><small>A new sale with the full commission.</small></span></label></div>
-          <p class="small muted" style="margin:0">Check that ${money(o.total)} is in your bank first.${allAuto ? ' Keys will be shown to the customer right away.' : ''}</p></div>`,
-        foot: `<button class="btn ghost" data-close>Close</button><button class="btn primary" id="rnGo">${icon('check', 'sm')}Payment received</button>`,
+        body: `<div class="form-grid">
+          ${had ? `<div class="notice">${icon('info')}<div>${money(had)} of ${money(o.total)} came before. ${money(due)} is still to pay.</div></div>` : ''}
+          ${field('Amount received now', `<input class="input" id="pAmt" type="number" min="${had ? 0 : 1}" inputmode="numeric" value="${due}">`, 'as it is in your bank')}
+          ${field('Bank reference', '<input class="input" id="pRef" maxlength="60" autocomplete="off">', '(optional)')}
+          <div class="stack" style="gap:10px" id="pLess" role="radiogroup" aria-label="The rest" hidden>
+            ${pick('pl', 'wait', true, 'Wait for the rest', '<span id="pWait"></span>')}${pick('pl', 'accept', false, 'Accept it as the full payment', 'The order goes on. The commission is counted from what came in.')}</div>
+          ${o.again.length ? `<div class="stack" style="gap:10px" id="pRenew"><b>${esc(o.customer_name)} already has ${esc(o.items[0].product_name)}. What is this payment for?</b>
+            ${o.again.map((x, i) => pick('rn', x.id, !i, x.status === 'active' ? 'The next payment of that plan' : 'Start the stopped plan again',
+              `${x.status === 'active' ? `Due on ${niceDay(x.next_at)}` : `Stopped on ${niceDay(x.ended_at)}`}. Renewal commission${x.seller ? ` goes to ${esc(x.seller)}, who sold it first` : ''}.`)).join('')}
+            ${pick('rn', '', false, 'One more plan', 'A new sale with the full commission.')}</div>` : ''}
+          <div id="pSee"></div><div class="form-error" id="pErr" role="alert" hidden></div></div>`,
+        foot: `<button class="btn ghost" data-close>Close</button><button class="btn primary" id="pGo">${icon('check', 'sm')}<span id="pGoText"></span></button>`,
       });
-      $('#rnGo', m.el).onclick = async (e) => {
+      const el = (id) => $(`#${id}`, m.el);
+      const val = (name) => ($(`[name=${name}]:checked`, m.el) || {}).value;
+      let turn = 0;
+      const see = async () => {
+        const me = ++turn;
+        const raw = el('pAmt').value; const v = Number(raw); const got = had + v;
+        const ok = raw !== '' && Number.isInteger(v) && v >= 0 && got >= 1;
+        const less = ok && got < o.total;
+        const wait = less && val('pl') === 'wait';
+        el('pLess').hidden = !less;
+        if (less) el('pWait').textContent = `${money(o.total - got)} is still to pay. Nothing is delivered and there is no commission yet.`;
+        if (el('pRenew')) el('pRenew').hidden = wait;
+        el('pGoText').textContent = wait ? 'Save part payment' : allAuto ? 'Save and send keys' : 'Save payment';
+        el('pGo').disabled = !ok || (wait && !v);
+        el('pErr').hidden = true;
+        if (!ok || wait) { el('pSee').innerHTML = ''; return; }
+        const over = got > o.total ? `<p class="small muted" style="margin:6px 0 0">${money(got - o.total)} more than the price. It pays no commission. Give it back, or agree with the customer what it is for.</p>` : '';
+        let c;
+        try { c = await api(`/api/admin/orders/${o.id}/commission?amount=${v}&renew=${val('rn') || ''}`); } catch (ex) { if (me === turn) el('pSee').innerHTML = `<div class="form-error">${esc(ex.message)}</div>`; return; }
+        if (me !== turn) return;
+        el('pSee').innerHTML = `<div class="calc"><div class="sum-row"><span>Commission</span><b>${c.commission < c.full ? `<s class="muted">${money(c.full)}</s> ` : ''}${money(c.commission)}</b></div>
+          ${c.split.map((x) => `<div class="sum-row"><span class="muted">${esc(x.name)}</span><span>${money(x.amount)}</span></div>`).join('')}</div>${c.full && !c.commission ? '<p class="small muted" style="margin:6px 0 0">This does not cover your cost, so there is no commission.</p>' : c.commission < Math.floor(c.full * got / o.total) - 1 ? '<p class="small muted" style="margin:6px 0 0">It is lower because of the limit in Settings: a part of what is left after your cost.</p>' : ''}${over}`;
+      };
+      const soon = TN.debounce(see, 200);
+      el('pAmt').addEventListener('input', () => { turn++; el('pGo').disabled = true; soon(); });
+      m.el.addEventListener('change', (e) => { if (e.target.type === 'radio') see(); });
+      see();
+      el('pGo').onclick = async (e) => {
         const b = e.currentTarget;
         TN.setBusy(b, true);
-        await act(o, 'confirm_payment', { renew: Number($('[name=rn]:checked', m.el).value) || 0 }, m);
+        const error = await act(o, 'confirm_payment', { amount: el('pAmt').value, ref: el('pRef').value, before: had, less: el('pLess').hidden ? undefined : val('pl'), ...(o.again.length ? { renew: Number(val('rn')) || 0 } : {}) }, m);
         TN.setBusy(b, false);
+        if (error) { el('pErr').textContent = error; el('pErr').hidden = false; }
       };
     }
 
@@ -602,7 +641,7 @@
       const waText = o.status === 'delivered'
         ? `Hi ${o.customer_name}, your ${settings.store_name} order ${o.order_no} is ready. Open it here: ${fullLink}`
         : o.status === 'awaiting_payment'
-          ? `Hi ${o.customer_name}, thanks for your order ${o.order_no} (${money(o.total)}). Please pay by bank transfer and upload the slip here: ${fullLink}`
+          ? `Hi ${o.customer_name}, thanks for your order ${o.order_no}. ${o.received ? `We got ${money(o.received)}. Please transfer the other ${money(o.total - o.received)}` : `Please pay ${money(o.total)} by bank transfer`} and upload the slip here: ${fullLink}`
           : `Hi ${o.customer_name}, we got your payment for order ${o.order_no}. We are working on it. You can follow it here: ${fullLink}`;
       const itemsHtml = o.items.map((i) => `<div style="padding:12px 0;border-bottom:1px solid var(--line)">
           <div class="row" style="align-items:flex-start"><div style="flex:1;min-width:0"><b>${esc(i.product_name)}</b> <span class="muted small">${esc(i.plan_name)} &times; ${i.qty}</span>
@@ -633,12 +672,18 @@
             <div class="row wrap-row">${TN.statusPill(o.status)}${o.sub_id ? `<span class="badge info">${o.sub_change ? 'Plan change' : 'Renewal'}</span>` : ''}<span class="muted small">${TN.fmtDate(o.created_at, true)}</span></div>
             <div style="margin-top:6px">${itemsHtml}</div>
             <div class="calc" style="margin-top:14px">
-              <div class="sum-row"><span>Total paid by customer</span><b>${money(o.total)}</b></div>
+              ${o.asked ? `<div class="sum-row"><span class="muted">Price</span><s class="muted">${money(o.asked)}</s></div>` : ''}
+              <div class="sum-row"><span>${o.status === 'awaiting_payment' || o.status === 'cancelled' ? 'Total to pay' : o.asked ? 'Accepted as full payment' : 'Total paid by customer'}</span><b>${money(o.total)}</b></div>
+              ${o.status === 'awaiting_payment' && o.received ? `<div class="sum-row"><span class="muted">Received up to now</span><span style="color:var(--ok)">${money(o.received)}</span></div><div class="sum-row"><span>Still to pay</span><b style="color:var(--warn)">${money(o.total - o.received)}</b></div>` : ''}
+              ${o.received > o.total ? `<div class="sum-row"><span class="muted">Received more than the price</span><span>${money(o.received - o.total)}</span></div>` : ''}
               ${o.refunded ? `<div class="sum-row"><span class="muted">&minus; Given back</span><span style="color:var(--bad)">${money(o.refunded)}</span></div>` : ''}
               <div class="sum-row"><span class="muted">&minus; Cost</span><span>${money(o.cost)}</span></div>
               <div class="sum-row"><span class="muted">&minus; Agent commission</span><span>${money(o.total_commission - o.comm_back)}</span></div>
               <div class="sum-row total"><span>Your profit</span><span style="color:var(--${o.profit < 0 ? 'bad' : 'ok'})">${money(o.profit)}</span></div>
             </div>
+            ${o.status === 'cancelled' && o.received && !o.paid_at ? `<div class="notice warn" style="margin-top:14px">${icon('alert')}<div>${money(o.received)} came for this order before it was cancelled. Give it back to the customer.</div></div>` : ''}
+            ${o.payments.length ? `<div class="card" style="padding:16px;margin-top:14px"><h3>Money received</h3><div class="list-rows small">${o.payments.map((x) => `<div><div style="flex:1;min-width:0"><b>${TN.fmtDate(x.created_at, true)}</b>
+              <div class="muted">${[x.who && esc(x.who), x.ref && `ref ${esc(x.ref)}`, x.slip && `<a href="${esc(x.slip)}" target="_blank" rel="noopener">Slip</a>`].filter(Boolean).join(' &middot; ')}</div></div><b class="tnum">${money(x.amount)}</b></div>`).join('')}</div></div>` : ''}
             ${o.refunds.length ? `<div class="card" style="padding:16px;margin-top:14px"><h3>Refunds</h3><div class="list-rows small">${o.refunds.map((x) => `<div><div style="flex:1;min-width:0"><b>${esc(x.reason)}</b>
               <div class="muted">${TN.fmtDate(x.created_at, true)}${x.who ? ` &middot; ${esc(x.who)}` : ''}${x.ref ? ` &middot; ref ${esc(x.ref)}` : ''}${x.commission ? ` &middot; ${money(x.commission)} commission taken back` : ''}</div></div><b class="tnum">${money(x.amount)}</b></div>`).join('')}</div></div>` : ''}
             ${deliverBox}
@@ -650,7 +695,7 @@
               <p class="small muted" style="margin:8px 0 0">They get an email. Add team members in Settings, Admin accounts.</p></div>
             <div class="card" style="padding:18px"><h3>Payment slip</h3>
               ${o.slip ? `<a href="${esc(o.slip)}" target="_blank" rel="noopener"><img class="slip-thumb" src="${esc(o.slip)}" alt="Payment slip"></a>
-                <p class="small muted" style="margin:8px 0 0">Check the amount (${money(o.total)}) against your bank before confirming. Tap the photo to open it full size.</p>`
+                <p class="small muted" style="margin:8px 0 0">Check the amount (${money(o.total - (o.status === 'awaiting_payment' && o.received || 0))}) against your bank before confirming. Tap the photo to open it full size.</p>`
                 : `<p class="muted small" style="margin:0">${o.status === 'awaiting_payment' ? 'No slip uploaded yet. You can still confirm if you see the money in your bank.' : 'No slip was uploaded.'}</p>`}</div>
             <div class="card" style="padding:18px"><h3>Customer</h3>
               <div class="stack small"><div><b>${esc(o.customer_name)}</b></div>
@@ -682,9 +727,8 @@
       if (canRefund) $('[data-refund]', m.el).onclick = () => { m.close(); refundForm(o); };
       $$('[data-act]', m.el).forEach((b) => b.addEventListener('click', async () => {
         const a = b.dataset.act;
-        if (a === 'cancel' && !(await TN.confirmBox(`Cancel order ${o.order_no}? The agent will not get commission. Keys already shown to the customer stay with them.`, { okText: 'Cancel order', danger: true }))) return;
-        if (a === 'confirm_payment' && o.again.length) { m.close(); renewChoice(o, allAuto); return; }
-        if (a === 'confirm_payment' && !(await TN.confirmBox(`Did you receive ${money(o.total)} in your bank for ${o.order_no}?${allAuto ? ' Keys will be shown to the customer right away.' : ''}`, { okText: 'Yes, payment received' }))) return;
+        if (a === 'cancel' && !(await TN.confirmBox(`Cancel order ${o.order_no}? ${o.status === 'awaiting_payment' && o.received ? `${money(o.received)} already came: give it back to the customer. ` : ''}The agent will not get commission. Keys already shown to the customer stay with them.`, { okText: 'Cancel order', danger: true }))) return;
+        if (a === 'confirm_payment') { m.close(); payForm(o, allAuto); return; }
         const note = $('#dNote', m.el);
         TN.setBusy(b, true);
         await act(o, a, { delivery_note: note ? note.value : '' }, m);

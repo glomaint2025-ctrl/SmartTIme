@@ -77,9 +77,11 @@
 
   function payCard() {
     if (o.status !== 'awaiting_payment') return '';
-    return `<div class="card" style="margin-top:14px"><div class="card-title"><h3>Pay ${money(o.total)}</h3>${o.slip ? '<span class="badge info">Slip received</span>' : '<span class="badge warn">Waiting for payment</span>'}</div>
-      ${settings.bank_details ? `<p class="small muted" style="margin-top:-6px">Transfer the total to this account:</p><div class="bank-box">${esc(settings.bank_details)}</div>
-        <div class="row wrap-row" style="margin:8px 0 14px"><button class="btn sm ghost" data-copy="${esc(settings.bank_details)}">${icon('copy', 'sm')}Copy bank details</button><button class="btn sm ghost" data-copy="${esc(String(o.total))}">${icon('copy', 'sm')}Copy amount</button></div>`
+    const due = o.total - o.received;
+    return `<div class="card" style="margin-top:14px"><div class="card-title"><h3>Pay ${money(due)}</h3>${o.slip ? '<span class="badge info">Slip received</span>' : '<span class="badge warn">Waiting for payment</span>'}</div>
+      ${o.received ? `<div class="notice ok" style="margin-bottom:12px">${icon('check')}<div><b>We got ${money(o.received)}.</b> Transfer the rest and upload the new slip.</div></div>` : ''}
+      ${settings.bank_details ? `<p class="small muted" style="margin-top:-6px">${o.received ? 'Transfer the rest to this account:' : 'Transfer the total to this account:'}</p><div class="bank-box">${esc(settings.bank_details)}</div>
+        <div class="row wrap-row" style="margin:8px 0 14px"><button class="btn sm ghost" data-copy="${esc(settings.bank_details)}">${icon('copy', 'sm')}Copy bank details</button><button class="btn sm ghost" data-copy="${esc(String(due))}">${icon('copy', 'sm')}Copy amount</button></div>`
         : `<div class="notice warn" style="margin-bottom:14px">${icon('info')}<div>We will send you the bank details on WhatsApp.</div></div>`}
       ${o.slip ? `<div class="notice ok" style="margin-bottom:12px">${icon('check')}<div><b>Thanks! We got your slip.</b> We are checking it now. This page updates by itself.</div></div>` : ''}
       <label class="slip-drop" id="slipDrop"><input type="file" accept="image/*" id="slipFile" hidden>
@@ -101,6 +103,7 @@
       ${payCard()}
       ${o.delivery_note ? `<div class="card" style="margin-top:14px"><h3>${icon('sparkle', 'sm')} Message from us</h3><p style="white-space:pre-line;margin:0">${linkify(o.delivery_note)}</p></div>` : ''}
       <div class="card" style="margin-top:14px"><h3>Items</h3>${o.items.map(itemHtml).join('')}
+        ${o.asked ? `<div class="sum-row"><span>Price reduced</span><span class="tnum">&minus; ${money(o.asked - o.total)}</span></div>` : ''}
         <div class="sum-row total"><span>Total</span><span class="tnum">${money(o.total)}</span></div>
         ${o.refunded ? `<div class="sum-row"><span>Given back to you</span><span class="tnum">${money(o.refunded)}</span></div>` : ''}</div>`;
 
