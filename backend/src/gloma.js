@@ -1,6 +1,6 @@
 'use strict';
 const { halfOf } = require('./subs');
-// Gloma's own products, prices and commissions, from the "SmartTime V2" specification (section 4 and 5).
+// Gloma's own products, prices and commissions, from the "SmartTime V3" specification (section 5).
 // Admin -> Products -> "Gloma products" shows this list and adds what is not in the store yet. It never changes a price that is already there.
 const MANUAL = ['manual', '']; // the product page then says "We will contact you"
 
@@ -39,7 +39,7 @@ const GLOMA = [
         features: ['3D படங்கள், அசைவுகள்', 'உங்கள் வணிகத்திற்காக வடிவமைக்கப்பட்டது', 'போன், கணினியில் வேலை செய்யும்'] },
     },
     plans: [['3D website', '3D', 'once', 59900, 'percent', 10, 1]] },
-  // Hidden until an admin has read the texts: they only say what the owner told us (it makes an online shop). The Premium price is only an example in the specification, so that plan is off.
+  // Hidden until an admin has read the texts: they only say what the owner told us (it makes an online shop).
   { code: 'ONLINEXCO', name: 'OnlineXco', type: 'software', cat: 'business', featured: 0, delivery: MANUAL, hidden: 'Check its description first',
     tagline: 'Your own online shop for your business.',
     description: 'OnlineXco is software that gives your business its own online shop. You pay for it every month.',
@@ -50,7 +50,7 @@ const GLOMA = [
       ta: { tagline: 'உங்கள் வணிகத்திற்கு உங்களுக்கே சொந்தமான ஆன்லைன் கடை.', description: 'OnlineXco என்பது உங்கள் வணிகத்திற்குச் சொந்தமாக ஓர் ஆன்லைன் கடையைத் தரும் மென்பொருள். மாதந்தோறும் கட்டணம் செலுத்துவீர்கள்.',
         features: ['உங்களுக்கே சொந்தமான ஆன்லைன் கடை', 'மாதந்தோறும் கட்டணம்'] },
     },
-    plans: [['Basic', 'BASIC', 'month', 2999, 'percent', 20, 1], ['Standard', 'STANDARD', 'month', 4999, 'percent', 20, 1], ['Premium', 'PREMIUM', 'month', 14999, 'percent', 20, 0]] },
+    plans: [['Basic', 'BASIC', 'month', 2999, 'percent', 20, 1], ['Standard', 'STANDARD', 'month', 4999, 'percent', 20, 1], ['Pro', 'PRO', 'month', 14900, 'percent', 20, 1]] },
   { code: 'GLOMA-MIND', name: 'GlomaMind AI', type: 'software', cat: 'ai', featured: 1, delivery: MANUAL,
     tagline: 'AI customer support for WhatsApp and Telegram.',
     description: 'GlomaMind answers your customers’ questions on WhatsApp and Telegram, day and night, using your own business information. When it is not sure, it hands the chat to your staff.',
@@ -78,15 +78,27 @@ const CATEGORIES = { business: ['Business Software', 'briefcase'], ai: ['AI Tool
 const WEB = ['manual', '5–7 working days after payment'];
 const WEB_ASK = { requirements_prompt: 'Your business name, what you sell or do, colours you like, a link to your logo, and the domain name you want (if any).' };
 
-// What the button would do for each product: add it, fix its texts (Gloma Loan was typed in with another product's texts, OnlineXco was added with none), or nothing.
+// What the button would do for each product: add it, fix its texts (Gloma Loan was typed in with another product's texts, OnlineXco was added with none),
+// add its new plan (OnlineXco Pro took the place of Premium, which was only an example), or nothing.
 async function plan(db) {
   const rows = await db.prepare('SELECT id, name, code, tagline, description, features FROM products').all();
+  const hasPro = await db.prepare("SELECT 1 FROM plans pl JOIN products p ON p.id = pl.product_id WHERE p.code = 'ONLINEXCO' AND (pl.code = 'PRO' OR lower(pl.name) = 'pro') LIMIT 1").get();
   // Only when nothing is written yet: texts an admin typed are never replaced.
   const empty = (p) => !p.tagline && !p.description && p.features === '[]';
   return GLOMA.map((g) => {
     const old = rows.find((r) => r.code === g.code) || rows.find((r) => r.name.trim().toLowerCase() === g.name.toLowerCase());
-    return { g, id: old ? old.id : null, todo: !old ? 'add' : (g.code === 'GLOMA-LOAN' && !old.code) || (g.code === 'ONLINEXCO' && empty(old)) ? 'fix' : '' };
+    const pro = !!old && g.code === 'ONLINEXCO' && old.code === g.code && !hasPro;
+    return { g, id: old ? old.id : null, pro, todo: !old ? 'add' : (g.code === 'GLOMA-LOAN' && !old.code) || (g.code === 'ONLINEXCO' && empty(old)) ? 'fix' : pro ? 'plan' : '' };
   });
+}
+
+const addPlan = (db, pid, i, [name, code, billing, price, ctype, cval, on]) => db.prepare('INSERT INTO plans (product_id, name, code, billing, price, commission_type, commission_value, sort, active, renew_type, renew_value) VALUES (?,?,?,?,?,?,?,?,?,?,?)').run(pid, name, code, billing, price, ctype, cval, i, on, ...halfOf(ctype, cval));
+// Adds OnlineXco Pro. The old Premium plan goes away when nobody ever used it; otherwise it stays as it is.
+async function addPro(db, id, g) {
+  await db.prepare(`DELETE FROM plans WHERE product_id = ? AND code = 'PREMIUM' AND price = 14999 AND active = 0
+    AND NOT EXISTS (SELECT 1 FROM order_items i WHERE i.plan_id = plans.id) AND NOT EXISTS (SELECT 1 FROM subs s WHERE s.plan_id = plans.id)`).run(id);
+  const { n } = await db.prepare('SELECT COALESCE(MAX(sort), -1) + 1 n FROM plans WHERE product_id = ?').get(id);
+  await addPlan(db, id, n, g.plans.find((x) => x[1] === 'PRO'));
 }
 
 async function apply(db, now) {
@@ -99,8 +111,10 @@ async function apply(db, now) {
     return Number((await db.prepare('INSERT INTO categories (name, slug, icon, sort) VALUES (?,?,?,?)').run(name, slug, icon, sort)).lastInsertRowid);
   };
   const done = [];
-  for (const { g, id, todo } of await plan(db)) {
+  for (const { g, id, todo, pro } of await plan(db)) {
     if (!todo) continue;
+    if (pro) await addPro(db, id, g);
+    if (todo === 'plan') { done.push({ name: g.name, todo, id }); continue; }
     const texts = [await cat(g.cat), g.tagline, g.description, JSON.stringify(g.features), JSON.stringify(g.words), g.code];
     if (todo === 'fix') {
       await db.prepare(`UPDATE products SET category_id=?, tagline=?, description=?, features=?, words=?, code=?, updated_at=${now} WHERE id=?`).run(...texts, id);
@@ -114,9 +128,7 @@ async function apply(db, now) {
       const [mode, time] = g.web ? WEB : g.delivery;
       const pid = Number((await db.prepare(`INSERT INTO products (category_id, tagline, description, features, words, code, name, brand, type, delivery_mode, delivery_time, requirements_prompt, featured, active)
         VALUES (?,?,?,?,?,?,?,'Gloma',?,?,?,?,?,?)`).run(...texts, g.name, g.type, mode, time, g.web ? WEB_ASK.requirements_prompt : '', g.featured, g.hidden ? 0 : 1)).lastInsertRowid);
-      for (const [i, [name, code, billing, price, ctype, cval, on]] of g.plans.entries()) {
-        await db.prepare('INSERT INTO plans (product_id, name, code, billing, price, commission_type, commission_value, sort, active, renew_type, renew_value) VALUES (?,?,?,?,?,?,?,?,?,?,?)').run(pid, name, code, billing, price, ctype, cval, i, on, ...halfOf(ctype, cval));
-      }
+      for (const [i, pl] of g.plans.entries()) await addPlan(db, pid, i, pl);
     }
     done.push({ name: g.name, todo, id });
   }

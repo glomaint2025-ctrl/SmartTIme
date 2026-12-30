@@ -986,12 +986,14 @@
   async function getCats(force) { if (!catCache || force) catCache = await api('/api/admin/categories'); return catCache; }
 
   async function products(view) {
-    shell.actions(`<button class="btn sm ghost" id="loadDemoP">${icon('sparkle', 'sm')}<span class="desktop-only">Load demo products</span></button>
+    shell.actions(`<button class="btn sm ghost" id="loadDemoP" hidden>${icon('sparkle', 'sm')}<span class="desktop-only">Load demo products</span></button>
+      <button class="btn sm ghost" id="samplesP" hidden>${icon('eyeOff', 'sm')}<span>Hide samples</span></button>
       <button class="btn sm ghost" id="glomaP" hidden>${icon('box', 'sm')}<span>Gloma products</span></button>
       <button class="btn sm brand" data-new-product>${icon('plus', 'sm')}<span class="desktop-only">Add product</span></button>`);
     let list = await api('/api/admin/products');
     const demoBtn = $('#loadDemoP');
-    if (demoBtn) demoBtn.onclick = async () => {
+    demoBtn.hidden = !!list.length; // only for an empty store
+    demoBtn.onclick = async () => {
       TN.setBusy(demoBtn, true, 'Adding...');
       try {
         const r = await api('/api/admin/products/demo', { method: 'POST', body: {} });
@@ -1003,6 +1005,10 @@
     api('/api/admin/products/gloma').then((rows) => {
       const b = $('#glomaP');
       if (b && rows.some((r) => r.todo)) { b.hidden = false; b.onclick = () => glomaModal(rows); }
+    }).catch(() => {});
+    api('/api/admin/products/samples').then((rows) => {
+      const b = $('#samplesP');
+      if (b && rows.length) { b.hidden = false; b.onclick = () => samplesModal(rows); }
     }).catch(() => {});
     const state = { q: '', type: '', show: '', sel: null };
     const TYPES = [['', 'All'], ['software', 'Software'], ['website', 'Websites'], ['digital', 'Downloads']];
@@ -1175,17 +1181,39 @@
     const m = TN.modal({
       title: 'Gloma products', wide: true,
       body: `<div class="form-grid"><p style="margin:0">Check the prices and commission, then add them. You can change everything later in Edit product.</p>
-        <div class="gl-list">${rows.map((r) => `<div class="gl-row"><div class="gl-name"><b>${esc(r.name)}</b>${r.todo === 'add' ? `<span class="badge ${r.hidden ? 'warn' : 'ok'}">${r.hidden ? 'New, hidden' : 'New'}</span>` : r.todo === 'fix' ? '<span class="badge warn">Fix the texts</span>' : '<span class="badge">In the store</span>'}</div>
+        <div class="gl-list">${rows.map((r) => `<div class="gl-row"><div class="gl-name"><b>${esc(r.name)}</b>${r.todo === 'add' ? `<span class="badge ${r.hidden ? 'warn' : 'ok'}">${r.hidden ? 'New, hidden' : 'New'}</span>` : r.todo === 'fix' ? '<span class="badge warn">Fix the texts</span>' : r.todo === 'plan' ? '<span class="badge ok">New plan</span>' : '<span class="badge">In the store</span>'}</div>
           ${r.hidden && r.todo === 'add' ? `<small class="muted">${esc(r.hidden)}, then show it on the site.</small>` : ''}
           ${r.todo === 'fix' ? '<small class="muted">Its texts are filled in. The price stays as it is.</small>' : ''}
-          ${r.todo ? r.plans.map((pl) => `<div class="gl-plan"><span>${esc(pl.name)}${pl.active ? '' : ' <span class="badge">Off</span>'}</span><span>${pl.billing === 'ask' ? TN.ASK_PRICE : `<b>${money(pl.price)}</b>${every[pl.billing] || ''}`}</span><span class="muted">${pl.billing === 'ask' ? '' : `Commission ${comm(pl)}`}</span></div>`).join('') : ''}</div>`).join('')}</div>
+          ${r.pro ? '<small class="muted">The Pro plan is added. The old Premium plan, which was off, goes away. The other plans stay as they are.</small>' : ''}
+          ${r.todo ? r.plans.filter((pl) => r.todo !== 'plan' || pl.code === 'PRO').map((pl) => `<div class="gl-plan"><span>${esc(pl.name)}${pl.active ? '' : ' <span class="badge">Off</span>'}</span><span>${pl.billing === 'ask' ? TN.ASK_PRICE : `<b>${money(pl.price)}</b>${every[pl.billing] || ''}`}</span><span class="muted">${pl.billing === 'ask' ? '' : `Commission ${comm(pl)}`}</span></div>`).join('') : ''}</div>`).join('')}</div>
         <p class="small muted" style="margin:0">Your cost is empty for these. Add it in Edit product, so the profit shown is right.</p><div class="form-error" id="glErr" hidden></div></div>`,
-      foot: `<button type="button" class="btn ghost" data-close>Cancel</button><button type="button" class="btn primary" id="glOk">${rows.some((r) => r.todo === 'add') ? 'Add to the store' : 'Fill in the texts'}</button>`,
+      foot: `<button type="button" class="btn ghost" data-close>Cancel</button><button type="button" class="btn primary" id="glOk">${rows.some((r) => r.todo === 'add' || r.pro) ? 'Add to the store' : 'Fill in the texts'}</button>`,
     });
     $('#glOk', m.el).onclick = async (ev) => {
       const btn = ev.currentTarget; TN.setBusy(btn, true, 'Adding');
       try { const r = await api('/api/admin/products/gloma', { method: 'POST', body: {} }); toast(`${r.count} product${r.count === 1 ? '' : 's'} saved`); m.close(); shell.refresh(); }
       catch (ex) { const e = $('#glErr', m.el); e.textContent = ex.message; e.hidden = false; TN.setBusy(btn, false); }
+    };
+  }
+
+  // The sample products of the first days: hide them together. Untick what is really sold.
+  function samplesModal(rows) {
+    const m = TN.modal({
+      title: 'Hide the sample products',
+      body: `<div class="form-grid"><p style="margin:0">These came with the store as samples. Take the tick off the ones you really sell.</p>
+        <div class="sm-list">${rows.map((r) => `<label class="check-row"><input type="checkbox" value="${r.id}" checked><span><b>${esc(r.name)}</b><br><span class="small muted">${r.orders ? `${r.orders} order${r.orders === 1 ? '' : 's'}` : 'No orders'}${r.plans ? `, ${r.plans} running plan${r.plans === 1 ? '' : 's'}` : ''}</span></span></label>`).join('')}</div>
+        <p class="small muted" style="margin:0">Nothing is deleted. Old orders and commissions stay, and you can show a product again with its "On the site" switch.</p><div class="form-error" id="smErr" hidden></div></div>`,
+      foot: '<button type="button" class="btn ghost" data-close>Cancel</button><button type="button" class="btn primary" id="smOk"></button>',
+    });
+    const ok = $('#smOk', m.el);
+    const ids = () => $$('.sm-list input:checked', m.el).map((x) => Number(x.value));
+    const count = () => { const n = ids().length; ok.disabled = !n; ok.textContent = `Hide ${n} product${n === 1 ? '' : 's'}`; };
+    count();
+    $('.sm-list', m.el).addEventListener('change', count);
+    ok.onclick = async () => {
+      TN.setBusy(ok, true, 'Hiding');
+      try { const r = await api('/api/admin/products/samples', { method: 'POST', body: { ids: ids() } }); toast(`${r.count} product${r.count === 1 ? '' : 's'} hidden`); m.close(); shell.refresh(); }
+      catch (ex) { const e = $('#smErr', m.el); e.textContent = ex.message; e.hidden = false; TN.setBusy(ok, false); }
     };
   }
 
@@ -1212,8 +1240,8 @@
               <header class="product-form-card-head"><span class="product-form-icon">${icon('info')}</span><div><b>Basic Information</b><small>Tell us about your product</small></div></header>
               <div class="product-form-fields">
                 <input type="hidden" name="type" value="${esc(p.type || 'software')}">
-                <label class="field"><span>Product name <b class="req">*</b></span><div class="input-with-status"><input class="input" name="name" value="${esc(p.name)}" required maxlength="140" placeholder="e.g. CapCut Pro"><span class="input-valid-dot" id="nameValid" hidden>${icon('check', 'sm')}</span></div></label>
-                <div class="grid-2">${field('Brand / maker', `<input class="input" name="brand" value="${esc(p.brand)}" maxlength="60" placeholder="e.g. Adobe">`)}
+                <label class="field"><span>Product name <b class="req">*</b></span><div class="input-with-status"><input class="input" name="name" value="${esc(p.name)}" required maxlength="140" placeholder="e.g. Gloma Loan"><span class="input-valid-dot" id="nameValid" hidden>${icon('check', 'sm')}</span></div></label>
+                <div class="grid-2">${field('Brand / maker', `<input class="input" name="brand" value="${esc(p.brand)}" maxlength="60" placeholder="e.g. Gloma">`)}
                   <div class="field"><span>Category</span>
                     <select class="select" name="category_id" id="catSelect"></select>
                     <div class="row" id="newCatRow" hidden style="gap:6px;margin-top:6px"><input class="input" id="newCatName" placeholder="New category name" maxlength="40" style="flex:1;min-width:0"><button type="button" class="btn sm brand" id="newCatSave">Add</button><button type="button" class="btn sm ghost" id="newCatCancel" aria-label="Cancel">${icon('x', 'sm')}</button></div>

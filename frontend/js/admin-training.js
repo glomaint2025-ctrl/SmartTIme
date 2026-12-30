@@ -28,7 +28,7 @@
       const m = TN.modal({
         title: x ? `Change this ${NAME[section]}` : `New ${NAME[section]}`,
         body: `<form class="form-grid" id="matForm">
-          ${field('Title', `<input class="input" name="name" maxlength="120" required value="${esc(v.name)}" placeholder="${lesson ? 'How to talk to a new customer' : 'Canva Pro post for Facebook'}">`)}
+          ${field('Title', `<input class="input" name="name" maxlength="120" required value="${esc(v.name)}" placeholder="${lesson ? 'How to talk to a new customer' : 'OnlineXco post for Facebook'}">`)}
           ${field(lesson ? 'Lesson text' : 'Text to share', `<textarea class="textarea" name="body" rows="${lesson ? 8 : 6}" maxlength="6000">${esc(v.body)}</textarea>`,
             lesson ? '' : "The agent's own link is added under this text by itself.")}
           ${field('Photo', '<input class="input" type="file" name="photo" accept="image/png,image/jpeg,image/webp">')}

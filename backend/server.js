@@ -1858,19 +1858,37 @@ route('POST', '/api/admin/products/demo', { role: 'admin' }, async ({ log }) => 
   return { added, count: added.length };
 });
 
+// The sample products that are still on the site. Only the names of the sample list count, and nothing that has a product code.
+const samplesShown = () => db.prepare(`SELECT p.id, p.name, (SELECT COUNT(DISTINCT i.order_id) FROM order_items i WHERE i.product_id = p.id) orders,
+    (SELECT COUNT(*) FROM subs s WHERE s.product_id = p.id AND s.status = 'active') plans
+  FROM products p WHERE p.active = 1 AND p.code = '' AND p.name = ANY(?) ORDER BY p.name`).all(require('./src/catalog').PRODUCTS.map((x) => x.name));
+route('GET', '/api/admin/products/samples', { role: 'admin' }, samplesShown);
+// Hides the chosen ones. Nothing is deleted: their orders, keys and commissions stay, and the "On the site" switch brings one back.
+route('POST', '/api/admin/products/samples', { role: 'admin' }, async ({ body, log }) => {
+  if (!Array.isArray(body.ids) || !body.ids.length) throw bad('Choose the products to hide');
+  const hide = await tx(async () => {
+    const list = (await samplesShown()).filter((x) => body.ids.includes(x.id));
+    if (list.length) await db.prepare(`UPDATE products SET active = 0, updated_at = ${NOW} WHERE id = ANY(?)`).run(list.map((x) => x.id));
+    return list;
+  });
+  if (!hide.length) throw bad('These products are hidden already');
+  await log({ kind: 'products', what: `Hid ${hide.length} sample product${hide.length === 1 ? '' : 's'} on the site`, old: 'Shown', now: hide.map((x) => x.name).join(', ') });
+  return { count: hide.length };
+});
+
 // Gloma's own products (backend/src/gloma.js): what is not in the store yet, and the button that adds it.
-route('GET', '/api/admin/products/gloma', { role: 'admin' }, async () => (await gloma.plan(db)).map(({ g, id, todo }) => ({
-  id, todo, name: g.name, hidden: g.hidden || '',
-  plans: g.plans.map(([name, , billing, price, commission_type, commission_value, on]) => ({ name, billing, price, commission_type, commission_value, active: !!on })),
+route('GET', '/api/admin/products/gloma', { role: 'admin' }, async () => (await gloma.plan(db)).map(({ g, id, todo, pro }) => ({
+  id, todo, pro, name: g.name, hidden: g.hidden || '',
+  plans: g.plans.map(([name, code, billing, price, commission_type, commission_value, on]) => ({ name, code, billing, price, commission_type, commission_value, active: !!on })),
 })));
 route('POST', '/api/admin/products/gloma', { role: 'admin' }, async ({ log }) => {
   const { before, done } = await tx(async () => {
     const before = new Map();
-    for (const x of await gloma.plan(db)) if (x.todo === 'fix') before.set(x.id, await productSnapshot(x.id));
+    for (const x of await gloma.plan(db)) if (x.todo === 'fix' || x.todo === 'plan') before.set(x.id, await productSnapshot(x.id));
     return { before, done: await gloma.apply(db, NOW) };
   });
   for (const d of done) {
-    if (d.todo === 'fix') await logProduct(log, before.get(d.id), await productSnapshot(d.id));
+    if (d.todo !== 'add') await logProduct(log, before.get(d.id), await productSnapshot(d.id));
     else await log({ kind: 'products', what: `Added the product ${d.name}`, now: 'From the Gloma list' });
   }
   return { count: done.length };

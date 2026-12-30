@@ -2574,6 +2574,7 @@ html:is([lang="si"], [lang="ta"]) :is(h1, h2, h3, h4) { line-height: 1.35; }
 .pdp-price .per { color: var(--ink-3); font-size: 16px; } .p-price .price.ask { font-size: 18px; }
 .pdp-renew { margin: 10px 0 0; color: var(--ink-2); font-size: 14.5px; }
 .plan-on { display: flex; align-items: center; gap: 8px; height: 38px; font-size: 13.5px; } .plan-on input { width: 18px; height: 18px; accent-color: var(--brand); }
+.sm-list { display: grid; gap: 8px; } @media (min-width: 560px) { .sm-list { grid-template-columns: 1fr 1fr; } }
 .gl-row { display: grid; gap: 5px; padding: 12px 0; border-top: 1px solid var(--line); } .gl-row:first-child { border-top: 0; }
 .gl-name { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
 .gl-plan { display: grid; grid-template-columns: 1.1fr 1.5fr 1fr; gap: 10px; font-size: 14px; } .gl-plan > :last-child { text-align: right; }

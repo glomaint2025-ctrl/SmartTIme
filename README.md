@@ -2,7 +2,7 @@
 
 **Something is wrong, or you are taking over this site?** Start with [HANDOVER.md](HANDOVER.md).
 
-Sell **software subscriptions** (Photoshop, CapCut, Canva...), **websites** you build for customers, and **downloads**
+Sell **software** (Gloma Loan, OnlineXco...), **websites** you build for customers, and **downloads**
 (templates, presets). Agents share products and earn commission.
 
 | Who | Pages | What they can do |

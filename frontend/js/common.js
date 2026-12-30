@@ -508,7 +508,7 @@
       <a href="/" class="logo" aria-label="${esc(s.store_name)} home"><span class="gn"><i class="gn-mark"></i><span class="gn-word">SmartTime</span></span></a>
       <nav class="nav-links" aria-label="Main">${links}</nav>
       <form class="header-search" action="/products" role="search"><div class="input-group">${icon('search', 'sm')}
-        <input class="input" type="search" name="q" placeholder="Search Photoshop, CapCut, websites..." aria-label="Search products"></div></form>
+        <input class="input" type="search" name="q" placeholder="Search software, websites..." aria-label="Search products"></div></form>
       <div class="header-actions">
         ${LANG.menu()}
         ${acct ? `<a href="${acct.href}" class="btn sm ghost acct-btn">${icon('user', 'sm')}${acct.label}</a>` : '<a href="/register" class="btn sm brand join-btn">Become an agent</a>'}
