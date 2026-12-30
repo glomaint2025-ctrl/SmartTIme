@@ -399,7 +399,8 @@
   }
   function productUrl(p) { return `/product?id=${p.id}`; }
   // The plan a card starts on: the first one that can be bought.
-  function firstPlan(p) { return p.plans.find((x) => x.available === null || x.available > 0) || p.plans[0]; }
+  const canBuy = (x) => x.billing !== 'ask' && (x.available === null || x.available > 0);
+  function firstPlan(p) { return p.plans.find(canBuy) || p.plans.find((x) => x.billing === 'ask') || p.plans[0]; }
   // "3 Months" -> 3, "1 Year" -> 12. Anything else (a name the admin made up, days, weeks) -> 0.
   function planMonths(name) {
     const m = /^\s*(\d+)\s*(month|year)s?\s*$/i.exec(name || '');
@@ -407,15 +408,24 @@
   }
   const isLength = (name) => /^\s*(\d+\s*(day|week|month|year)s?|lifetime)\s*$/i.test(name || '');
   // "Rs. 1,242 / month" for plans longer than a month.
-  function perMonth(plan) { const n = planMonths(plan.name); return n > 1 ? `<span class="per">${money(Math.round(plan.price / n))} / month</span>` : ''; }
+  function perMonth(plan) {
+    if (plan.billing === 'month' || plan.billing === 'year') return `<span class="per">every ${plan.billing}</span>`;
+    const n = planMonths(plan.name); return n > 1 ? `<span class="per">${money(Math.round(plan.price / n))} / month</span>` : '';
+  }
+  const ASK_PRICE = 'Price on request';
   function cardPrice(plan) {
+    if (plan.billing === 'ask') return `<span class="price ask">${ASK_PRICE}</span>`;
     const off = discountPct(plan);
     return `<span class="price">${money(plan.price)}</span>${off ? `<span class="was"><s>${money(plan.compare_price)}</s><span class="off">-${off}%</span></span>` : ''}${perMonth(plan)}`;
+  }
+  function cardButton(p, plan) {
+    if (plan.billing === 'ask') return `<a class="btn go" href="${productUrl(p)}" data-card-go aria-label="Ask about ${esc(p.name)}">Ask us</a>`;
+    return p.in_stock ? `<button class="btn go" data-card-go data-buy="${plan.id}" aria-label="Buy ${esc(p.name)} now">Buy now</button>` : '<button class="btn" disabled>Sold out</button>';
   }
   function productCard(p) {
     const plan = firstPlan(p);
     const tags = p.video ? `<span class="badge dark">${icon('play', 'sm')}Video</span>` : '';
-    const sold = (x) => x.available !== null && x.available <= 0;
+    const sold = (x) => x.billing !== 'ask' && x.available !== null && x.available <= 0;
     // Up to four lengths are shown as buttons. Longer lists, or longer names, use a drop-down.
     const buttons = p.plans.length <= 4 && p.plans.every((x) => isLength(x.name));
     const plans = p.plans.length < 2 ? `<span class="p-plan">${esc(plan.name)}</span>`
@@ -430,7 +440,7 @@
         <a href="${productUrl(p)}" class="p-name">${esc(p.name)}</a>
         ${p.tagline ? `<span class="p-tag">${esc(p.tagline)}</span>` : ''}
         <div class="p-buy">${plans}<div class="p-foot"><div class="p-price" data-card-price>${cardPrice(plan)}</div>
-          ${p.in_stock ? `<button class="btn go" data-buy="${plan.id}" aria-label="Buy ${esc(p.name)} now">Buy now</button>` : '<button class="btn" disabled>Sold out</button>'}</div></div>
+          ${cardButton(p, plan)}</div></div>
       </div>
     </article>`;
   }
@@ -443,8 +453,8 @@
     price.innerHTML = cardPrice(hit.plan);
     if (!REDUCED) price.animate([{ transform: 'translateY(8px)', opacity: 0 }, { transform: 'none', opacity: 1 }], { duration: 260, easing: 'ease-out' });
     card.querySelectorAll('[data-card-pick]').forEach((b) => b.setAttribute('aria-pressed', String(b === el)));
-    const btn = card.querySelector('[data-buy]');
-    if (btn) btn.dataset.buy = hit.plan.id;
+    const btn = card.querySelector('[data-card-go]');
+    if (btn) btn.outerHTML = cardButton(hit.product, hit.plan);
   }
   document.addEventListener('change', (e) => { const s = e.target.closest('[data-card-plan]'); if (s) pickCardPlan(s, s.value); });
   document.addEventListener('click', (e) => { const b = e.target.closest('[data-card-pick]'); if (b) pickCardPlan(b, b.dataset.cardPick); });
@@ -535,7 +545,7 @@
   // [{ p, plan, qty }] being bought, skipping plans that no longer exist.
   function orderLines() {
     const map = TN.planMap || new Map();
-    return Buying.items().map((i) => { const hit = map.get(i.plan_id); return hit && { p: hit.product, plan: hit.plan, qty: i.qty }; }).filter(Boolean);
+    return Buying.items().map((i) => { const hit = map.get(i.plan_id); return hit && hit.plan.billing !== 'ask' && { p: hit.product, plan: hit.plan, qty: i.qty }; }).filter(Boolean);
   }
 
   // ---------------------------------------------------------------- "I am not a robot" (Cloudflare Turnstile)
@@ -707,7 +717,7 @@
     toggleTheme, applyTheme, applyPalette, getRef, clearRef, refQuery, Buying, buyNow, loadSettings, loadMe, loadProducts, loadCategories, inMyLanguage, media, productCard,
     skeletonCards, discountPct, stockNote, productUrl, mountStore, robot, agreeBox, orderLines, orderTotals, barChart, lastNDays,
     statusPill, STATUS_LABEL, DISTRICTS, chatHtml, videoEmbed, maxQty, TYPE_LABEL, TYPE_ICON, rememberOrder, myOrders, resizeImage,
-    perMonth, planMonths, isLength,
+    perMonth, planMonths, isLength, canBuy, ASK_PRICE,
     settings: null, user: null, productMap: null, planMap: null,
     setCurrency(c) { CURRENCY = c || 'Rs.'; },
   };

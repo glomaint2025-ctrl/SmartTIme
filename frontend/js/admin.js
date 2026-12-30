@@ -623,6 +623,7 @@
 
   async function products(view) {
     shell.actions(`<button class="btn sm ghost" id="loadDemoP">${icon('sparkle', 'sm')}<span class="desktop-only">Load demo products</span></button>
+      <button class="btn sm ghost" id="glomaP" hidden>${icon('box', 'sm')}<span>Gloma products</span></button>
       <button class="btn sm brand" data-new-product>${icon('plus', 'sm')}<span class="desktop-only">Add product</span></button>`);
     let list = await api('/api/admin/products');
     const demoBtn = $('#loadDemoP');
@@ -635,6 +636,10 @@
       } catch (ex) { toast(ex.message || 'Could not load demo products', 'error'); TN.setBusy(demoBtn, false); }
     };
     const cats = await getCats(true);
+    api('/api/admin/products/gloma').then((rows) => {
+      const b = $('#glomaP');
+      if (b && rows.some((r) => r.todo)) { b.hidden = false; b.onclick = () => glomaModal(rows); }
+    }).catch(() => {});
     const state = { q: '', type: '', show: '', sel: null };
     const TYPES = [['', 'All'], ['software', 'Software'], ['website', 'Websites'], ['digital', 'Downloads']];
     view.innerHTML = `<div id="pl"><div class="toolbar">
@@ -645,7 +650,8 @@
     const lowKeys = (p) => p.delivery_mode === 'auto' && p.plans.some((pl) => pl.active && pl.available !== null && pl.available <= 2);
     // More filters: category, price, stock, featured/video, and sorting.
     const pr = { cat: '', price: '', stock: '', extra: '', sort: '' };
-    const fromPrice = (p) => (p.plans.length ? Math.min(...p.plans.map((x) => x.price)) : 0);
+    const priced = (p) => p.plans.filter((x) => x.billing !== 'ask');
+    const fromPrice = (p) => (priced(p).length ? Math.min(...priced(p).map((x) => x.price)) : 0);
     const soldOut = (p) => p.delivery_mode === 'auto' && p.plans.filter((pl) => pl.active).every((pl) => pl.available !== null && pl.available <= 0);
     const PRICE_BANDS = [['0-2000', 'Under 2,000'], ['2000-10000', '2,000 - 10,000'], ['10000-50000', '10,000 - 50,000'], ['50000-', '50,000 and up']];
     const extraOkP = (p) => {
@@ -676,7 +682,8 @@
     // One plan: its price as a bar, split into cost, agent and what is left for the store.
     const planBlock = (p, pl) => {
       const part = (cls, n) => (n > 0 ? `<i class="${cls}" style="flex:${n}"></i>` : '');
-      return `<div class="pl-plan ${pl.active ? '' : 'off'}"><div class="pl-plan-top"><b>${esc(pl.name)}${pl.active ? '' : ' <span class="badge">Off</span>'}</b><b>${money(pl.price)}</b></div>
+      if (pl.billing === 'ask') return `<div class="pl-plan ${pl.active ? '' : 'off'}"><div class="pl-plan-top"><b>${esc(pl.name)}${pl.active ? '' : ' <span class="badge">Off</span>'}</b><b>${TN.ASK_PRICE}</b></div><div class="pl-parts"><span>Customers message you on WhatsApp for the price.</span></div></div>`;
+      return `<div class="pl-plan ${pl.active ? '' : 'off'}"><div class="pl-plan-top"><b>${esc(pl.name)}${pl.active ? '' : ' <span class="badge">Off</span>'}</b><b>${money(pl.price)}${pl.billing === 'month' || pl.billing === 'year' ? ` <small class="muted">every ${pl.billing}</small>` : ''}</b></div>
         <div class="pl-bar" aria-hidden="true">${part('cost', pl.cost_price)}${part('agent', pl.commission)}${part('keep', pl.profit)}</div>
         <div class="pl-parts"><span class="cost">Your cost <b>${money(pl.cost_price)}</b></span><span class="agent">Agent gets <b>${money(pl.commission)}</b></span>
           <span class="${pl.profit < 0 ? 'loss' : 'keep'}">${pl.profit < 0 ? 'You lose' : 'You keep'} <b>${money(Math.abs(pl.profit))}</b></span>
@@ -684,12 +691,12 @@
     };
     const rowHtml = (p) => {
       const note = !p.active ? '<span class="badge">Hidden</span>' : soldOut(p) ? '<span class="badge bad">No keys</span>' : lowKeys(p) ? '<span class="badge warn">Low keys</span>' : '';
-      return `<button type="button" class="pl-row ${p.active ? '' : 'off'}" data-sel="${p.id}">${TN.media(p)}<span class="pl-row-t"><b>${esc(p.name)}</b><small>${p.plans.length > 1 ? 'from ' : ''}${money(fromPrice(p))}</small></span>${note}</button>`;
+      return `<button type="button" class="pl-row ${p.active ? '' : 'off'}" data-sel="${p.id}">${TN.media(p)}<span class="pl-row-t"><b>${esc(p.name)}</b><small>${priced(p).length ? `${p.plans.length > 1 ? 'from ' : ''}${money(fromPrice(p))}` : TN.ASK_PRICE}</small></span>${note}</button>`;
     };
     const detailHtml = (p) => `<button type="button" class="btn sm ghost pl-back" data-back>${icon('arrowLeft', 'sm')}All products</button>
       <div class="pl-photo">${TN.media(p)}</div>
       <div class="pl-body">
-        <div class="pl-top"><div><h2>${esc(p.name)}</h2><p class="muted">${esc([p.category_name || 'No category', p.brand].filter(Boolean).join(', '))}</p></div>
+        <div class="pl-top"><div><h2>${esc(p.name)}</h2><p class="muted">${esc([p.category_name || 'No category', p.brand, p.code].filter(Boolean).join(', '))}</p></div>
           <label class="pl-switch"><span>On the site</span><input type="checkbox" role="switch" data-active="${p.id}" ${p.active ? 'checked' : ''}></label></div>
         <div class="pl-facts"><span><b>${p.sold}</b> sold</span>${p.images.length ? `<span>${icon('image', 'sm')}${p.images.length} photo${p.images.length === 1 ? '' : 's'}</span>` : `<span>${icon('image', 'sm')}No photos</span>`}${p.video ? `<span>${icon('play', 'sm')}Video</span>` : ''}${p.featured ? `<span>${icon('sparkle', 'sm')}Featured</span>` : ''}</div>
         <div class="pl-plans">${p.plans.map((pl) => planBlock(p, pl)).join('')}</div>
@@ -797,6 +804,27 @@
     digital: { delivery_mode: 'auto', delivery_time: 'Right after your payment is confirmed', plans: [['Full pack']] },
   };
 
+  // Gloma's own products from the list in backend/src/gloma.js: shows what will be added before anything is saved.
+  function glomaModal(rows) {
+    const every = { month: ' every month', year: ' every year' };
+    const comm = (pl) => (pl.commission_type === 'fixed' ? money(pl.commission_value) : `${pl.commission_value}%`);
+    const m = TN.modal({
+      title: 'Gloma products', wide: true,
+      body: `<div class="form-grid"><p style="margin:0">Check the prices and commission, then add them. You can change everything later in Edit product.</p>
+        <div class="gl-list">${rows.map((r) => `<div class="gl-row"><div class="gl-name"><b>${esc(r.name)}</b>${r.todo === 'add' ? `<span class="badge ${r.hidden ? 'warn' : 'ok'}">${r.hidden ? 'New, hidden' : 'New'}</span>` : r.todo === 'fix' ? '<span class="badge warn">Fix the texts</span>' : '<span class="badge">In the store</span>'}</div>
+          ${r.hidden && r.todo ? `<small class="muted">${esc(r.hidden)}, then show it on the site.</small>` : ''}
+          ${r.todo === 'fix' ? '<small class="muted">Its description is replaced. The price stays as it is.</small>' : ''}
+          ${r.todo ? r.plans.map((pl) => `<div class="gl-plan"><span>${esc(pl.name)}${pl.active ? '' : ' <span class="badge">Off</span>'}</span><span>${pl.billing === 'ask' ? TN.ASK_PRICE : `<b>${money(pl.price)}</b>${every[pl.billing] || ''}`}</span><span class="muted">${pl.billing === 'ask' ? '' : `Commission ${comm(pl)}`}</span></div>`).join('') : ''}</div>`).join('')}</div>
+        <p class="small muted" style="margin:0">Your cost is empty for these. Add it in Edit product, so the profit shown is right.</p><div class="form-error" id="glErr" hidden></div></div>`,
+      foot: '<button type="button" class="btn ghost" data-close>Cancel</button><button type="button" class="btn primary" id="glOk">Add to the store</button>',
+    });
+    $('#glOk', m.el).onclick = async (ev) => {
+      const btn = ev.currentTarget; TN.setBusy(btn, true, 'Adding');
+      try { const r = await api('/api/admin/products/gloma', { method: 'POST', body: {} }); toast(`${r.count} product${r.count === 1 ? '' : 's'} saved`); m.close(); shell.refresh(); }
+      catch (ex) { const e = $('#glErr', m.el); e.textContent = ex.message; e.hidden = false; TN.setBusy(btn, false); }
+    };
+  }
+
   async function productForm(p, onSaved) {
     const cats = await getCats();
     const isNew = !p;
@@ -827,6 +855,7 @@
                     <div class="row" id="newCatRow" hidden style="gap:6px;margin-top:6px"><input class="input" id="newCatName" placeholder="New category name" maxlength="40" style="flex:1;min-width:0"><button type="button" class="btn sm brand" id="newCatSave">Add</button><button type="button" class="btn sm ghost" id="newCatCancel" aria-label="Cancel">${icon('x', 'sm')}</button></div>
                   </div></div>
                 <label class="field"><span>Short description</span><div class="input-with-count"><input class="input" name="tagline" value="${esc(p.tagline)}" maxlength="160" placeholder="One sentence shown under the name"><small class="char-count" id="taglineCount">${(p.tagline || '').length}/160</small></div></label>
+                ${field('Product code', `<input class="input" name="code" value="${esc(p.code || '')}" maxlength="30" autocomplete="off" autocapitalize="characters" placeholder="e.g. GLOMA-LOAN">`, '(optional, only you see it)')}
               </div>
             </section>
             <section class="product-form-card" id="product-media" data-product-section="1">
@@ -1119,7 +1148,7 @@
         return `<button type="button" class="plan-tab ${i === activePlanIdx ? 'active' : ''}" data-plan-idx="${i}">
           <span class="plan-tab-check">${icon('check', 'sm')}</span>
           <b>${esc(nm)}</b>
-          <small>${pr ? money(pr) : 'Set price'}</small>
+          <small>${r.querySelector('[data-f=billing]').value === 'ask' ? TN.ASK_PRICE : pr ? money(pr) : 'Set price'}</small>
         </button>`;
       }).join('');
       const names = rows.map((r) => r.querySelector('[data-f=name]').value.trim().toLowerCase());
@@ -1163,6 +1192,9 @@
         <div class="field"><span>Agent commission</span><div class="row" style="gap:4px">
           <input class="input" data-f="commission_value" type="number" min="0" step="0.5" value="${esc(pl.commission_value ?? 10)}" style="min-width:0">
           <select class="select" data-f="commission_type" style="width:64px;padding:0 6px;background-image:none"><option value="percent" ${pl.commission_type !== 'fixed' ? 'selected' : ''}>%</option><option value="fixed" ${pl.commission_type === 'fixed' ? 'selected' : ''}>${esc(settings.currency)}</option></select></div></div>
+        ${field('How it is paid', `<select class="select" data-f="billing">${[['once', 'One time'], ['month', 'Every month'], ['year', 'Every year'], ['ask', TN.ASK_PRICE]].map(([k, l]) => `<option value="${k}" ${(pl.billing || 'once') === k ? 'selected' : ''}>${l}</option>`).join('')}</select>`)}
+        ${field('Plan code', `<input class="input" data-f="code" value="${esc(pl.code || '')}" maxlength="30" autocomplete="off" autocapitalize="characters" placeholder="optional">`)}
+        <label class="plan-on"><input type="checkbox" data-f="active" ${pl.active === false ? '' : 'checked'}><span>On the site</span></label>
         <button type="button" class="btn icon-btn sm ghost" data-rm-plan aria-label="Remove plan" style="align-self:end">${icon('trash', 'sm')}</button>
         <div class="plan-move"><button type="button" class="btn sm ghost" data-move="-1">Move earlier</button><button type="button" class="btn sm ghost" data-move="1">Move later</button></div>
         <div class="out" data-out hidden></div>`;
@@ -1189,6 +1221,9 @@
       const price = Number(g('price')) || 0;
       const comm = commOf(price, g('commission_type'), g('commission_value'));
       const cost = Number(g('cost_price')) || 0;
+      const ask = g('billing') === 'ask';
+      for (const k of ['price', 'compare_price']) row.querySelector(`[data-f=${k}]`).disabled = ask;
+      if (ask) { profitBanner.innerHTML = `<span class="ppb-icon">${icon('wallet')}</span><div class="ppb-copy"><div>Customers see <b>${TN.ASK_PRICE}</b> and message you on WhatsApp.</div></div>`; return; }
       const keep = price - cost - comm;
       const direct = price - cost;
       profitBanner.innerHTML = price
@@ -1229,7 +1264,7 @@
       const err = $('#perr', m.el);
       err.hidden = true;
       const body = {
-        name: f.name.value, brand: f.brand.value, type: f.type.value, category_id: (f.category_id.value && !f.category_id.value.startsWith('type:') && f.category_id.value !== '__new__') ? f.category_id.value : null, tagline: f.tagline.value,
+        name: f.name.value, code: f.code.value, brand: f.brand.value, type: f.type.value, category_id: (f.category_id.value && !f.category_id.value.startsWith('type:') && f.category_id.value !== '__new__') ? f.category_id.value : null, tagline: f.tagline.value,
         description: f.description.value, images, video: f.video.value.trim(),
         features: f.features.value.split('\n').map((s) => s.trim()).filter(Boolean),
         specs: $$('.spec-row', specBox).map((r) => ({ k: r.querySelector('[data-k]').value.trim(), v: r.querySelector('[data-v]').value.trim() })).filter((s) => s.k && s.v),
@@ -1242,7 +1277,8 @@
         plans: $$('.plan-row', planBox).map((r) => {
           const g = (k) => r.querySelector(`[data-f=${k}]`).value;
           return { id: r.dataset.id ? Number(r.dataset.id) : null, name: g('name'), price: g('price'), compare_price: g('compare_price') || null,
-            cost_price: g('cost_price') || 0, commission_type: g('commission_type'), commission_value: g('commission_value') || 0 };
+            cost_price: g('cost_price') || 0, commission_type: g('commission_type'), commission_value: g('commission_value') || 0,
+            billing: g('billing'), code: g('code'), active: r.querySelector('[data-f=active]').checked };
         }),
       };
       const btn = $(isDraft ? '#draftP' : '#saveP', m.el);
@@ -1313,7 +1349,7 @@
   }
 
   // ============================================================ CATEGORIES
-  const ICONS = ['palette', 'film', 'briefcase', 'globe', 'grid', 'code', 'key', 'book', 'music', 'camera', 'laptop', 'phone', 'gamepad', 'box'];
+  const ICONS = ['palette', 'sparkle', 'film', 'briefcase', 'globe', 'grid', 'code', 'key', 'book', 'music', 'camera', 'laptop', 'phone', 'gamepad', 'box'];
   async function categories(view) {
     shell.actions(`<button class="btn sm brand" id="addCat">${icon('plus', 'sm')}<span class="desktop-only">Add category</span></button>`);
     const list = await getCats(true);

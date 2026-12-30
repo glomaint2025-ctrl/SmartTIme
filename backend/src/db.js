@@ -102,6 +102,8 @@ async function tx(fn) {
 // ---------- schema ----------
 const T = sqlTime.NOW;
 const ADD_WORDS = "ALTER TABLE products ADD COLUMN IF NOT EXISTS words TEXT NOT NULL DEFAULT '{}'";
+// Codes that name a product and its plans for other systems, and how a plan is paid: once, every month, every year, or 'ask' (price on request).
+const ADD_CODES = "ALTER TABLE products ADD COLUMN IF NOT EXISTS code TEXT NOT NULL DEFAULT ''; ALTER TABLE plans ADD COLUMN IF NOT EXISTS code TEXT NOT NULL DEFAULT ''; ALTER TABLE plans ADD COLUMN IF NOT EXISTS billing TEXT NOT NULL DEFAULT 'once'";
 // The person of the store's team (an admin account) who takes care of an order.
 const ADD_ASSIGNED = 'ALTER TABLE orders ADD COLUMN IF NOT EXISTS assigned_to INTEGER REFERENCES users(id) ON DELETE SET NULL';
 // When the person ticked that they agree to the Terms and the Privacy Policy ('' = before there was a tick, or added by an admin).
@@ -359,6 +361,7 @@ CREATE TABLE IF NOT EXISTS files (
 ALTER TABLE files ALTER COLUMN data SET STORAGE EXTERNAL;
 ${ADD_ASSIGNED};
 ${ADD_AGREED};
+${ADD_CODES};
 ${ADD_PHONE};
 ${ADD_SECURITY}`;
 const TABLES = ['users', 'sessions', 'categories', 'products', 'plans', 'agent_overrides', 'orders', 'order_items', 'license_keys', 'payouts', 'settings', 'order_commissions', 'files', 'password_tokens', 'conversations', 'messages', 'message_reads', 'tries', 'audit_log', 'phone_codes'];
@@ -471,6 +474,7 @@ function init() {
         try { await query('SELECT words FROM products LIMIT 1'); } catch (e) { if (e.code !== '42703') throw e; await query(ADD_WORDS); }
         try { await query('SELECT assigned_to FROM orders LIMIT 1'); } catch (e) { if (e.code !== '42703') throw e; await query(ADD_ASSIGNED); }
         try { await query('SELECT o.agreed_at, u.agreed_at FROM orders o, users u LIMIT 1'); } catch (e) { if (e.code !== '42703') throw e; await query(ADD_AGREED); }
+        try { await query('SELECT p.code, pl.code, pl.billing FROM products p, plans pl LIMIT 1'); } catch (e) { if (e.code !== '42703') throw e; await query(ADD_CODES); }
         // Tables added later (42P01 = not there yet). The lock lets one copy of the site do it at a time.
         try { await query('SELECT 1 FROM audit_log LIMIT 1'); } catch (e) { if (e.code !== '42P01') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_SECURITY}`); }
         try { await query('SELECT 1 FROM phone_codes LIMIT 1'); } catch (e) { if (e.code !== '42P01') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_PHONE}`); }

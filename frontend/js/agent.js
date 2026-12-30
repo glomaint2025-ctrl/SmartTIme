@@ -20,6 +20,7 @@
 
   const refLink = (pid) => `${location.origin}${pid ? `/product?id=${pid}&` : '/?'}ref=${encodeURIComponent(user.agent_code)}`;
   const waLink = (text) => `https://wa.me/?text=${encodeURIComponent(text)}`;
+  const cost = (p) => (p.billing === 'ask' ? TN.ASK_PRICE : `${money(p.price)}${p.billing === 'month' || p.billing === 'year' ? ` every ${p.billing}` : ''}`);
   const rateLabel = (p) => (p.commission_type === 'percent' ? `${+Number(p.commission_value).toFixed(2)}% of price` : 'Fixed per sale');
   const commissionState = (s) => (s === 'delivered' ? '<span class="badge ok">Earned</span>' : s === 'cancelled' ? '<span class="badge bad">None</span>' : '<span class="badge warn">Pending</span>');
   const canHaveTeam = (user.level || 1) < 3;
@@ -208,12 +209,12 @@
       const rows = list.filter((p) => (!state.cat || p.category_name === state.cat) && (!state.type || p.type === state.type)
         && (!q || `${p.name} ${p.plan_name} ${p.brand}`.toLowerCase().includes(q)));
       rows.sort((a, b) => state.sort === 'comm' ? b.my_share - a.my_share
-        : state.sort === 'rate' ? b.my_share / b.price - a.my_share / a.price
+        : state.sort === 'rate' ? b.my_share / (b.price || 1) - a.my_share / (a.price || 1)
           : state.sort === 'price' ? a.price - b.price : a.name.localeCompare(b.name));
       if (!rows.length) { $('#list').innerHTML = `<div class="empty card">${icon('search', 'lg')}<b>No products match</b></div>`; return; }
       const actions = (p) => `<div class="row" style="gap:6px;justify-content:flex-end">
         <button class="btn icon-btn sm ghost" data-copy="${esc(refLink(p.product_id))}" title="Copy product link" aria-label="Copy link">${icon('link', 'sm')}</button>
-        <a class="btn icon-btn sm ghost" target="_blank" rel="noopener" title="Share on WhatsApp" aria-label="Share on WhatsApp" href="${esc(waLink(`${p.name} (${p.plan_name}) - ${money(p.price)}${p.video ? '\nWatch the video and order here:' : ''}\n${refLink(p.product_id)}`))}">${icon('whatsapp', 'sm')}</a>
+        <a class="btn icon-btn sm ghost" target="_blank" rel="noopener" title="Share on WhatsApp" aria-label="Share on WhatsApp" href="${esc(waLink(`${p.name} (${p.plan_name}) - ${cost(p)}${p.video ? '\nWatch the video and order here:' : ''}\n${refLink(p.product_id)}`))}">${icon('whatsapp', 'sm')}</a>
         <a class="btn sm primary" href="/product?id=${p.product_id}">Sell</a></div>`;
       const stock = (p) => (p.available === null ? '<span class="badge">Made to order</span>' : p.available <= 0 ? '<span class="badge bad">Sold out</span>'
         : p.available <= 3 ? `<span class="badge warn">${p.available} left</span>` : `<span class="badge ok">In stock</span>`);
@@ -223,12 +224,12 @@
         ${rows.map((p) => `<tr><td><div class="prod-cell">${TN.media(p)}<div>${name(p)}<small>${esc(TN.TYPE_LABEL[p.type])} &middot; ${esc(p.brand)}${p.video ? ` &middot; ${icon('play', 'sm')} video` : ''}</small>
             ${p.custom ? '<span class="badge brand" style="margin-left:0;margin-top:4px">Special rate for you</span>' : ''}</div></div></td>
           <td>${stock(p)}</td>
-          <td class="num"><b>${money(p.price)}</b>${p.compare_price ? `<div class="price-old">${money(p.compare_price)}</div>` : ''}</td>
+          <td class="num"><b>${cost(p)}</b>${p.compare_price ? `<div class="price-old">${money(p.compare_price)}</div>` : ''}</td>
           <td class="num"><span class="comm"><b>${money(p.my_share)}</b><small>${p.upline_share ? `of ${money(p.commission)} &middot; ${money(p.upline_share)} to your team leaders` : rateLabel(p)}</small></span></td>
           <td class="num">${actions(p)}</td></tr>`).join('')}</tbody></table></div>
         <div class="m-list m-only">${rows.map((p) => `<div class="m-item" style="flex-wrap:wrap">${TN.media(p)}
           <div class="grow">${name(p)}<small style="display:block">${stock(p)}</small>
-            <div class="row" style="margin-top:6px;gap:16px"><div><small class="muted">Price</small><div class="tnum" style="font-weight:700">${money(p.price)}</div></div>
+            <div class="row" style="margin-top:6px;gap:16px"><div><small class="muted">Price</small><div class="tnum" style="font-weight:700">${cost(p)}</div></div>
             <div><small class="muted">You earn</small><div class="tnum" style="font-weight:800;color:var(--ok)">${money(p.my_share)}</div></div></div></div>
           <div style="width:100%">${actions(p)}</div></div>`).join('')}</div>`;
       bindCopy($('#list'));

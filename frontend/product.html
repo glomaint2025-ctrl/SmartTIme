@@ -43,7 +43,7 @@
   data.related = data.related.map(TN.inMyLanguage);
   document.title = `${p.name} | ${settings.store_name}`;
   const isWeb = p.type === 'website';
-  const firstOpen = p.plans.find((pl) => pl.available === null || pl.available > 0) || p.plans[0];
+  const firstOpen = p.plans.find(TN.canBuy) || p.plans.find((pl) => pl.billing === 'ask') || p.plans[0];
   let plan = firstOpen;
   let qty = 1;
 
@@ -57,12 +57,13 @@
   if (!slides.length) slides.push({ kind: 'gen' });
 
   const planHtml = p.plans.map((pl) => {
-    const sold = pl.available !== null && pl.available <= 0;
+    const ask = pl.billing === 'ask';
+    const sold = !ask && pl.available !== null && pl.available <= 0;
     const off = pl.compare_price ? Math.round((1 - pl.price / pl.compare_price) * 100) : 0;
     return `<label class="plan-row-opt ${sold ? 'sold' : ''}">
       <input type="radio" name="plan" value="${pl.id}" ${pl.id === plan.id ? 'checked' : ''} ${sold ? 'disabled' : ''}>
-      <span class="pr-name"><b>${esc(pl.name)}</b>${off ? `<small class="pr-off">Save ${off}%</small>` : ''}${sold ? '<small class="stock-note out">Sold out</small>' : pl.available !== null && pl.available <= 3 ? `<small class="stock-note low">Only ${pl.available} left</small>` : ''}</span>
-      <span class="pr-price"><b>${money(pl.price)}</b>${TN.perMonth(pl)}</span>
+      <span class="pr-name"><b>${esc(pl.name)}</b>${off ? `<small class="pr-off">Save ${off}%</small>` : ''}${sold ? '<small class="stock-note out">Sold out</small>' : !ask && pl.available !== null && pl.available <= 3 ? `<small class="stock-note low">Only ${pl.available} left</small>` : ''}</span>
+      <span class="pr-price"><b>${ask ? TN.ASK_PRICE : money(pl.price)}</b>${TN.perMonth(pl)}</span>
     </label>`;
   }).join('');
 
@@ -74,6 +75,9 @@
   const isAgent = !!user && user.role === 'agent' && user.status === 'active';
   const code = isAgent ? user.agent_code : (TN.getRef() || {}).code;
   const shareUrl = `${location.origin}/product?id=${p.id}${code ? `&ref=${encodeURIComponent(code)}` : ''}`;
+  // "Price on request": WhatsApp (with the agent's code, so the sale can be credited to them), or a call when there is no WhatsApp number.
+  const phone = settings.hotline || settings.contact_phone;
+  const priceUrl = settings.whatsapp ? `https://wa.me/${settings.whatsapp}?text=${encodeURIComponent(`Hi, what is the price of ${p.name}?${code ? ` (agent ${code})` : ''}`)}` : phone ? `tel:${phone.replace(/[^\d+]/g, '')}` : '#contact';
   const askUrl = settings.whatsapp ? `https://wa.me/${esc(settings.whatsapp)}?text=${encodeURIComponent(`Hi, I have a question about ${p.name}`)}` : '';
 
   // Agents see their share card right under the buttons; delivery and payment then move to the details.
@@ -97,9 +101,10 @@
           <button type="button" class="pdp-share" id="shareBtn">${icon('share', 'sm')}Share</button></div>
         <h1>${esc(p.name)}</h1>
         ${p.tagline ? `<p class="pdp-tagline">${esc(p.tagline)}</p>` : ''}
-        <div class="pdp-price"><strong id="planPrice"></strong><s id="comparePrice" hidden></s></div>
+        <div class="pdp-price"><strong id="planPrice"></strong><s id="comparePrice" hidden></s><span class="per" id="planPer"></span></div>
         <div class="pdp-plans" id="plans" role="radiogroup" aria-label="${p.plans.every((x) => TN.isLength(x.name)) ? 'How long do you need it?' : 'Choose a plan'}">${planHtml}</div>
-        ${isWeb ? '' : `<div class="pdp-qty"><span>Quantity</span><div class="qty lg"><button id="qm" aria-label="Decrease">${icon('minus', 'sm')}</button><span id="qv">1</span><button id="qp" aria-label="Increase">${icon('plus', 'sm')}</button></div></div>`}
+        <p class="pdp-renew" id="renewNote" hidden></p>
+        ${isWeb ? '' : `<div class="pdp-qty" id="qtyRow"><span>Quantity</span><div class="qty lg"><button id="qm" aria-label="Decrease">${icon('minus', 'sm')}</button><span id="qv">1</span><button id="qp" aria-label="Increase">${icon('plus', 'sm')}</button></div></div>`}
         <div class="pdp-actions">
           <button class="btn brand lg" id="buyBtn">Buy now ${icon('arrowRight', 'sm')}</button>
         </div>
@@ -140,22 +145,30 @@
 
   const shares = new Map(); // agents: plan id -> what they earn on it
   function refresh() {
+    const ask = plan.billing === 'ask';
     const max = TN.maxQty(p, plan);
-    const sold = max <= 0;
+    const sold = !ask && max <= 0;
     qty = Math.max(1, Math.min(qty, Math.max(1, max)));
-    if (!isWeb) { $('#qv').textContent = qty; $('#qm').disabled = qty <= 1; $('#qp').disabled = qty >= max; }
+    if (!isWeb) { $('#qtyRow').hidden = ask; $('#qv').textContent = qty; $('#qm').disabled = qty <= 1; $('#qp').disabled = qty >= max; }
     $('#buyBtn').disabled = $('#stickyAdd').disabled = sold;
-    $('#planPrice').textContent = money(plan.price);
+    $('#buyBtn').innerHTML = `${ask ? 'Ask for the price' : 'Buy now'} ${icon('arrowRight', 'sm')}`;
+    $('#stickyAdd').textContent = ask ? 'Ask for the price' : 'Buy now';
+    $('#planPrice').textContent = ask ? TN.ASK_PRICE : money(plan.price);
+    const every = ['month', 'year'].includes(plan.billing) ? plan.billing : '';
+    $('#planPer').textContent = every ? `every ${every}` : '';
+    $('#renewNote').hidden = !every;
+    $('#renewNote').textContent = every ? `This order pays for 1 ${every}. We never charge you automatically.` : '';
     $('#comparePrice').textContent = plan.compare_price ? money(plan.compare_price) : '';
     $('#comparePrice').hidden = !plan.compare_price;
+    $('#stockChip').hidden = ask;
     $('#stockChip').classList.toggle('out', sold);
     $('#stockChip').innerHTML = `${icon(sold ? 'x' : 'check', 'sm')}${sold ? 'Out of stock' : 'In stock'}`;
     $('#sbName').textContent = `${p.name} · ${plan.name}`;
-    $('#sbPrice').textContent = money(plan.price);
+    $('#sbPrice').textContent = ask ? TN.ASK_PRICE : money(plan.price);
     if (isAgent) {
       const mine = shares.get(plan.id);
       $('#agentEarn').innerHTML = mine ? ` You earn <b>${money(mine)}</b> on ${esc(plan.name)}.` : '';
-      $('#agentWa').href = `https://wa.me/?text=${encodeURIComponent(`${p.name} (${plan.name}) - ${money(plan.price)}\n${shareUrl}`)}`;
+      $('#agentWa').href = `https://wa.me/?text=${encodeURIComponent(`${p.name} (${plan.name}) - ${ask ? TN.ASK_PRICE : money(plan.price)}\n${shareUrl}`)}`;
     }
   }
   const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -175,7 +188,11 @@
     TN.api('/api/agent/products').then((rows) => { for (const x of rows.products || rows) shares.set(x.plan_id, x.my_share); refresh(); }).catch(() => {});
   }
 
-  $('#buyBtn').onclick = $('#stickyAdd').onclick = () => TN.buyNow(plan.id, qty);
+  $('#buyBtn').onclick = $('#stickyAdd').onclick = () => {
+    if (plan.billing !== 'ask') TN.buyNow(plan.id, qty);
+    else if (settings.whatsapp) window.open(priceUrl, '_blank', 'noopener');
+    else location.href = priceUrl;
+  };
   $('#shareBtn').onclick = async () => {
     if (navigator.share) {
       try { await navigator.share({ title: p.name, url: shareUrl }); return; } catch (e) { if (e.name === 'AbortError') return; }

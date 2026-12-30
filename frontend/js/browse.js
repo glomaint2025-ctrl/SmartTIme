@@ -44,7 +44,7 @@
       const q = state.q.trim().toLowerCase();
       const list = products.filter((p) => (!state.type || p.type === state.type) && (!state.category || p.category_slug === state.category)
         && (!q || `${p.name} ${p.brand} ${p.category_name} ${p.tagline} ${p.find || ''}`.toLowerCase().includes(q)));
-      if (state.sort === 'price_asc') list.sort((a, b) => a.from_price - b.from_price);
+      if (state.sort === 'price_asc') list.sort((a, b) => (a.from_price || Infinity) - (b.from_price || Infinity) || 0);
       else if (state.sort === 'price_desc') list.sort((a, b) => b.from_price - a.from_price);
       else if (state.sort === 'newest') list.sort((a, b) => b.id - a.id);
       else if (state.sort === 'discount') list.sort((a, b) => TN.discountPct(b) - TN.discountPct(a));

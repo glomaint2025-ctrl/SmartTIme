@@ -694,7 +694,7 @@ p { margin: 0 0 1em; }
   .top-nav-link .badge { margin-left: auto; }
   .page-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; max-width: 1380px; margin: 0 auto; padding: 20px 16px 0; }
   .page-head h1 { margin: 0; font-size: 24px; }
-  .page-head .top-actions { flex-wrap: wrap; }
+  .page-head .top-actions { flex: 0 1 auto; flex-wrap: wrap; min-width: 0; max-width: calc(100vw - 32px); }
   .page-head span.desktop-only { display: inline !important; }
   .page-head .btn.desktop-only { display: inline-flex !important; }
 }
@@ -2560,3 +2560,14 @@ html:is([lang="si"], [lang="ta"]) :is(h1, h2, h3, h4) { line-height: 1.35; }
 @media (max-width: 560px) { .ds-link { flex-basis: 150px; } .ds-row { flex-wrap: wrap; row-gap: 6px; } .ds-row .ds-who { flex-basis: calc(100% - 180px); } .ds-row .ds-num.wide { display: none; } .ds-row .ds-pill { width: 100%; } }
 /* Nine admin sections on one line on a small laptop. */
 @media (min-width: 1024px) and (max-width: 1199px) { .top-nav-wrap { padding-inline: 12px; } .top-nav { gap: 1px; } .top-nav-link { padding: 0 10px; gap: 5px; font-size: 13px; } .top-nav-link > svg { display: none; } }
+
+/* Prices on request, plans paid every month, and Admin -> Products -> Gloma products */
+.pdp-price .per { color: var(--ink-3); font-size: 16px; } .p-price .price.ask { font-size: 18px; }
+.pdp-renew { margin: 10px 0 0; color: var(--ink-2); font-size: 14.5px; }
+.plan-on { display: flex; align-items: center; gap: 8px; height: 38px; font-size: 13.5px; } .plan-on input { width: 18px; height: 18px; accent-color: var(--brand); }
+.gl-row { display: grid; gap: 5px; padding: 12px 0; border-top: 1px solid var(--line); } .gl-row:first-child { border-top: 0; }
+.gl-name { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+.gl-plan { display: grid; grid-template-columns: 1.1fr 1.5fr 1fr; gap: 10px; font-size: 14px; } .gl-plan > :last-child { text-align: right; }
+.form-grid:has(> .gl-list), .gl-list, .gl-row { grid-template-columns: minmax(0, 1fr); }
+.gl-plan { grid-template-columns: minmax(0, 1.1fr) minmax(0, 1.5fr) minmax(0, 1fr); }
+@media (max-width: 560px) { .gl-plan { grid-template-columns: minmax(0, 1fr) auto; row-gap: 2px; } .gl-plan > :nth-child(2) { text-align: right; } .gl-plan > :last-child { grid-column: 1 / -1; text-align: left; } .gl-plan > :last-child:empty { display: none; } }

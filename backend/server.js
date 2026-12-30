@@ -6,6 +6,7 @@ const crypto = require('node:crypto');
 const { db, tx, init, sqlTime, hashPassword, verifyPassword, newAgentCode, getSettings, ROOT } = require('./src/db');
 const { saveFile, fileInfo, fileChunk, UPLOAD_DIR, storageWhere } = require('./src/storage');
 const { DISTRICTS, cleanDistrict, districtFromCity } = require('./src/districts');
+const gloma = require('./src/gloma');
 const mail = require('./src/mail');
 const sms = require('./src/sms');
 const robot = require('./src/robot');
@@ -365,7 +366,7 @@ function availableFor(p, pl, counts) {
 
 function baseProduct(p) {
   return {
-    id: p.id, name: p.name, brand: p.brand, type: p.type, tagline: p.tagline, description: p.description,
+    id: p.id, code: p.code, name: p.name, brand: p.brand, type: p.type, tagline: p.tagline, description: p.description,
     features: pj(p.features, []), specs: pj(p.specs, []), images: pj(p.images, []), video: p.video,
     delivery_mode: p.delivery_mode, delivery_time: p.delivery_time, requirements_prompt: p.requirements_prompt,
     category_id: p.category_id, category_name: p.category_name, category_slug: p.category_slug, category_icon: p.category_icon,
@@ -376,12 +377,17 @@ function publicProduct(p, plans, agent, ovs, counts) {
   const out = baseProduct(p);
   out.plans = (plans || []).map((pl) => {
     const pr = priceFor(pl, agent, ovs.get(pl.id));
-    return { id: pl.id, name: pl.name, price: pr.price, compare_price: pr.compare_price, available: availableFor(p, pl, counts) };
+    return { id: pl.id, name: pl.name, billing: pl.billing, price: pr.price, compare_price: pr.compare_price, available: availableFor(p, pl, counts) };
   });
-  out.from_price = out.plans.length ? Math.min(...out.plans.map((x) => x.price)) : 0;
-  out.in_stock = out.plans.some((x) => x.available === null || x.available > 0);
+  const priced = out.plans.filter((x) => x.billing !== 'ask'); // 0 = every plan is "price on request"
+  out.from_price = priced.length ? Math.min(...priced.map((x) => x.price)) : 0;
+  out.in_stock = out.plans.some((x) => x.billing === 'ask' || x.available === null || x.available > 0);
   return out;
 }
+
+// How a plan is paid. An order pays for one month or year, so its lines say so ("Basic, 1 month").
+const BILLING = { once: 'One time', month: 'Every month', year: 'Every year', ask: 'Price on request' };
+const paidPlanName = (pl) => (['month', 'year'].includes(pl.billing) && !/month|year/i.test(pl.name) ? `${pl.name}, 1 ${pl.billing}` : pl.name);
 
 // ---------------------------------------------------------------- public API
 route('GET', '/api/settings', async () => {
@@ -502,6 +508,7 @@ route('POST', '/api/orders', { bodyLimit: 8 * 1024 * 1024 }, async ({ body, user
       const pl = await db.prepare('SELECT * FROM plans WHERE id = ? AND active = 1').get(planId);
       const p = pl && await db.prepare(`${PRODUCT_SELECT} WHERE p.id = ? AND p.active = 1`).get(pl.product_id);
       if (!pl || !p) throw bad('This product is no longer available. Please choose another one.');
+      if (pl.billing === 'ask') throw bad(`Ask us for the price of ${p.name} first`);
       const q = p.type === 'website' ? 1 : qty;
       const avail = availableFor(p, pl, counts);
       if (avail !== null && avail < q) throw bad(avail > 0 ? `Only ${avail} left of ${p.name} (${pl.name})` : `${p.name} (${pl.name}) is sold out right now`);
@@ -523,7 +530,7 @@ route('POST', '/api/orders', { bodyLimit: 8 * 1024 * 1024 }, async ({ body, user
     const ins = db.prepare(`INSERT INTO order_items (order_id, product_id, plan_id, product_name, plan_name, image, icon, type, delivery_mode,
       qty, unit_price, unit_cost, unit_commission, requirements) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
     for (const { p, pl, q, pr, requirements } of lines) {
-      await ins.run(orderId, p.id, pl.id, p.name, pl.name, pj(p.images, [])[0] || '', p.category_icon || 'box', p.type, p.delivery_mode,
+      await ins.run(orderId, p.id, pl.id, p.name, paidPlanName(pl), pj(p.images, [])[0] || '', p.category_icon || 'box', p.type, p.delivery_mode,
         q, pr.price, pl.cost_price, pr.commission, p.requirements_prompt ? requirements : '');
     }
     // Share the commission between the seller and their upline (saved now, so later setting changes don't alter it).
@@ -1061,7 +1068,7 @@ route('GET', '/api/agent/products', { role: 'agent' }, async ({ user }) => {
         my_share: mine, upline_share: pr.commission - mine,
         product_id: p.id, plan_id: pl.id, name: p.name, plan_name: pl.name, brand: p.brand, type: p.type,
         images: base.images, video: p.video, category_name: p.category_name, category_icon: p.category_icon,
-        available: availableFor(p, pl, counts), price: pr.price, compare_price: pr.compare_price,
+        available: availableFor(p, pl, counts), price: pr.price, compare_price: pr.compare_price, billing: pl.billing,
         commission: pr.commission, commission_type: pr.commission_type, commission_value: pr.commission_value,
         custom: !!ov || user.commission_rate != null,
       });
@@ -1391,6 +1398,13 @@ function productWords(w) {
   return JSON.stringify(out);
 }
 
+// "gloma loan" -> "GLOMA-LOAN"
+function codeInput(v, name) {
+  const code = str(v, { max: 30, name }).toUpperCase().replace(/\s+/g, '-');
+  if (code && !/^[A-Z0-9][A-Z0-9_-]*$/.test(code)) throw bad(`${name}: use only English letters, numbers and -`);
+  return code;
+}
+
 function productInput(b) {
   const type = TYPES.includes(b.type) ? b.type : 'software';
   const out = {
@@ -1407,6 +1421,7 @@ function productInput(b) {
     featured: b.featured ? 1 : 0,
     active: b.active === false || b.active === 0 ? 0 : 1,
   };
+  out.code = b.code === undefined ? null : codeInput(b.code, 'Product code');
   // Not sent (an admin page opened before this existed) = keep what is saved.
   out.words = b.words && typeof b.words === 'object' ? productWords(b.words) : null;
   if (out.video && !VIDEO_RE.test(out.video)) throw bad('Video must be an uploaded MP4/WebM, a YouTube or Vimeo link, or an https link to an .mp4 file');
@@ -1422,13 +1437,15 @@ function productInput(b) {
   if (!plans.length) throw bad('Add at least one plan with a price');
   if (plans.length > 12) throw bad('Too many plans (max 12)');
   out.plans = plans.map((pl, i) => {
-    const price = int(pl.price, { min: 1, name: `Price of plan ${i + 1}` });
+    const billing = BILLING[pl.billing] ? pl.billing : null; // null (not sent) = keep what is saved
+    const price = billing === 'ask' ? 0 : int(pl.price, { min: 1, name: `Price of plan ${i + 1}` });
     const ctype = pl.commission_type === 'fixed' ? 'fixed' : 'percent';
     const compare = int(pl.compare_price, { min: 0, name: `Old price of plan ${i + 1}`, allowNull: true });
     return {
       id: pl.id ? int(pl.id, { min: 1, name: 'Plan' }) : null,
       name: str(pl.name, { min: 1, max: 60, name: `Name of plan ${i + 1}` }),
-      price, compare_price: compare || null,
+      code: pl.code === undefined ? null : codeInput(pl.code, `Code of plan ${i + 1}`), billing,
+      price, compare_price: billing === 'ask' ? null : compare || null,
       cost_price: int(pl.cost_price || 0, { min: 0, name: `Cost of plan ${i + 1}` }),
       commission_type: ctype,
       commission_value: ctype === 'percent' ? num(pl.commission_value || 0, { min: 0, max: 100, name: `Commission % of plan ${i + 1}` })
@@ -1437,18 +1454,24 @@ function productInput(b) {
       sort: i,
     };
   });
+  const codes = out.plans.map((pl) => pl.code).filter(Boolean);
+  if (new Set(codes).size !== codes.length) throw bad('Two plans have the same code');
   return out;
 }
 
+async function freeCode(code, exceptId) {
+  const other = code && await db.prepare('SELECT name FROM products WHERE code = ? AND id <> ?').get(code, exceptId || 0);
+  if (other) throw bad(`${other.name} already uses the product code ${code}`);
+}
 async function savePlans(productId, plans) {
   const existing = new Set((await db.prepare('SELECT id FROM plans WHERE product_id = ?').all(productId)).map((r) => r.id));
   const keep = new Set();
-  const upd = db.prepare(`UPDATE plans SET name=?, price=?, compare_price=?, cost_price=?, commission_type=?, commission_value=?, sort=?, active=?
-    WHERE id=? AND product_id=?`);
-  const ins = db.prepare(`INSERT INTO plans (product_id, name, price, compare_price, cost_price, commission_type, commission_value, sort, active)
-    VALUES (?,?,?,?,?,?,?,?,?)`);
+  const upd = db.prepare(`UPDATE plans SET name=?, price=?, compare_price=?, cost_price=?, commission_type=?, commission_value=?, sort=?, active=?,
+    code=COALESCE(?, code), billing=COALESCE(?, billing) WHERE id=? AND product_id=?`);
+  const ins = db.prepare(`INSERT INTO plans (product_id, name, price, compare_price, cost_price, commission_type, commission_value, sort, active, code, billing)
+    VALUES (?,?,?,?,?,?,?,?,?,COALESCE(?, ''),COALESCE(?, 'once'))`);
   for (const pl of plans) {
-    const vals = [pl.name, pl.price, pl.compare_price, pl.cost_price, pl.commission_type, pl.commission_value, pl.sort, pl.active];
+    const vals = [pl.name, pl.price, pl.compare_price, pl.cost_price, pl.commission_type, pl.commission_value, pl.sort, pl.active, pl.code, pl.billing];
     if (pl.id && existing.has(pl.id)) { await upd.run(...vals, pl.id, productId); keep.add(pl.id); }
     else await ins.run(productId, ...vals);
   }
@@ -1490,10 +1513,12 @@ async function logProduct(log, a, b) {
     if (o.compare_price !== pl.compare_price) await log({ kind: 'products', what: `Changed the old price shown for ${about}`, old: await rupees(o.compare_price), now: await rupees(pl.compare_price) || 'Empty' });
     if (o.cost_price !== pl.cost_price) await log({ kind: 'products', what: `Changed your cost of ${about}`, old: await rupees(o.cost_price), now: await rupees(pl.cost_price) });
     if (o.commission_type !== pl.commission_type || o.commission_value !== pl.commission_value) await log({ kind: 'products', what: `Changed the commission of ${about}`, old: await comm(o), now: await comm(pl) });
+    if (o.billing !== pl.billing) await log({ kind: 'products', what: `Changed how ${about} is paid`, old: BILLING[o.billing], now: BILLING[pl.billing] });
+    if (o.code !== pl.code) await log({ kind: 'products', what: `Changed the plan code of ${about}`, old: o.code || 'Empty', now: pl.code || 'Empty' });
     if (o.active !== pl.active) await log({ kind: 'products', what: `${pl.active ? 'Showed' : 'Hid'} the plan ${about}`, old: o.active ? 'Shown' : 'Hidden', now: pl.active ? 'Shown' : 'Hidden' });
   }
   for (const o of a.plans) if (!b.plans.some((x) => x.id === o.id)) await log({ kind: 'products', what: `Deleted the plan ${name}, ${o.name}`, old: await rupees(o.price), now: 'Deleted' });
-  const LABELS = { brand: 'brand', type: 'type', category_id: 'category', tagline: 'short line', description: 'description', features: 'features', specs: 'details', images: 'photos',
+  const LABELS = { code: 'product code', brand: 'brand', type: 'type', category_id: 'category', tagline: 'short line', description: 'description', features: 'features', specs: 'details', images: 'photos',
     video: 'video', delivery_mode: 'delivery', delivery_time: 'delivery time', requirements_prompt: 'question to the customer', featured: 'featured mark', words: 'Sinhala and Tamil texts' };
   const other = Object.keys(LABELS).filter((k) => String(a.p[k] ?? '') !== String(b.p[k] ?? ''));
   if (other.length) await log({ kind: 'products', what: `Changed ${name}`, now: other.map((k) => LABELS[k]).join(', ') });
@@ -1506,13 +1531,31 @@ route('POST', '/api/admin/products/demo', { role: 'admin' }, async ({ log }) => 
   return { added, count: added.length };
 });
 
+// Gloma's own products (backend/src/gloma.js): what is not in the store yet, and the button that adds it.
+route('GET', '/api/admin/products/gloma', { role: 'admin' }, async () => (await gloma.plan(db)).map(({ g, id, todo }) => ({
+  id, todo, name: g.name, hidden: g.hidden || '',
+  plans: g.plans.map(([name, , billing, price, commission_type, commission_value, on]) => ({ name, billing, price, commission_type, commission_value, active: !!on })),
+})));
+route('POST', '/api/admin/products/gloma', { role: 'admin' }, async ({ log }) => {
+  const { before, done } = await tx(async () => {
+    const fix = (await gloma.plan(db)).find((x) => x.todo === 'fix');
+    return { before: fix && await productSnapshot(fix.id), done: await gloma.apply(db, NOW) };
+  });
+  for (const d of done) {
+    if (d.todo === 'fix') await logProduct(log, before, await productSnapshot(d.id));
+    else await log({ kind: 'products', what: `Added the product ${d.name}`, now: 'From the Gloma list' });
+  }
+  return { count: done.length };
+});
+
 route('POST', '/api/admin/products', { role: 'admin' }, async ({ body, log }) => {
   const d = productInput(body);
   const out = await tx(async () => {
+    await freeCode(d.code);
     const info = await db.prepare(`INSERT INTO products (name, brand, type, category_id, tagline, description, features, specs, images, video,
-      delivery_mode, delivery_time, requirements_prompt, featured, active, words) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+      delivery_mode, delivery_time, requirements_prompt, featured, active, words, code) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
       .run(d.name, d.brand, d.type, d.category_id, d.tagline, d.description, d.features, d.specs, d.images, d.video,
-        d.delivery_mode, d.delivery_time, d.requirements_prompt, d.featured, d.active, d.words || '{}');
+        d.delivery_mode, d.delivery_time, d.requirements_prompt, d.featured, d.active, d.words || '{}', d.code || '');
     const id = Number(info.lastInsertRowid);
     await savePlans(id, d.plans);
     return { id };
@@ -1526,10 +1569,11 @@ route('PUT', '/api/admin/products/:id', { role: 'admin' }, async ({ body, params
   const id = Number(params.id);
   const before = await productSnapshot(id);
   await tx(async () => {
+    await freeCode(d.code, id);
     const r = await db.prepare(`UPDATE products SET name=?, brand=?, type=?, category_id=?, tagline=?, description=?, features=?, specs=?, images=?,
-      video=?, delivery_mode=?, delivery_time=?, requirements_prompt=?, featured=?, active=?, words=COALESCE(?, words), updated_at=${NOW} WHERE id=?`)
+      video=?, delivery_mode=?, delivery_time=?, requirements_prompt=?, featured=?, active=?, words=COALESCE(?, words), code=COALESCE(?, code), updated_at=${NOW} WHERE id=?`)
       .run(d.name, d.brand, d.type, d.category_id, d.tagline, d.description, d.features, d.specs, d.images, d.video,
-        d.delivery_mode, d.delivery_time, d.requirements_prompt, d.featured, d.active, d.words, id);
+        d.delivery_mode, d.delivery_time, d.requirements_prompt, d.featured, d.active, d.words, d.code, id);
     if (!r.changes) throw new HttpError(404, 'Product not found');
     await savePlans(id, d.plans);
   });
@@ -1620,7 +1664,7 @@ route('POST', '/api/admin/upload-video', { role: 'admin', raw: true, bodyLimit: 
 });
 
 // ---------------------------------------------------------------- admin: categories
-const ICONS = ['palette', 'film', 'briefcase', 'globe', 'grid', 'code', 'key', 'book', 'music', 'camera', 'laptop', 'phone', 'gamepad', 'box'];
+const ICONS = ['palette', 'sparkle', 'film', 'briefcase', 'globe', 'grid', 'code', 'key', 'book', 'music', 'camera', 'laptop', 'phone', 'gamepad', 'box'];
 function slugify(s) { return s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'category'; }
 
 route('GET', '/api/admin/categories', { role: 'admin' }, async () =>
@@ -2207,7 +2251,7 @@ route('GET', '/api/admin/agents/:id/plans', { role: 'admin' }, async ({ params }
   if (!a) throw new HttpError(404, 'Agent not found');
   const ovs = await overridesFor(a.id);
   return (await db.prepare(`SELECT pl.*, p.name AS product_name, p.active AS product_active FROM plans pl JOIN products p ON p.id = pl.product_id
-      ORDER BY p.name, pl.sort, pl.id`).all()).map((pl) => {
+      WHERE pl.billing <> 'ask' ORDER BY p.name, pl.sort, pl.id`).all()).map((pl) => {
     const ov = ovs.get(pl.id) || null;
     const base = priceFor(pl, { commission_rate: a.commission_rate }, null);
     const eff = priceFor(pl, a, ov);

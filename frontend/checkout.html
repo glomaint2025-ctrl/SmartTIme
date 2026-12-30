@@ -115,7 +115,7 @@
     if (!lines.length) return emptyView();
     const t = TN.orderTotals(lines);
     $('#miniItems').innerHTML = lines.map(({ p, plan, qty }) => `<div class="mini-item"><div style="position:relative">${TN.media(p)}<span class="qb">${qty}</span></div>
-      <span class="name">${esc(p.name)}<br><span class="small muted" style="font-weight:500">${esc(plan.name)}</span></span><b class="tnum small">${money(plan.price * qty)}</b></div>`).join('');
+      <span class="name">${esc(p.name)}<br><span class="small muted" style="font-weight:500">${esc(plan.name)}</span>${['month', 'year'].includes(plan.billing) ? `<br><span class="small muted" style="font-weight:500">1 ${plan.billing}</span>` : ''}</span><b class="tnum small">${money(plan.price * qty)}</b></div>`).join('');
     $('#sums').innerHTML = `<div class="sum-row total" style="border:0;padding:0"><span>Total to pay</span><span class="tnum">${money(t.total)}</span></div>`;
     $('#placeBtn').textContent = `Place order · ${money(t.total)}`;
   }
