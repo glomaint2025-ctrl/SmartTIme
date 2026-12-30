@@ -1971,6 +1971,12 @@
     const failed = [r.email_error && `The email failed: ${r.email_error}.`, r.sms_error && `The SMS failed: ${r.sms_error}.`].filter(Boolean);
     toast(`${start}. ${sent.length ? `Sent: ${sent.join(' and ')}.` : failed.length ? '' : 'Share the password with them. They change it when they first sign in.'} ${failed.join(' ')}`.trim(), failed.length ? 'error' : undefined);
   };
+  // How many SMS a message costs: the same sum as parts() in backend/src/sms.js and smsLetter() in backend/server.js.
+  const smsParts = (si, t) => Math.min(...[...(si.signs || []).map((sign) => `${si.store || ''}${t}${sign && `\n${sign}`}`), t].map((x) => {
+    const plain = !/[^\n\r\x20-\x5f\x61-\x7e]/.test(x);
+    const n = x.length + (plain ? (x.match(/[[\]\\^{}|~]/g) || []).length : 0);
+    return n <= (plain ? 160 : 70) ? 1 : Math.ceil(n / (plain ? 153 : 67));
+  }));
   // Send one agent their sign-in details or a message, by email, SMS or both.
   async function sendForm(a) {
     const [mi, si] = await Promise.all([getMail(), getSms()]);
@@ -1993,9 +1999,8 @@
       const own = kind.value === 'own';
       $('#snown', m.el).hidden = !own; $('#snsign', m.el).hidden = own;
       const n = text.value.trim().length; const plain = !/[^\n\r\x20-\x5f\x61-\x7e]/.test(text.value); const max = sm.checked ? 480 : 2000;
-      const all = n + (si.sign || '').length; // the company name and number go under it
-      const parts = all <= (plain ? 160 : 70) ? 1 : Math.ceil(all / (plain ? 153 : 67));
-      $('#snn', m.el).textContent = `${n} of ${max} characters.${sm.checked ? ` Costs ${parts} SMS${si.sign ? ' with your company name and address' : ''}.${plain ? '' : ' Sinhala, Tamil and special letters use more.'}` : ''}`;
+      const parts = smsParts(si, text.value.trim());
+      $('#snn', m.el).textContent = `${n} of ${max} characters.${sm.checked ? ` Costs ${parts} SMS${(si.signs || [])[0] ? ', with your company name and number if they fit' : ''}.${plain ? '' : ' Sinhala, Tamil and special letters use more.'}` : ''}`;
       $('#snok', m.el).disabled = !em.checked && !sm.checked;
     };
     $('#snf', m.el).addEventListener('input', draw); draw();
@@ -2041,8 +2046,7 @@
     const plain = () => !/[^\n\r\x20-\x5f\x61-\x7e]/.test(g('#alt').value);
     const picked = () => everyone.filter((a) => !g('#alw').value || a.level === Number(g('#alw').value));
     const smsCount = () => {
-      const n = g('#alt').value.trim().length + (si.sign || '').length;
-      const parts = g('#alk').value === 'signin' ? ((si.sign || '').length > 135 ? 3 : 2) : n <= (plain() ? 160 : 70) ? 1 : Math.ceil(n / (plain() ? 153 : 67));
+      const parts = g('#alk').value === 'signin' ? 1 : smsParts(si, g('#alt').value.trim());
       return parts * picked().filter(hasMobile).length;
     };
     const draw = () => {
@@ -3029,7 +3033,7 @@
         <div class="grid-2">${field('WhatsApp number', `<input class="input" name="whatsapp" value="${esc(s.whatsapp)}" placeholder="94771234567">`, '(with country code)')}
           ${field('Hotline', `<input class="input" name="hotline" value="${esc(s.hotline)}" placeholder="011 234 5678">`)}</div>
         <div class="card" style="padding:16px"><h3 style="margin-bottom:6px">Name under emails and SMS</h3>
-          <p class="small muted" style="margin:0 0 12px">These lines go at the end of every email and SMS (not the phone codes). Leave one empty to leave it out. Write them in English: a line in Sinhala or Tamil is left out of the SMS.</p>
+          <p class="small muted" style="margin:0 0 12px">These lines go at the end of every email. An SMS has only the company name and the number, so it costs one SMS. Leave one empty to leave it out. Write them in English: a line in Sinhala or Tamil is left out of the SMS.</p>
           <div class="grid-2">${field('Company name', `<input class="input" name="company" value="${esc(s.company)}" maxlength="60">`)}
             ${field('Contact number', `<input class="input" name="contact_phone" value="${esc(s.contact_phone)}" maxlength="30">`)}</div>
           <div style="margin-top:12px">${field('Address', `<textarea class="textarea" name="address" rows="2" maxlength="120" style="min-height:0" placeholder="No. 1, Main Street,&#10;Colombo">${esc(s.address)}</textarea>`)}</div></div>

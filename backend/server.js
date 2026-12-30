@@ -971,9 +971,8 @@ async function orderSms(orderId) {
     if (!mobile) return { sent: false, error: 'The customer has no Sri Lankan mobile number' };
     const total = `${(await getSettings()).currency || 'Rs.'} ${Number(o.total || 0).toLocaleString('en-US')}`;
     const link = `${mail.siteUrl()}/order?no=${encodeURIComponent(o.order_no)}&t=${o.token}`;
-    const write = (url) => smsLetter([`Your order ${o.order_no} is confirmed.`, `Payment received: ${total}`, 'See your order, no sign-in needed:', url].join('\n'));
-    const full = await write(link);
-    return await sms.sendSms(mobile, full.length <= 306 ? full : await write(link.replace(/^https?:\/\//, '')));
+    const said = `Order ${o.order_no} confirmed, ${plainSms(total) ? total : Number(o.total || 0).toLocaleString('en-US')} paid.`;
+    return await sms.sendSms(mobile, await smsLetter(`${said}\n${link}`, `${said}\n${noHttps(link)}`));
   } catch (e) {
     console.error('Order SMS failed:', e.message);
     return { sent: false, error: 'The SMS could not be sent' };
@@ -1952,6 +1951,7 @@ async function sendReminder(sub) {
   const day = remind.dayText(sub.next_at);
   const late = sub.next_at < localNow().slice(0, 10);
   const is = late ? 'was due on' : 'is due on';
+  const shortDay = new Date(`${sub.next_at}T00:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
   const contact = s.whatsapp ? `WhatsApp +${s.whatsapp.replace(/^0/, '94')}` : s.contact_phone || s.hotline || '';
   const how = `Pay by bank transfer, write ${first.order_no} as the reference, and send us the slip${contact ? ` (${contact})` : ''}.`;
   const mobile = lkMobile(sub.phone);
@@ -1968,9 +1968,12 @@ async function sendReminder(sub) {
   };
   const text = async () => {
     // Letters that are not in the SMS alphabet would make it cost more, so those names are left out.
-    const write = (bank) => smsLetter([`Your payment for ${plainSms(plan) ? plan : 'your plan'} ${is} ${day}.`, `Amount: ${plainSms(amount) ? amount : `Rs. ${Number(sub.price).toLocaleString('en-US')}`}`, `Reference: ${first.order_no}`, bank, 'Already paid? Ignore this message.'].filter(Boolean).join('\n'));
-    const full = await write(plainSms(s.bank_details || '') && s.bank_details ? `Bank: ${s.bank_details.replace(/\s*\n\s*/g, ', ')}` : '');
-    return sms.sendSms(mobile, full.length <= 459 ? full : await write(byMail ? 'The bank details are in our email.' : 'Call us for the bank details.'));
+    const cost = plainSms(amount) ? amount : `Rs. ${Number(sub.price).toLocaleString('en-US')}`;
+    const bank = plainSms(s.bank_details || '') && s.bank_details ? `Bank: ${s.bank_details.replace(/\s*\n\s*/g, ', ')}` : '';
+    const other = byMail ? 'Bank details: see our email' : 'Call us for the bank details';
+    const names = [...new Set([plainSms(plan) ? plan : 'your plan', 'your plan'])];
+    const ways = names.flatMap((name) => [bank, other].filter(Boolean).map((b) => `${cost} for ${name} ${is} ${shortDay}.\n${b}\nReference: ${first.order_no}`));
+    return sms.sendSms(mobile, await smsLetter(...ways));
   };
   const [em, sm] = await Promise.all([byMail ? email() : null, bySms ? text() : null]);
   const errors = [em && !em.sent && `Email: ${em.error}`, sm && !sm.sent && `SMS: ${sm.error}`].filter(Boolean);
@@ -2400,22 +2403,30 @@ function invitePassword(body, phone = '') {
   }
   return { pw, invite, bySms, tempPw: invite ? pw : '', mustChange };
 }
-// The SMS with an agent's sign-in details: email, temporary password and agent code, one on each line, and the filled-in link.
+// The SMS with an agent's sign-in details: email (if there is room), temporary password and agent code, one on each line, and the filled-in link.
 // Whoever holds this phone can sign in with it, so the number has to be right.
 async function signInSms(u, pw, first) {
-  const intro = first ? 'Your agent account is approved.' : 'Here are your new sign-in details.';
-  const rows = [`Email: ${u.email}`, `Password: ${pw}`, ...(u.agent_code ? [`Agent code: ${u.agent_code}`] : [])];
-  const write = async (link) => smsLetter([intro, ...rows, '', 'Sign in:', link].join('\n'));
-  const full = await write(signInLink(u, pw));
-  // Two SMS hold 306 characters. https:// is left out when it would cost a third one.
-  return sms.sendSms(lkMobile(u.phone), full.length <= 306 ? full : await write(signInLink(u, pw).replace(/^https?:\/\//, '')));
+  // The link already holds the email, so that line is the first to go when one SMS is too small.
+  const write = (email, link) => [first ? 'Agent account approved.' : 'New sign-in details.', ...(email ? [`Email: ${u.email}`] : []), `Password: ${pw}`, ...(u.agent_code ? [`Agent code: ${u.agent_code}`] : []), link].join('\n');
+  const link = signInLink(u, pw);
+  return sms.sendSms(lkMobile(u.phone), await smsLetter(write(true, link), write(false, link), write(false, noHttps(link)), write(false, noHttps(`${mail.siteUrl()}/login`))));
 }
-const plainSms = (t) => /^[\n\r\x20-\x5f\x61-\x7e]*$/.test(t);
-// Every SMS except the phone codes: the store's name, the message, then the company name, address and phone.
-async function smsLetter(text) {
-  const store = await storeName();
-  const by = (await mail.signedBy()).filter(plainSms);
-  return [...(plainSms(store) ? [store] : []), text, ...(by.length ? [by.join('\n')] : [])].join('\n\n');
+const plainSms = sms.plain;
+const noHttps = (url) => url.replace(/^https?:\/\//, '');
+// What goes around the text of an SMS: the store's name before it, and the company with its phone number after it.
+async function smsFrame() {
+  const s = await getSettings();
+  const store = s.store_name || 'Store';
+  const company = String(s.company || '').replace(/[\s,]*(\(?\s*(pvt|private)\.?\s*\)?)?[\s.]*\b(ltd|limited)\b\.?\s*$/i, '').trim();
+  const tel = lkMobile(s.contact_phone) ? `0${lkMobile(s.contact_phone)}` : String(s.contact_phone || '').replace(/\s+/g, '');
+  return { store: plainSms(store) ? `${store}: ` : '', signs: [...new Set([[company, tel].filter(Boolean).join(' '), tel && `Tel ${tel}`, ''])].filter(plainSms) };
+}
+// Every SMS except the phone codes goes through here and should cost one SMS (160 letters). Give the same text in one or more
+// ways, the best first. When it is too long, the company name goes first, then the shorter ways, then the phone number.
+async function smsLetter(...ways) {
+  const { store, signs } = await smsFrame();
+  const all = [signs.filter(Boolean), ['']].flatMap((group) => ways.flatMap((t) => group.map((sign) => `${store}${t}${sign && `\n${sign}`}`)));
+  return sms.cheapest([...all, ...ways]);
 }
 async function approvedSms(id, bySms, pw) {
   if (!bySms) return {};
@@ -2689,7 +2700,7 @@ route('POST', '/api/admin/admins', { role: 'admin' }, async ({ body, log }) => {
 route('GET', '/api/admin/mail', { role: 'admin' }, async () => ({ ...mail.mailStatus(), site_url: mail.siteUrl() }));
 
 // SMS settings: is Dialog connected?
-route('GET', '/api/admin/sms', { role: 'admin' }, async () => ({ ...sms.smsStatus(), sign: await smsLetter('') }));
+route('GET', '/api/admin/sms', { role: 'admin' }, async () => ({ ...sms.smsStatus(), store: (await smsFrame()).store, signs: (await smsFrame()).signs }));
 
 route('PUT', '/api/admin/admins/:id', { role: 'admin' }, async ({ body, params, user, req, log }) => {
   const id = Number(params.id);

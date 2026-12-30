@@ -47,4 +47,14 @@ async function sendSms(mobile, text) {
   }
 }
 
-module.exports = { smsStatus, sendSms };
+// Dialog charges for each part: 160 letters in plain English (153 when there are more parts), 70 (67) with Sinhala, Tamil or emoji.
+const plain = (t) => /^[\n\r\x20-\x5f\x61-\x7e]*$/.test(t);
+function parts(t) {
+  const [one, more] = plain(t) ? [160, 153] : [70, 67];
+  const n = t.length + (plain(t) ? (t.match(/[[\]\\^{}|~]/g) || []).length : 0); // these letters count twice
+  return n <= one ? 1 : Math.ceil(n / more);
+}
+// The same message written in several ways, the best one first: the first that costs the fewest SMS.
+const cheapest = (ways) => { const least = Math.min(...ways.map(parts)); return ways.find((t) => parts(t) === least); };
+
+module.exports = { smsStatus, sendSms, plain, parts, cheapest };
