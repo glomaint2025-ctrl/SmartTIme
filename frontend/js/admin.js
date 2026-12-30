@@ -65,12 +65,13 @@
       { key: 'orders', label: 'Orders', icon: 'receipt' },
       { key: 'products', label: 'Products', icon: 'tag' },
       { key: 'agents', label: 'Agents', icon: 'users' },
+      { key: 'districts', label: 'Districts', icon: 'pin', title: 'District network' },
       { key: 'messages', label: 'Messages', icon: 'chat' },
       { key: 'payouts', label: 'Payouts', icon: 'wallet', title: 'Agent payouts' },
       { key: 'settings', label: 'Settings', icon: 'settings', title: 'Store settings' },
       { key: 'security', label: 'Security', icon: 'shield' },
     ],
-    onRoute: (key, view) => ({ overview, orders, products, agents, messages: messagesView, payouts, categories, settings: settingsView, security: (el) => security.view(el) }[key](view)),
+    onRoute: (key, view) => ({ overview, orders, products, agents, messages: messagesView, payouts, categories, settings: settingsView, security: (el) => security.view(el), districts: (el) => districts.view(el) }[key](view)),
   });
 
   async function refreshBadges(range) {
@@ -83,6 +84,8 @@
   }
   // The Security page is in admin-security.js. dateSpan and the CSV helper are defined below.
   const security = TN.security({ shell, dateSpan: (...a) => dateSpan(...a), datePresets: () => DATE_PRESETS, downloadCsv: (...a) => downloadCsv(...a) });
+  // The Districts page (map and district teams) is in admin-districts.js.
+  const districts = TN.districts({ shell, dateSpan: (...a) => dateSpan(...a), datePresets: () => DATE_PRESETS, openAgent: (code) => goSearch('agents', code), approve: (...a) => approveAgent(...a) });
   refreshBadges();
 
   const waPhone = (p) => { let d = String(p || '').replace(/\D/g, ''); if (d.startsWith('0')) d = '94' + d.slice(1); return d; };
@@ -1373,6 +1376,37 @@
     return { people: ds.length, orders: ds.reduce((s, x) => s + x.orders, 0), sales: ds.reduce((s, x) => s + x.sales, 0) };
   }
 
+  // Approve someone. A person who applied by themselves becomes the District Manager, or goes under the leader chosen here.
+  async function approveAgent(r, all, onDone) {
+    const [mi, si] = await Promise.all([getMail(), getSms()]);
+    const alone = r.level === 1;
+    const manager = alone && all.find((a) => a.level === 1 && a.status === 'active' && a.district === r.district && a.id !== r.id);
+    const leaders = alone ? all.filter((a) => a.id !== r.id && a.status === 'active' && a.team_limit > a.team_size)
+      .sort((x, y) => (y.district === r.district) - (x.district === r.district) || x.level - y.level || x.name.localeCompare(y.name)) : [];
+    const opt = (a) => `<option value="${a.id}">${a.level === 1 ? 'Sub-agent' : 'Sub-sub-agent'} under ${esc(a.name)} (${esc(a.district || 'no district')}, ${a.team_size}/${a.team_limit})</option>`;
+    const m = TN.modal({
+      title: `Approve ${r.name}?`,
+      body: `<div class="form-grid"><p style="margin:0">${esc(r.name)} (${esc(r.email)}) becomes an active agent${r.district ? ` in ${esc(r.district)}` : ''} and can start selling.</p>
+        ${alone ? field('Place', `<select class="select" id="aplace">${manager ? `<option value="">Choose a leader</option>` : `<option value="">District Manager of ${esc(r.district || '(no district)')} (main agent)</option>`}${leaders.map(opt).join('')}</select>`) : ''}
+        ${manager ? `<p class="small muted" style="margin:0">${esc(r.district)} already has a District Manager: ${esc(manager.name)}.</p>` : ''}
+        ${inviteFields(mi, 'them')}${smsCheck(si)}<div class="form-error" id="aperr" hidden></div></div>`,
+      foot: '<button type="button" class="btn ghost" data-close>Cancel</button><button type="button" class="btn primary" id="apok">Approve</button>',
+    });
+    const pw = $('#apw', m.el);
+    if (!mi.configured) { const rnd = new Uint8Array(8); crypto.getRandomValues(rnd); pw.value = Array.from(rnd, (b) => 'abcdefghjkmnpqrstuvwxyz23456789'[b % 31]).join(''); }
+    $('#apok', m.el).onclick = async (ev) => {
+      const btn = ev.currentTarget; const err = $('#aperr', m.el); err.hidden = true;
+      TN.setBusy(btn, true, 'Approving');
+      try {
+        const place = $('#aplace', m.el);
+        const body = { password: pw.value, parent_id: place && place.value ? Number(place.value) : null, send_invite: $('#inv', m.el) ? $('#inv', m.el).checked : false, send_sms: $('#bysms', m.el) ? $('#bysms', m.el).checked : false };
+        const res = await api(`/api/admin/agents/${r.id}/approve`, { method: 'POST', body });
+        sentToast(`${r.name} approved`, res, r.email);
+        m.close(); onDone();
+      } catch (ex) { err.textContent = ex.message; err.hidden = false; TN.setBusy(btn, false); }
+    };
+  }
+
   async function agents(view) {
     shell.actions(`<button class="btn sm ghost" id="sendAll" aria-label="Send to all">${icon('send', 'sm')}<span class="desktop-only">Send to all</span></button><button class="btn sm brand" id="addAgent">${icon('plus', 'sm')}<span class="desktop-only">Add agent</span></button>`);
     let list = await api('/api/admin/agents');
@@ -1459,27 +1493,9 @@
       if (!ap && !rj) return;
       const r = list.find((a) => a.id === Number(ap ? ap.dataset.approve : rj.dataset.reject));
       if (!r) return;
-      const [mi, si] = await Promise.all([getMail(), getSms()]);
-      if (ap) {
-        const m = TN.modal({
-          title: `Approve ${r.name}?`,
-          body: `<div class="form-grid"><p style="margin:0">${esc(r.name)} (${esc(r.email)}) becomes an active ${esc((LEVEL_NAME[r.level] || 'sub-agent').toLowerCase())} and can start selling.</p>
-            ${inviteFields(mi, 'them')}${smsCheck(si)}<div class="form-error" id="aperr" hidden></div></div>`,
-          foot: '<button type="button" class="btn ghost" data-close>Cancel</button><button type="button" class="btn primary" id="apok">Approve</button>',
-        });
-        const pw = $('#apw', m.el);
-        if (!mi.configured) { const rnd = new Uint8Array(8); crypto.getRandomValues(rnd); pw.value = Array.from(rnd, (b) => 'abcdefghjkmnpqrstuvwxyz23456789'[b % 31]).join(''); }
-        $('#apok', m.el).onclick = async (ev) => {
-          const btn = ev.currentTarget; const err = $('#aperr', m.el); err.hidden = true;
-          TN.setBusy(btn, true, 'Approving');
-          try {
-            const body = { password: pw.value, send_invite: $('#inv', m.el) ? $('#inv', m.el).checked : false, send_sms: $('#bysms', m.el) ? $('#bysms', m.el).checked : false };
-            const res = await api(`/api/admin/agents/${r.id}/approve`, { method: 'POST', body });
-            sentToast(`${r.name} approved`, res, r.email);
-            m.close(); reload();
-          } catch (ex) { err.textContent = ex.message; err.hidden = false; TN.setBusy(btn, false); }
-        };
-      } else {
+      if (ap) { approveAgent(r, list, reload); return; }
+      const mi = await getMail();
+      {
         const m = TN.modal({
           title: `Reject ${r.name}?`,
           body: `<div class="form-grid"><p style="margin:0">The request is removed and no account is made.${mi.configured ? ' The agent who asked gets an email.' : ''}</p>
@@ -1605,8 +1621,7 @@
       if (ap) {
         e.stopPropagation();
         const w = list.find((x) => x.id === Number(ap.dataset.approve));
-        try { const res = await api(`/api/admin/agents/${w.id}`, { method: 'PUT', body: { status: 'active' } }); sentToast(`${w.name} approved`, res, w.email); await reload(); }
-        catch (ex) { toast(ex.message, 'error'); }
+        approveAgent(w, list, reload);
         return;
       }
       const sd = e.target.closest('[data-send]');
@@ -1794,7 +1809,7 @@
     const m = TN.modal({
       title: 'Add agent',
       body: `<div class="form-grid">
-        ${field('Team / Role', `<select class="select" id="apar"><option value="">Main agent (no upline)</option>${uplines.map((a) => `<option value="${a.id}">Sub-agent under ${esc(a.name)} (${a.level === 1 ? 'Main' : 'Sub'} · ${a.team_size}/${a.team_limit})</option>`).join('')}</select>`)}
+        ${field('Team / Role', `<select class="select" id="apar"><option value="">Main agent (District Manager, one for each district)</option>${uplines.map((a) => `<option value="${a.id}">Sub-agent under ${esc(a.name)} (${a.level === 1 ? 'Main' : 'Sub'} · ${a.team_size}/${a.team_limit})</option>`).join('')}</select>`)}
         <div class="grid-2">${field('Full name', '<input class="input" id="an">')}${field('Mobile number', '<input class="input" id="ap" type="tel">')}</div>
         ${field('Email', '<input class="input" id="ae" type="email" autocomplete="off">', '(they sign in with it)')}
         <div class="grid-2">${field('District', `<select class="select" id="ad">${districtOptions('')}</select>`)}${field('City / town', '<input class="input" id="ac">')}</div>

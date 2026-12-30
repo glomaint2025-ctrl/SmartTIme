@@ -5,7 +5,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { db, tx, init, sqlTime, hashPassword, verifyPassword, newAgentCode, getSettings, ROOT } = require('./src/db');
 const { saveFile, fileInfo, fileChunk, UPLOAD_DIR, storageWhere } = require('./src/storage');
-const { cleanDistrict, districtFromCity } = require('./src/districts');
+const { DISTRICTS, cleanDistrict, districtFromCity } = require('./src/districts');
 const mail = require('./src/mail');
 const sms = require('./src/sms');
 const robot = require('./src/robot');
@@ -299,10 +299,37 @@ async function cannotAddSub(parent) {
   if (n >= limit) return `This team is full (${n} of ${limit} sub-agents)`;
   return null;
 }
+// ---- District Managers: a main agent (level 1) is the manager of their district, and each district has one active manager.
+// Call these inside tx(): it lets one request in at a time, so two approvals at the same moment cannot both pass.
+const managerOf = (district, exceptId = 0) => db.prepare(`SELECT * FROM users WHERE role = 'agent' AND level = 1 AND status = 'active' AND district = ? AND id <> ? ORDER BY id LIMIT 1`).get(district, exceptId);
+async function checkManager(district, exceptId = 0) {
+  if (!district) throw bad('Choose a district. A main agent is the District Manager of their district.');
+  const m = await managerOf(district, exceptId);
+  if (m) throw bad(`${district} already has a District Manager: ${m.name} (${m.agent_code}). Put this person under a leader, or change the manager on the Districts page.`);
+}
+// Moves an agent, with everyone below them, under a new leader (null = they become a main agent). Saved orders keep their commissions.
+async function moveAgent(a, parent) {
+  const kids = await db.prepare("SELECT id FROM users WHERE parent_id = ? AND role = 'agent'").all(a.id);
+  const deeper = kids.length ? (await db.prepare("SELECT COUNT(*) n FROM users WHERE parent_id = ANY(?) AND role = 'agent'").get(kids.map((k) => k.id))).n : 0;
+  const level = parent ? parent.level + 1 : 1;
+  if (parent) {
+    if (parent.id === a.id || parent.parent_id === a.id || (await agentRow(parent.parent_id))?.parent_id === a.id) throw bad('A person cannot be under themselves or under their own team');
+    if (parent.id === a.parent_id) throw bad(`${a.name} is already under ${parent.name}`);
+    const why = await cannotAddSub(parent);
+    if (why) throw bad(why);
+    if (level + (deeper ? 2 : kids.length ? 1 : 0) > 3) throw bad(`${a.name} has a team, and it would be too deep there. Move their team first.`);
+  }
+  await db.prepare('UPDATE users SET parent_id = ?, level = ? WHERE id = ?').run(parent ? parent.id : null, level, a.id);
+  if (kids.length) {
+    await db.prepare('UPDATE users SET level = ? WHERE id = ANY(?)').run(level + 1, kids.map((k) => k.id));
+    if (deeper) await db.prepare('UPDATE users SET level = ? WHERE parent_id = ANY(?)').run(level + 2, kids.map((k) => k.id));
+  }
+  return level;
+}
 async function createAgent({ name, email, phone, city, district = '', password, parent, status, commission_rate = null, must_change_password = 0 }) {
   return tx(async () => {
     if (await db.prepare('SELECT 1 FROM users WHERE lower(email) = lower(?)').get(email)) throw bad('An account with this email already exists');
-    if (parent) { const why = await cannotAddSub(parent); if (why) throw bad(why); }
+    if (parent) { const why = await cannotAddSub(parent); if (why) throw bad(why); } else if (status === 'active') await checkManager(district || districtFromCity(city));
     const info = await db.prepare(`INSERT INTO users (role, name, email, phone, city, district, password_hash, status, agent_code, commission_rate, parent_id, level, must_change_password)
       VALUES ('agent',?,?,?,?,?,?,?,?,?,?,?,?)`).run(name, email, phone, city, district || districtFromCity(city), hashPassword(password), status, await newAgentCode(), commission_rate,
       parent ? parent.id : null, parent ? parent.level + 1 : 1, must_change_password ? 1 : 0);
@@ -1894,10 +1921,18 @@ route('POST', '/api/admin/agents/:id/approve', { role: 'admin' }, async ({ param
   if (!a) throw new HttpError(404, 'Agent not found');
   if (a.status !== 'pending') throw bad('This agent is already approved');
   const { pw, invite, bySms, tempPw } = invitePassword(body, a.phone);
-  await db.prepare("UPDATE users SET status = 'active', request_note = '', password_hash = ?, must_change_password = 1 WHERE id = ?").run(hashPassword(pw), a.id);
+  // Somebody who applied by themselves becomes the District Manager, or goes under the leader chosen here.
+  const leader = body.parent_id ? await agentRow(int(body.parent_id, { min: 1, name: 'Leader' })) : null;
+  if (body.parent_id && !leader) throw bad('Leader not found');
+  const hash = hashPassword(pw);
+  await tx(async () => {
+    if (leader && leader.id !== a.parent_id) await moveAgent(a, leader); else if (a.level === 1) await checkManager(a.district, a.id);
+    const done = await db.prepare("UPDATE users SET status = 'active', request_note = '', password_hash = ?, must_change_password = 1 WHERE id = ? AND status = 'pending'").run(hash, a.id);
+    if (!done.changes) throw bad('This agent is already approved');
+  });
   const out = { ...(await inviteResult(a.id, invite, tempPw)), ...(await approvedSms(a.id, bySms, pw)) };
-  await log({ kind: 'users', what: `Approved ${a.name}`, old: 'Waiting', now: 'Active' });
-  await tellLeader(a, true);
+  await log({ kind: 'users', what: `Approved ${a.name}${leader ? `, under ${leader.name}` : a.level === 1 ? `, District Manager of ${a.district}` : ''}`, old: 'Waiting', now: 'Active' });
+  await tellLeader(leader ? { ...a, parent_id: leader.id } : a, true);
   return { ok: true, ...out };
 });
 route('POST', '/api/admin/agents/:id/reject', { role: 'admin' }, async ({ params, body, log }) => {
@@ -1987,7 +2022,10 @@ route('PUT', '/api/admin/agents/:id', { role: 'admin' }, async ({ body, params, 
   // The agent signs in with this email, so a typo can be fixed here.
   const email = body.email !== undefined ? cleanEmail(body.email) : a.email;
   await emailFree(email, id);
-  await db.prepare('UPDATE users SET status=?, name=?, email=?, phone=?, city=?, district=?, commission_rate=?, bank_details=? WHERE id=?').run(status, name, email, phone, city, district, rate, bank, id);
+  await tx(async () => {
+    if (a.level === 1 && status === 'active' && (a.status !== 'active' || district !== a.district)) await checkManager(district, id);
+    await db.prepare('UPDATE users SET status=?, name=?, email=?, phone=?, city=?, district=?, commission_rate=?, bank_details=? WHERE id=?').run(status, name, email, phone, city, district, rate, bank, id);
+  });
   if (status !== a.status) {
     await log({ kind: 'users', what: `${status === 'suspended' ? 'Suspended' : a.status === 'pending' ? 'Approved' : status === 'active' ? 'Allowed again:' : 'Changed the status of'} ${name}`,
       old: ACCOUNT_STATUS[a.status], now: ACCOUNT_STATUS[status], level: status === 'suspended' ? 'warn' : '' });
@@ -2008,6 +2046,85 @@ route('PUT', '/api/admin/agents/:id', { role: 'admin' }, async ({ body, params, 
     await tellLeader(a, true);
     return { ok: true, ...out };
   }
+  return { ok: true };
+});
+
+// ---------------------------------------------------------------- admin: districts
+// Roles by level: 1 = District Manager (main agent), 2 = Business Agent, 3 = Sales Partner. A person counts in their own district.
+// What the map shows: full = the whole 1 + 10 + 50 team is active, active = has a manager, pending = applications waiting,
+// agents = people who sell but no manager, vacant = nobody.
+const districtState = (d, cap) => (d.managers ? (d.agents >= cap.agents && d.partners >= cap.partners ? 'full' : 'active') : d.pending ? 'pending' : d.agents + d.partners ? 'agents' : 'vacant');
+// Sales are paid orders of agents in that district, in the chosen dates. Commission to pay is everything earned and not paid yet.
+async function districtData(query) {
+  const [from, to] = ['from', 'to'].map((k) => (isDay(query.get(k)) ? query.get(k) : ''));
+  const [people, ts, sales] = await Promise.all([
+    db.prepare(`SELECT u.id, u.name, u.agent_code, u.level, u.status, u.district, u.created_at, u.parent_id, p.name parent, p.district parent_district
+      FROM users u LEFT JOIN users p ON p.id = u.parent_id WHERE u.role = 'agent' ORDER BY u.level, u.name`).all(),
+    teamSettings(),
+    db.prepare(`SELECT o.agent_id id, COUNT(*) n, SUM(o.subtotal) s FROM orders o WHERE ${PAID} AND o.agent_id IS NOT NULL
+      AND (? = '' OR substr(o.created_at, 1, 10) >= ?) AND (? = '' OR substr(o.created_at, 1, 10) <= ?) GROUP BY o.agent_id`).all(from, from, to, to),
+  ]);
+  const money = await agentStatsMany(people.map((x) => x.id));
+  const S = new Map(sales.map((x) => [x.id, x]));
+  const cap = { agents: ts.l1, partners: ts.l1 * ts.l2 };
+  for (const x of people) Object.assign(x, { orders: S.get(x.id)?.n || 0, sales: S.get(x.id)?.s || 0, owed: money.get(x.id)?.balance || 0 });
+  const districts = [...DISTRICTS, ''].map((name) => {
+    const all = people.filter((x) => (x.district || '') === name);
+    const on = (level) => all.filter((x) => x.level === level && x.status === 'active').length;
+    const sum = (k) => all.reduce((t, x) => t + x[k], 0);
+    const managers = all.filter((x) => x.level === 1 && x.status === 'active').map((x) => ({ id: x.id, name: x.name, code: x.agent_code }));
+    const d = { name, managers: managers.length, manager: managers, agents: on(2), partners: on(3), pending: all.filter((x) => x.status === 'pending').length,
+      suspended: all.filter((x) => x.status === 'suspended').length, orders: sum('orders'), sales: sum('sales'), owed: sum('owed') };
+    return { ...d, state: name ? districtState(d, cap) : '' };
+  });
+  return { people, cap, districts };
+}
+route('GET', '/api/admin/districts', { role: 'admin' }, async ({ query }) => {
+  const { cap, districts } = await districtData(query);
+  return { cap, districts: districts.filter((d) => d.name), unknown: districts.find((d) => !d.name) };
+});
+route('GET', '/api/admin/districts/:name', { role: 'admin' }, async ({ params, query }) => {
+  const name = params.name === 'none' ? '' : cleanDistrict(decodeURIComponent(params.name));
+  if (!name && params.name !== 'none') throw new HttpError(404, 'District not found');
+  const { people, cap, districts } = await districtData(query);
+  return { cap, ...districts.find((d) => d.name === name), people: people.filter((x) => (x.district || '') === name) };
+});
+
+// Change the District Manager. The new one takes the old one's place and team; the old one takes theirs, so nobody else moves.
+route('POST', '/api/admin/districts/:name/manager', { role: 'admin' }, async ({ params, body, log }) => {
+  const district = cleanDistrict(decodeURIComponent(params.name));
+  if (!district) throw new HttpError(404, 'District not found');
+  const id = int(body.agent_id, { min: 1, name: 'Agent' });
+  const out = await tx(async () => {
+    const a = await agentRow(id);
+    if (!a) throw bad('Agent not found');
+    if (a.status !== 'active') throw bad('Only an active agent can be the District Manager');
+    if (a.district !== district) throw bad(`${a.name} is not in ${district}`);
+    if (a.level === 1) throw bad(`${a.name} is already a District Manager`);
+    const old = await managerOf(district);
+    if (!old) { await moveAgent(a, null); return { a, old: null }; }
+    if ((await db.prepare("SELECT COUNT(*) n FROM users WHERE role = 'agent' AND level = 1 AND status = 'active' AND district = ?").get(district)).n > 1) throw bad(`${district} has more than one manager. Put the others under a leader first.`);
+    // Swap the two places. Only the people directly under each of them get a new leader.
+    const team = async (x) => (await db.prepare("SELECT id FROM users WHERE parent_id = ? AND role = 'agent' AND id <> ?").all(x.id, a.id)).map((k) => k.id);
+    const [ofOld, ofNew] = [await team(old), await team(a)];
+    const set = db.prepare('UPDATE users SET parent_id = ?, level = ? WHERE id = ?');
+    await set.run(null, 1, a.id);
+    await set.run(a.parent_id === old.id ? a.id : a.parent_id, a.level, old.id);
+    if (ofOld.length) await db.prepare('UPDATE users SET parent_id = ? WHERE id = ANY(?)').run(a.id, ofOld);
+    if (ofNew.length) await db.prepare('UPDATE users SET parent_id = ? WHERE id = ANY(?)').run(old.id, ofNew);
+    return { a, old };
+  });
+  await log({ kind: 'users', what: `Changed the District Manager of ${district}`, old: out.old ? out.old.name : 'Nobody', now: out.a.name, level: 'warn' });
+  return { ok: true, old: out.old ? out.old.name : '' };
+});
+// Put an agent, with their team, under another leader.
+route('POST', '/api/admin/agents/:id/move', { role: 'admin' }, async ({ params, body, log }) => {
+  const [a, leader] = [await agentRow(Number(params.id)), await agentRow(int(body.parent_id, { min: 1, name: 'Leader' }))];
+  if (!a) throw new HttpError(404, 'Agent not found');
+  if (!leader) throw bad('Leader not found');
+  const before = await agentRow(a.parent_id);
+  await tx(async () => { await moveAgent(await agentRow(a.id), await agentRow(leader.id)); });
+  await log({ kind: 'users', what: `Moved ${a.name} to another leader`, old: before ? before.name : 'Main agent', now: leader.name, level: 'warn' });
   return { ok: true };
 });
 
