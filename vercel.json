@@ -10,6 +10,9 @@
       }
     }
   },
+  "crons": [
+    { "path": "/api/cron/reminders", "schedule": "30 3 * * *" }
+  ],
   "rewrites": [
     { "source": "/(.*)", "destination": { "service": "technest-shop" } }
   ]

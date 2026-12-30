@@ -712,13 +712,23 @@
   const PLAN_STATE = { overdue: ['Overdue', 'bad'], soon: ['Due soon', 'warn'], active: ['Active', 'ok'], stopped: ['Stopped', ''] };
   let subTab = '';
   async function renewals(view) {
-    const { subs, today, months, cap } = await api('/api/admin/subs');
+    const { subs, today, months, cap, remind } = await api('/api/admin/subs');
     let q = '';
     const every = (x) => (x.billing === 'year' ? 'year' : 'month');
     const live = subs.filter((x) => x.state !== 'stopped');
     const n = (k) => subs.filter((x) => x.state === k).length;
     const late = subs.filter((x) => x.state === 'overdue');
     const TABS = [['', 'All', subs.length], ['overdue', 'Overdue', n('overdue')], ['soon', 'Due in 7 days', n('soon')], ['active', 'Active', n('active')], ['stopped', 'Stopped', n('stopped')]];
+    // Payment reminders: are they on, when did they last go out, and how many wait for today.
+    const off = !remind.when ? 'Payment reminders are off.' : !remind.mail && !remind.sms ? 'Payment reminders cannot be sent: email and SMS are both off.' : !remind.auto ? 'Payment reminders do not go out by themselves yet.' : '';
+    const l = remind.last;
+    const remindBar = `<div class="notice cost-note ${off && remind.when ? 'warn' : ''}" style="margin:0 0 14px">${icon('bell')}<div><b>${off || `Reminders go out ${remind.when} the payment`}</b><div class="small">${off
+      ? `${remind.when && !remind.auto && (remind.mail || remind.sms) ? 'Settings shows how to turn it on. Until then, send them here when some are due.' : 'See Settings.'}`
+      : `By ${[remind.mail && 'email', remind.sms && 'SMS'].filter(Boolean).join(' and ')}, every morning.`}${l ? ` Last time ${TN.fmtDate(l.at)}: ${l.sent} sent${l.failed ? `, ${l.failed} failed` : ''}.` : ''}</div></div>
+      ${remind.when && (remind.mail || remind.sms) && remind.due ? `<button type="button" class="btn sm primary" id="rmAll">Send ${remind.due} now</button>` : off ? '<a class="btn sm ghost" href="#settings">Settings</a>' : ''}</div>`;
+    const canRemind = remind.mail || remind.sms;
+    const told = (x) => (x.state === 'stopped' ? '' : `<div class="small">${x.remind_at === today ? '<span class="muted">Reminded today</span>'
+      : `${x.remind_at ? `<span class="muted">Reminded ${niceDay(x.remind_at)}</span> ` : ''}${canRemind && (x.state === 'soon' || x.state === 'overdue') ? `<button type="button" class="linkish" data-remind="${x.id}">${x.remind_at ? 'Again' : 'Send reminder'}</button>` : ''}`}</div>${x.remind_error ? `<div class="small" style="color:var(--bad)">${esc(x.remind_error)}</div>` : ''}`);
     view.innerHTML = `<div id="subWrap"><div class="stats">
         ${TN.statCard({ label: 'Every month', value: money(live.reduce((t, x) => t + x.price / (x.billing === 'year' ? 12 : 1), 0)), sub: `${live.length} running plan${live.length === 1 ? '' : 's'}`, ic: 'refresh', hl: true })}
         ${TN.statCard({ label: 'Overdue', value: money(late.reduce((t, x) => t + x.price, 0)), sub: `${late.length} plan${late.length === 1 ? '' : 's'}`, ic: 'alert', tone: 'bad' })}
@@ -727,11 +737,11 @@
       </div>
       <div class="chips" id="subTabs" role="tablist" style="margin:16px 0 14px"></div>
       <div class="toolbar"><div class="input-group">${icon('search', 'sm')}<input class="input" id="sq" type="search" placeholder="Customer, phone, product or agent" aria-label="Search plans"></div></div>
-      <div id="subSum"></div><div id="subList"></div>
+      ${remindBar}<div id="subSum"></div><div id="subList"></div>
       <p class="small muted" style="margin:14px 2px 0">${months ? `A renewal pays commission for ${months} months after the first payment.` : 'A renewal always pays commission.'} Change it in Settings, and the rate of each plan in Products.</p></div>`;
     let shown = [];
     const state = (x) => `<span class="badge ${PLAN_STATE[x.state][1]}">${PLAN_STATE[x.state][0]}</span>`;
-    const next = (x) => (x.state === 'stopped' ? `<span class="muted">${niceDay(x.ended_at)}</span><div class="small muted">${esc(x.end_note)}</div>` : `${niceDay(x.next_at)}<div class="small muted">Paid ${x.cycles} ${every(x)}${x.cycles === 1 ? '' : 's'}</div>`);
+    const next = (x) => (x.state === 'stopped' ? `<span class="muted">${niceDay(x.ended_at)}</span><div class="small muted">${esc(x.end_note)}</div>` : `${niceDay(x.next_at)}<div class="small muted">Paid ${x.cycles} ${every(x)}${x.cycles === 1 ? '' : 's'}</div>${told(x)}`);
     const acts = (x) => `<div class="row" style="gap:6px;justify-content:flex-end"><button class="btn sm ${x.state === 'overdue' || x.state === 'soon' ? 'primary' : 'ghost'}" data-pay="${x.id}">${x.state === 'stopped' ? 'Start again' : 'Record payment'}</button>${x.state === 'stopped' ? '' : `<button class="btn sm ghost" data-change="${x.id}">Change plan</button><button class="btn sm ghost" data-stop="${x.id}">Stop</button>`}</div>`;
     const seller = (x) => (x.seller ? `${esc(x.seller)}<div class="small muted">${esc(x.agent_code)}${x.seller_off ? ', suspended' : ''}</div>` : '<span class="muted">-</span>');
     const until = (x) => (x.was_plan && x.state !== 'stopped' ? `<div class="small" style="color:var(--warn)">${esc(x.was_plan)} until the next payment</div>` : '');
@@ -744,7 +754,7 @@
       $('#subList').innerHTML = shown.length ? `<div class="table-wrap d-only"><table class="t"><thead><tr><th>Customer</th><th>Plan</th><th>Sold by</th><th class="num">Price</th><th>Next payment</th><th>Status</th><th></th></tr></thead><tbody>
           ${shown.map((x) => `<tr><td><b>${esc(x.customer_name)}</b><div class="small muted">${esc(x.phone)}</div></td><td>${plan(x)}</td><td>${seller(x)}</td><td class="num"><b>${money(x.price)}</b><div class="small muted">every ${every(x)}</div></td><td>${next(x)}</td><td>${state(x)}</td><td class="num">${acts(x)}</td></tr>`).join('')}</tbody></table></div>
         <div class="m-list m-only">${shown.map((x) => `<div class="m-item" style="flex-wrap:wrap"><div class="grow"><b>${esc(x.customer_name)}</b><small>${esc(x.product_name)} &middot; ${esc(x.plan_name.replace(/, 1 (month|year)$/, ''))}</small><small style="display:block">${x.state === 'stopped' ? `Stopped ${niceDay(x.ended_at)}` : `Next payment ${niceDay(x.next_at)}`}${x.seller ? ` &middot; ${esc(x.seller)}` : ''}</small>${until(x)}</div>
-          <div class="end"><b class="tnum">${money(x.price)}</b><div style="margin-top:6px">${state(x)}</div></div><div style="flex-basis:100%">${acts(x)}</div></div>`).join('')}</div>`
+          <div class="end"><b class="tnum">${money(x.price)}</b><div style="margin-top:6px">${state(x)}</div></div><div style="flex-basis:100%;display:grid;gap:8px">${told(x)}${acts(x)}</div></div>`).join('')}</div>`
         : `<div class="empty card"><div class="ei">${icon('refresh', 'lg')}</div><b>No plans here</b>${subs.length ? 'Try another tab or search.' : 'When a customer pays for a monthly or yearly plan, it shows here.'}</div>`;
     };
     function payForm(x) {
@@ -833,7 +843,16 @@
     $('#subWrap').addEventListener('click', (e) => {
       const hit = (k) => e.target.closest(`[data-${k}]`);
       const of = (k) => subs.find((x) => x.id === Number(hit(k).dataset[k]));
-      if (hit('tab')) { subTab = hit('tab').dataset.tab; draw(); }
+      const rm = e.target.closest('#rmAll') || hit('remind');
+      if (rm) {
+        TN.setBusy(rm, true, 'Sending...');
+        const one = rm.id !== 'rmAll';
+        api(`/api/admin/subs/${one ? `${rm.dataset.remind}/` : ''}remind`, { method: 'POST', body: {} }).then((r) => {
+          toast(one ? `Reminder sent to ${r.who} by ${[r.email && 'email', r.sms && 'SMS'].filter(Boolean).join(' and ')}.${r.error ? ` ${r.error}.` : ''}`
+            : `${r.sent} reminder${r.sent === 1 ? '' : 's'} sent.${r.failed ? ` ${r.failed} failed.` : ''}${r.left ? ` ${r.left} left, press again.` : ''}`, r.error || r.failed ? 'error' : undefined);
+          shell.refresh();
+        }).catch((ex) => { toast(ex.message, 'error'); TN.setBusy(rm, false); });
+      } else if (hit('tab')) { subTab = hit('tab').dataset.tab; draw(); }
       else if (hit('pay')) payForm(of('pay'));
       else if (hit('change')) changeForm(of('change'));
       else if (hit('stop')) {
@@ -3034,6 +3053,10 @@
           <div class="grid-2" style="margin-top:12px">${field('Most commission of a sale, %', `<input class="input" name="comm_cap_first" type="number" min="0" max="100" step="0.5" value="${esc(s.comm_cap_first)}">`, '(of the price less your cost, 0 = no limit)')}
             ${field('Most commission of a renewal, %', `<input class="input" name="comm_cap_renew" type="number" min="0" max="100" step="0.5" value="${esc(s.comm_cap_renew)}">`, '(of the price less your cost, 0 = no limit)')}</div>
           <p class="small muted" style="margin:10px 0 0" id="capEx"></p></div>
+        <div class="card" id="remindSet" style="padding:16px"><h3 style="margin-bottom:10px">Payment reminders</h3>
+          <div class="grid-2">${field('Remind customers', `<select class="select" name="remind_days">${[['', 'Off'], ['1', '1 day before'], ['3', '3 days before'], ['5', '5 days before'], ['7', '7 days before'], ['7,1', '7 days and 1 day before']].map(([k, t]) => `<option value="${k}" ${s.remind_days === k ? 'selected' : ''}>${t}</option>`).join('')}</select>`)}
+            ${field('Send by', `<select class="select" name="remind_by"><option value="both">Email and SMS</option><option value="email" ${s.remind_by === 'email' ? 'selected' : ''}>Email only</option></select>`)}</div>
+          <p class="small muted" style="margin:10px 0 0">For plans paid every month or year. Each SMS uses your Dialog credit.</p><div id="remindAuto"></div></div>
         <div><button class="btn primary">Save settings</button></div></div></form>
       <div style="display:grid;gap:14px;align-self:start">
       <div class="card" id="mailCard"><div class="card-title"><h3>Email</h3><span id="mailBadge"></span></div><div id="mailBody"><div class="skel" style="height:60px"></div></div></div>
@@ -3061,7 +3084,7 @@
     mailInfo = null;
     getMail().then((mi) => {
       $('#mailBadge').innerHTML = mi.configured ? `<span class="badge ok">${icon('check', 'sm')}On</span>` : '<span class="badge">Off</span>';
-      const sends = '<ul class="small muted" style="margin:8px 0 12px;padding-left:18px;line-height:1.7"><li>New agents and admins: a welcome email with a link to set their password</li><li>"Forgot password?" on the sign-in page</li><li>Customers: order received, payment confirmed, delivered, cancelled</li></ul>';
+      const sends = '<ul class="small muted" style="margin:8px 0 12px;padding-left:18px;line-height:1.7"><li>New agents and admins: a welcome email with a link to set their password</li><li>"Forgot password?" on the sign-in page</li><li>Customers: order received, payment confirmed, delivered, cancelled, and a reminder before the next payment of a plan</li></ul>';
       $('#mailBody').innerHTML = mi.configured
         ? `<p class="small" style="margin:0">Sending from <b>${esc(mi.from)}</b>. Links in emails open <b>${esc(mi.site_url)}</b>.</p>${sends}<p class="small muted" style="margin:0">To email one agent, press <b>Send</b> next to their name in Agents.</p>`
         : `<p class="small" style="margin:0 0 6px">Emails are off. Connect a Gmail account to send:</p>${sends}
@@ -3074,13 +3097,23 @@
           </ol></details>`;
     });
 
+    // Reminders go out by themselves only when CRON_SECRET is set.
+    api('/api/admin/subs').then(({ remind: r }) => {
+      if (!$('#remindAuto')) return;
+      $('#remindAuto').innerHTML = r.auto ? `<p class="small muted" style="margin:6px 0 0">They go out by themselves every morning, about 9.</p>`
+        : `<div class="notice warn" style="margin-top:10px">${icon('alert')}<div>They do not go out by themselves yet. Until then, press <b>Send now</b> in <a href="#renewals">Renewals</a>.
+          <details class="small" style="margin-top:4px"><summary style="cursor:pointer;font-weight:700">How to turn it on</summary><ol style="margin:8px 0 0;padding-left:18px;line-height:1.7">
+            <li>Vercel &rarr; this project &rarr; Settings &rarr; Environment Variables: add <code>CRON_SECRET</code>. Type 16 or more random letters and numbers. You never need it again.</li>
+            <li>Redeploy (Deployments &rarr; &hellip; &rarr; Redeploy). This message then goes away.</li></ol></details></div></div>`;
+    }).catch(() => {});
+
     // SMS: is Dialog connected? If not, the steps to connect it.
     api('/api/admin/sms').then((st) => {
       if (!$('#smsBody')) return;
       $('#smsBadge').innerHTML = st.configured ? `<span class="badge ok">${icon('check', 'sm')}On</span>` : '<span class="badge">Off</span>';
       $('#smsBody').innerHTML = st.configured
         ? `<p class="small" style="margin:0 0 12px">Sent by Dialog as <b>${esc(st.from)}</b>.</p>
-          <ul class="small muted" style="margin:0 0 12px;padding-left:18px;line-height:1.7"><li>New agents: a code to confirm their mobile number, and their sign-in details when approved</li><li>Customers: order confirmed, when you confirm the payment, with the link to their order</li></ul>
+          <ul class="small muted" style="margin:0 0 12px;padding-left:18px;line-height:1.7"><li>New agents: a code to confirm their mobile number, and their sign-in details when approved</li><li>Customers: order confirmed, when you confirm the payment, with the link to their order, and a reminder before the next payment of a plan</li></ul>
           <p class="small muted" style="margin:0">To text one agent, press <b>Send</b> next to their name in Agents.</p>`
         : `<p class="small" style="margin:0 0 6px">SMS is off, so new agents are not asked for a phone code and customers get no order SMS.</p>
           <details class="small"><summary style="cursor:pointer;font-weight:700">How to connect Dialog eSMS</summary>
@@ -3222,7 +3255,7 @@
       const f = e.target;
       const body = Object.fromEntries(['store_name', 'currency', 'tagline', 'whatsapp', 'hotline', 'company', 'address', 'contact_phone', 'bank_details',
         'team_parent_pct', 'team_grand_pct', 'team_limit_l1', 'team_limit_l2',
-        'refund_days', 'commission_approval', 'payout_days', 'vacant_share', 'payout_min', 'payout_max', 'renewal_months', 'comm_cap_first', 'comm_cap_renew'].map((k) => [k, f[k].value]));
+        'refund_days', 'commission_approval', 'payout_days', 'vacant_share', 'payout_min', 'payout_max', 'renewal_months', 'comm_cap_first', 'comm_cap_renew', 'remind_days', 'remind_by'].map((k) => [k, f[k].value]));
       body.palette = f.palette.value;
       try { await api('/api/admin/settings', { method: 'PUT', body }); smsInfo = null; loadCaps().catch(() => {}); toast('Settings saved'); TN.setCurrency(body.currency); TN.applyPalette(body.palette); savedPalette = body.palette; settings = { ...settings, ...body }; }
       catch (ex) { toast(ex.message, 'error'); }

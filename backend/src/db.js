@@ -226,6 +226,10 @@ END IF; END $do$`;
 // orders.sub_change = 1 for the payment of the difference.
 const ADD_CHANGE = `ALTER TABLE orders ADD COLUMN IF NOT EXISTS sub_change INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE subs ADD COLUMN IF NOT EXISTS was_plan TEXT NOT NULL DEFAULT ''`;
+// The last reminder a customer got before a payment (backend/src/remind.js), and why the last try failed.
+const ADD_REMIND = `ALTER TABLE subs ADD COLUMN IF NOT EXISTS remind_for TEXT NOT NULL DEFAULT '';
+ALTER TABLE subs ADD COLUMN IF NOT EXISTS remind_at TEXT NOT NULL DEFAULT '';
+ALTER TABLE subs ADD COLUMN IF NOT EXISTS remind_error TEXT NOT NULL DEFAULT ''`;
 // Phone codes sent by SMS: one waiting code for each number.
 const ADD_PHONE = `CREATE TABLE IF NOT EXISTS phone_codes (
   phone TEXT PRIMARY KEY,
@@ -485,6 +489,7 @@ ${ADD_LEDGER};
 ${ADD_SUBS};
 ${ADD_COST};
 ${ADD_CHANGE};
+${ADD_REMIND};
 ${ADD_WISH};
 ${ADD_SECURITY}`;
 const TABLES = ['users', 'sessions', 'categories', 'products', 'plans', 'agent_overrides', 'orders', 'order_items', 'license_keys', 'payouts', 'settings', 'order_commissions', 'files', 'password_tokens', 'conversations', 'messages', 'message_reads', 'tries', 'audit_log', 'phone_codes', 'refunds', 'ledger', 'subs'];
@@ -606,6 +611,7 @@ function init() {
         try { await query('SELECT 1 FROM subs LIMIT 1'); } catch (e) { if (e.code !== '42P01') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_SUBS}`); }
         try { await query('SELECT cost_units FROM order_items LIMIT 1'); } catch (e) { if (e.code !== '42703') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_COST}`); }
         try { await query('SELECT was_plan FROM subs LIMIT 1'); } catch (e) { if (e.code !== '42703') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_CHANGE}`); }
+        try { await query('SELECT remind_error FROM subs LIMIT 1'); } catch (e) { if (e.code !== '42703') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_REMIND}`); }
       }
     }
     if (!ready) {
@@ -688,6 +694,9 @@ const DEFAULT_SETTINGS = {
   vacant_share: 'seller',
   // Plans paid every month or year: renewals pay commission for this many months after the first payment (0 = no end).
   renewal_months: '12',
+  // Reminders before the next payment of a plan: how many days before ('' = off), and by 'both' (email and SMS) or 'email'.
+  remind_days: '3',
+  remind_by: 'both',
   // The most commission one sale can pay, as % of the price less your cost (0 = no limit): the first sale and a renewal.
   comm_cap_first: '30',
   comm_cap_renew: '15',
@@ -724,7 +733,7 @@ async function getSettings() {
   if (out.store_name === 'TechNest' || out.store_name === 'Gloma Nest') out.store_name = 'SmartTime';
   // The first version had a shorter company name and no address: a save from then gets the full ones.
   if (out.company === 'Gloma International') { delete out.company; if (!out.address) delete out.address; }
-  for (const k of ['company', 'address', 'contact_phone', 'questions', 'refund_days', 'commission_approval', 'payout_days', 'payout_min', 'payout_max', 'vacant_share', 'renewal_months', 'comm_cap_first', 'comm_cap_renew']) if (out[k] === undefined) out[k] = DEFAULT_SETTINGS[k]; // added later
+  for (const k of ['company', 'address', 'contact_phone', 'questions', 'refund_days', 'commission_approval', 'payout_days', 'payout_min', 'payout_max', 'vacant_share', 'renewal_months', 'comm_cap_first', 'comm_cap_renew', 'remind_days', 'remind_by']) if (out[k] === undefined) out[k] = DEFAULT_SETTINGS[k]; // added later
   // Same for the first tagline, unless the admin typed their own.
   if (out.tagline === 'Software, websites and digital tools. Delivered fast.') out.tagline = DEFAULT_SETTINGS.tagline;
   return out;

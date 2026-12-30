@@ -9,6 +9,7 @@ const { DISTRICTS, cleanDistrict, districtFromCity } = require('./src/districts'
 const gloma = require('./src/gloma');
 const ledger = require('./src/ledger');
 const subs = require('./src/subs');
+const remind = require('./src/remind');
 const reports = require('./src/reports');
 const mail = require('./src/mail');
 const sms = require('./src/sms');
@@ -1940,6 +1941,101 @@ async function orderIsRenewal(o, sub) {
   await planPaid(sub, 1, o.id, o.total);
 }
 
+// ---------------------------------------------------------------- reminders before the next payment (rules in backend/src/remind.js)
+// One email and one SMS for one plan. Counts as sent when at least one of them went out.
+async function sendReminder(sub) {
+  const s = await getSettings();
+  const store = s.store_name || 'Store';
+  const first = await db.prepare('SELECT order_no FROM orders WHERE id = ?').get(sub.order_id);
+  const plan = `${sub.product_name}${sub.plan_name ? ` ${PLAN_ONLY(sub.plan_name)}` : ''}${sub.qty > 1 ? ` x${sub.qty}` : ''}`;
+  const amount = await rupees(sub.price);
+  const day = remind.dayText(sub.next_at);
+  const late = sub.next_at < localNow().slice(0, 10);
+  const is = late ? 'was due on' : 'is due on';
+  const contact = s.whatsapp ? `WhatsApp +${s.whatsapp.replace(/^0/, '94')}` : s.contact_phone || s.hotline || '';
+  const how = `Pay by bank transfer, write ${first.order_no} as the reference, and send us the slip${contact ? ` (${contact})` : ''}.`;
+  const mobile = lkMobile(sub.phone);
+  const byMail = mail.mailStatus().configured && isEmail(sub.email || '');
+  const bySms = s.remind_by !== 'email' && sms.smsStatus().configured && !!mobile;
+  const email = async () => {
+    const e = mail.esc;
+    return mail.sendMail({ to: sub.email, fromName: store, subject: `${late ? 'Payment is late' : 'Payment reminder'}: ${plan}, ${day} | ${store}`,
+      text: `Hi ${sub.customer_name},\n\nYour next payment for ${plan} ${is} ${day}.\nAmount: ${amount}\n\n${how}${s.bank_details ? `\n\n${s.bank_details}` : ''}\n\nIf you already paid, you can ignore this message.`,
+      html: mail.layout(store, late ? 'Your payment is late' : 'Your next payment', mail.p(`Hi ${e(sub.customer_name.split(' ')[0])}, your next payment for <b>${e(plan)}</b> ${is} <b>${e(day)}</b>.`)
+        + mail.p(`Amount: <b>${e(amount)}</b>`) + mail.p(e(how))
+        + (s.bank_details ? `<div style="background:#f3f4f6;border-radius:10px;padding:12px 14px;margin:0 0 12px;font-size:14px;white-space:pre-line">${e(s.bank_details)}</div>` : '')
+        + mail.p('If you already paid, you can ignore this message.')) });
+  };
+  const text = async () => {
+    // Letters that are not in the SMS alphabet would make it cost more, so those names are left out.
+    const write = (bank) => smsLetter([`Your payment for ${plainSms(plan) ? plan : 'your plan'} ${is} ${day}.`, `Amount: ${plainSms(amount) ? amount : `Rs. ${Number(sub.price).toLocaleString('en-US')}`}`, `Reference: ${first.order_no}`, bank, 'Already paid? Ignore this message.'].filter(Boolean).join('\n'));
+    const full = await write(plainSms(s.bank_details || '') && s.bank_details ? `Bank: ${s.bank_details.replace(/\s*\n\s*/g, ', ')}` : '');
+    return sms.sendSms(mobile, full.length <= 459 ? full : await write(byMail ? 'The bank details are in our email.' : 'Call us for the bank details.'));
+  };
+  const [em, sm] = await Promise.all([byMail ? email() : null, bySms ? text() : null]);
+  const errors = [em && !em.sent && `Email: ${em.error}`, sm && !sm.sent && `SMS: ${sm.error}`].filter(Boolean);
+  if (!em && !sm) errors.push(mail.mailStatus().configured || sms.smsStatus().configured ? 'No email address or mobile number that can be used' : 'Email and SMS are both off');
+  return { email: !!(em && em.sent), sms: !!(sm && sm.sent), sent: !!((em && em.sent) || (sm && sm.sent)), error: errors.join('. ') };
+}
+// Take the plan first, then send. Returns null when another run already took it.
+async function remindOne(sub, key) {
+  const now = await remind.claim(sub, key, localNow());
+  if (!now) return null;
+  let r;
+  try { r = await sendReminder(now); } catch (e) { console.error('Reminder failed:', e.message); r = { sent: false, error: 'The reminder could not be sent' }; }
+  if (!r.sent) await remind.giveBack(sub, key, r.error);
+  else if (r.error) await db.prepare('UPDATE subs SET remind_error = ? WHERE id = ?').run(r.error, sub.id);
+  return r;
+}
+// All reminders of today, five at a time. The host stops a request after 30 seconds, so no new ones start after 15; the next run sends the rest.
+async function remindAll() {
+  await tx(() => startPlans());
+  const today = localNow().slice(0, 10);
+  const times = remind.timesOf(await getSettings());
+  const list = await remind.due(today, times);
+  const out = { at: localNow(), sent: 0, emails: 0, texts: 0, failed: 0, left: 0 };
+  const stop = Date.now() + 15000;
+  let i = 0;
+  await Promise.all(Array.from({ length: 5 }, async () => {
+    while (i < list.length && Date.now() < stop) {
+      const sub = list[i++];
+      const r = await remindOne(sub, remind.dueKey(sub, today, times));
+      if (!r) continue;
+      if (r.sent) out.sent++; else out.failed++;
+      if (r.email) out.emails++;
+      if (r.sms) out.texts++;
+    }
+  }));
+  out.left = list.length - i;
+  await db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run('remind_last', JSON.stringify(out));
+  return out;
+}
+const remindText = (r) => `${r.sent} sent (${r.emails} email, ${r.texts} SMS)${r.failed ? `, ${r.failed} failed` : ''}${r.left ? `, ${r.left} left for the next run` : ''}`;
+route('GET', '/api/cron/reminders', async ({ req, log }) => {
+  if (!remind.allowed(req)) throw new HttpError(401, 'Not allowed');
+  const r = await remindAll();
+  if (r.sent || r.failed) await log({ user: null, who: 'SmartTime, by itself', kind: 'orders', what: 'Payment reminders to customers', now: remindText(r) });
+  return r;
+});
+route('POST', '/api/admin/subs/remind', { role: 'admin' }, async ({ log }) => {
+  if (!remind.timesOf(await getSettings()).length) throw bad('Reminders are off. Turn them on in Settings.');
+  const r = await remindAll();
+  if (r.sent || r.failed) await log({ kind: 'orders', what: 'Payment reminders to customers', now: remindText(r) });
+  return r;
+});
+// One customer, also when the payment is late or the reminders are off.
+route('POST', '/api/admin/subs/:id/remind', { role: 'admin' }, async ({ params, log }) => {
+  const sub = await db.prepare('SELECT * FROM subs WHERE id = ?').get(Number(params.id));
+  if (!sub || sub.status !== 'active') throw new HttpError(404, 'This plan is not running');
+  const today = localNow().slice(0, 10);
+  if (sub.remind_at.startsWith(today)) throw bad(`${sub.customer_name} already got a reminder today`);
+  const r = await remindOne(sub, remind.dueKey(sub, today, remind.timesOf(await getSettings())) || `${sub.next_at}:hand`);
+  if (!r) throw bad(`${sub.customer_name} already got a reminder today`);
+  if (!r.sent) throw bad(`Nothing was sent. ${r.error}`);
+  await log({ kind: 'orders', what: `Payment reminder to ${sub.customer_name}`, now: [r.email && 'email', r.sms && 'SMS'].filter(Boolean).join(' and ') });
+  return { ...r, who: sub.customer_name };
+});
+
 const planState = (x, today) => (x.status !== 'active' ? 'stopped' : x.next_at < today ? 'overdue' : x.next_at <= ledger.addDays(today, 7) ? 'soon' : 'active');
 route('GET', '/api/admin/subs', { role: 'admin' }, async () => {
   await tx(() => startPlans());
@@ -1952,7 +2048,13 @@ route('GET', '/api/admin/subs', { role: 'admin' }, async () => {
   ]);
   const by = new Map();
   for (const o of orders) by.set(o.sub_id, [...(by.get(o.sub_id) || []), o]);
-  return { today, months: limit, cap: capPct(await getSettings(), 'comm_cap_renew'), subs: rows.map((x) => ({
+  const st = await getSettings();
+  const times = remind.timesOf(st);
+  return { today, months: limit, cap: capPct(st, 'comm_cap_renew'),
+    remind: { when: times.length ? remind.TIMES[st.remind_days] : '', auto: remind.automatic(), mail: mail.mailStatus().configured, sms: st.remind_by !== 'email' && sms.smsStatus().configured,
+      due: rows.filter((x) => remind.isDue(x, today, times)).length, last: pj(st.remind_last, null) },
+    subs: rows.map((x) => ({
+    remind_at: x.remind_for.startsWith(`${x.next_at}:`) ? x.remind_at.slice(0, 10) : '', remind_error: x.remind_error,
     cost: x.cost1 * x.qty, cost_known: x.cost1 > 0 || !!x.free1,
     id: x.id, order_no: x.order_no, customer_name: x.customer_name, phone: x.phone, product_name: x.product_name, plan_name: x.plan_name, billing: x.billing, qty: x.qty, price: x.price,
     seller: x.seller || '', agent_code: x.agent_code || '', seller_off: x.seller_status !== 'active', start_at: x.start_at, next_at: x.next_at, cycles: x.cycles, plan_id: x.plan_id, was_plan: x.was_plan, state: planState(x, today), ended_at: x.ended_at, end_note: x.end_note,
@@ -3047,6 +3149,8 @@ route('PUT', '/api/admin/settings', { role: 'admin' }, async ({ body, user, req,
   if (has('renewal_months')) s.renewal_months = String(int(body.renewal_months || 0, { min: 0, max: 120, name: 'Months renewals pay commission' }));
   if (has('comm_cap_first')) s.comm_cap_first = String(num(body.comm_cap_first || 0, { min: 0, max: 100, name: 'Commission limit of a sale' }));
   if (has('comm_cap_renew')) s.comm_cap_renew = String(num(body.comm_cap_renew || 0, { min: 0, max: 100, name: 'Commission limit of a renewal' }));
+  if (has('remind_days')) s.remind_days = remind.TIMES[body.remind_days] ? String(body.remind_days) : '';
+  if (has('remind_by')) s.remind_by = body.remind_by === 'email' ? 'email' : 'both';
   if (has('vacant_share')) s.vacant_share = body.vacant_share === 'company' ? 'company' : 'seller';
   if (Number(s.payout_max) && Number(s.payout_min) > Number(s.payout_max)) throw bad('The smallest payout cannot be more than the largest');
   if (Number(s.team_parent_pct) + Number(s.team_grand_pct) > 90) throw bad('The two team shares together can be at most 90%, so the seller always keeps some commission');
@@ -3056,8 +3160,8 @@ route('PUT', '/api/admin/settings', { role: 'admin' }, async ({ body, user, req,
   await logChanges(log, 'settings', '', { store_name: 'store name', tagline: 'tagline', currency: 'currency', whatsapp: 'WhatsApp number', hotline: 'hotline', company: 'company name', address: 'address', contact_phone: 'contact number', palette: 'colour theme',
     team_parent_pct: "team leader's share", team_grand_pct: "top leader's share", team_limit_l1: 'sub-agent limit of main agents', team_limit_l2: 'sub-agent limit of sub-agents',
     ...Object.fromEntries([['refund_days', 'days for refunds before commission is approved'], ['commission_approval', 'way commission is approved'], ['payout_days', 'payout days'], ['payout_min', 'smallest payout'],
-      ['payout_max', 'largest payout'], ['vacant_share', 'share of a missing leader'], ['renewal_months', 'months renewals pay commission'], ['comm_cap_first', 'commission limit of a sale'], ['comm_cap_renew', 'commission limit of a renewal']].filter(([k]) => s[k] !== undefined)) }, before, s,
-  (k, v) => (k === 'payout_days' ? ledger.RULES[v] || v : k === 'commission_approval' ? (v === 'admin' ? 'An admin approves' : 'By itself') : k === 'vacant_share' ? (v === 'company' ? 'The company' : 'The seller') : /^comm_cap/.test(k) ? (Number(v) ? `${v}% after your cost` : 'No limit') : /_pct$/.test(k) && v !== '' ? `${v}%` : v));
+      ['payout_max', 'largest payout'], ['vacant_share', 'share of a missing leader'], ['renewal_months', 'months renewals pay commission'], ['comm_cap_first', 'commission limit of a sale'], ['comm_cap_renew', 'commission limit of a renewal'], ['remind_days', 'payment reminders'], ['remind_by', 'way payment reminders are sent']].filter(([k]) => s[k] !== undefined)) }, before, s,
+  (k, v) => (k === 'remind_days' ? remind.TIMES[v] || v : k === 'remind_by' ? (v === 'email' ? 'Email' : 'Email and SMS') : k === 'payout_days' ? ledger.RULES[v] || v : k === 'commission_approval' ? (v === 'admin' ? 'An admin approves' : 'By itself') : k === 'vacant_share' ? (v === 'company' ? 'The company' : 'The seller') : /^comm_cap/.test(k) ? (Number(v) ? `${v}% after your cost` : 'No limit') : /_pct$/.test(k) && v !== '' ? `${v}%` : v));
   if (s.bank_details !== (before.bank_details || '')) await bankChanged(req, user, log, 'the bank details shown to customers', before.bank_details, s.bank_details);
   return { ok: true };
 });
