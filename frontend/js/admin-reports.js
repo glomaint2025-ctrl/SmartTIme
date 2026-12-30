@@ -53,7 +53,7 @@
           + TN.statCard({ label: 'Refunds', value: money(t.refunds), sub: plural(data.refunds.length, 'refund', 'refunds'), ic: 'refresh', tone: t.refunds ? 'bad' : '' })
           + TN.statCard({ label: 'Commission', value: money(t.commission), sub: `${money(t.paid_out)} paid to agents`, ic: 'users', tone: 'info' })
           + TN.statCard({ label: 'Profit', value: money(t.profit), sub: `Your cost ${money(t.cost)}`, ic: 'chart', tone: 'ok' });
-        $('#rpWarn').innerHTML = t.no_cost ? `<div class="notice" style="margin-top:14px">${icon('info')}<div>${money(t.no_cost)} of these sales have no cost, so the real profit can be lower. Add your cost in Products, Edit product. It counts for new orders.</div></div>` : '';
+        $('#rpWarn').innerHTML = t.no_cost ? `<div class="notice" style="margin-top:14px">${icon('info')}<div>${money(t.no_cost)} of these sales have no cost, so the real profit can be lower. Add your costs in Payouts, Missing costs. They go into these orders too.</div></div>` : '';
       }
       function drawTab() {
         $('#rpTabs').innerHTML = Object.entries(TABLES).map(([k, t]) => `<button type="button" role="tab" aria-selected="${state.tab === k}" class="chip ${state.tab === k ? 'active' : ''}" data-tab="${k}">${t.tab}${k === 'months' ? '' : ` <span class="count">${data[k].length}</span>`}</button>`).join('');

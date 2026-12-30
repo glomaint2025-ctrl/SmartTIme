@@ -211,6 +211,17 @@ CREATE INDEX idx_subs_seller ON subs (seller_id);
 CREATE INDEX idx_orders_sub ON orders (sub_id) WHERE sub_id IS NOT NULL;
 ALTER TABLE subs ENABLE ROW LEVEL SECURITY;
 END IF; END $do$`;
+// Is your cost known? cost_free = the admin said it costs nothing; 0 without that means nobody typed a cost yet.
+// cost_units = how many plan costs one piece of an order line holds (a renewal of 3 months is one line with 3).
+const ADD_COST = `
+DO $do$ BEGIN
+IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'order_items' AND column_name = 'cost_units') THEN
+ALTER TABLE plans ADD COLUMN IF NOT EXISTS cost_free INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE order_items ADD COLUMN IF NOT EXISTS cost_free INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE order_items ADD COLUMN cost_units INTEGER NOT NULL DEFAULT 1;
+UPDATE order_items i SET cost_units = COALESCE(substring(i.plan_name from ', ([0-9]+) (?:month|year)s(?: × [0-9]+)?$')::int, 1) * COALESCE(substring(i.plan_name from ' × ([0-9]+)$')::int, 1)
+  FROM orders o WHERE o.id = i.order_id AND o.sub_id IS NOT NULL AND o.notes LIKE 'Renewal of %';
+END IF; END $do$`;
 // Phone codes sent by SMS: one waiting code for each number.
 const ADD_PHONE = `CREATE TABLE IF NOT EXISTS phone_codes (
   phone TEXT PRIMARY KEY,
@@ -468,6 +479,7 @@ ${ADD_CODES};
 ${ADD_PHONE};
 ${ADD_LEDGER};
 ${ADD_SUBS};
+${ADD_COST};
 ${ADD_WISH};
 ${ADD_SECURITY}`;
 const TABLES = ['users', 'sessions', 'categories', 'products', 'plans', 'agent_overrides', 'orders', 'order_items', 'license_keys', 'payouts', 'settings', 'order_commissions', 'files', 'password_tokens', 'conversations', 'messages', 'message_reads', 'tries', 'audit_log', 'phone_codes', 'refunds', 'ledger', 'subs'];
@@ -587,6 +599,7 @@ function init() {
         try { await query('SELECT 1 FROM phone_codes LIMIT 1'); } catch (e) { if (e.code !== '42P01') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_PHONE}`); }
         try { await query('SELECT 1 FROM ledger LIMIT 1'); } catch (e) { if (e.code !== '42P01') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_LEDGER}`); }
         try { await query('SELECT 1 FROM subs LIMIT 1'); } catch (e) { if (e.code !== '42P01') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_SUBS}`); }
+        try { await query('SELECT cost_units FROM order_items LIMIT 1'); } catch (e) { if (e.code !== '42703') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_COST}`); }
       }
     }
     if (!ready) {
@@ -669,6 +682,9 @@ const DEFAULT_SETTINGS = {
   vacant_share: 'seller',
   // Plans paid every month or year: renewals pay commission for this many months after the first payment (0 = no end).
   renewal_months: '12',
+  // The most commission one sale can pay, as % of the price less your cost (0 = no limit): the first sale and a renewal.
+  comm_cap_first: '30',
+  comm_cap_renew: '15',
   // Colour theme for the whole site: forest (the default, Gloma navy and gold), indigo, ocean, sunset, berry or royal.
   palette: 'forest',
   // Emails to the admins: a new device signed in, wrong passwords for an admin, bank details or payouts changed.
@@ -702,7 +718,7 @@ async function getSettings() {
   if (out.store_name === 'TechNest' || out.store_name === 'Gloma Nest') out.store_name = 'SmartTime';
   // The first version had a shorter company name and no address: a save from then gets the full ones.
   if (out.company === 'Gloma International') { delete out.company; if (!out.address) delete out.address; }
-  for (const k of ['company', 'address', 'contact_phone', 'questions', 'refund_days', 'commission_approval', 'payout_days', 'payout_min', 'payout_max', 'vacant_share', 'renewal_months']) if (out[k] === undefined) out[k] = DEFAULT_SETTINGS[k]; // added later
+  for (const k of ['company', 'address', 'contact_phone', 'questions', 'refund_days', 'commission_approval', 'payout_days', 'payout_min', 'payout_max', 'vacant_share', 'renewal_months', 'comm_cap_first', 'comm_cap_renew']) if (out[k] === undefined) out[k] = DEFAULT_SETTINGS[k]; // added later
   // Same for the first tagline, unless the admin typed their own.
   if (out.tagline === 'Software, websites and digital tools. Delivered fast.') out.tagline = DEFAULT_SETTINGS.tagline;
   return out;

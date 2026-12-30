@@ -45,6 +45,7 @@
     if (w.deliver) todo.push({ icon: 'code', tone: 'info', label: `${many(w.deliver, 'order', 'orders')} to deliver`, sub: 'Paid, waiting for the website or files', href: '#orders' });
     if (w.renewals) todo.push({ icon: 'refresh', tone: 'warn', label: `${many(w.renewals, 'plan', 'plans')} to be paid again`, sub: 'The next payment is due', href: '#renewals' });
     if (w.agents) todo.push({ icon: 'users', tone: 'brand', label: `${many(w.agents, 'agent', 'agents')} to approve`, sub: 'New sign-ups waiting', href: '#agents' });
+    if (w.no_cost) todo.push({ icon: 'alert', tone: 'warn', label: `Add your cost: commission of ${many(w.no_cost, 'order', 'orders')} waits`, sub: 'It cannot be approved without the cost', href: '#payouts' });
     if (w.commissions) todo.push({ icon: 'wallet', tone: 'ok', label: `Approve commission of ${many(w.commissions, 'order', 'orders')}`, sub: 'The time for refunds is over', href: '#payouts' });
     if (w.unread) todo.push({ icon: 'chat', tone: 'info', label: many(w.unread, 'unread message', 'unread messages'), sub: 'From your agents', href: '#messages' });
     if (w.low_keys.length) todo.push({ icon: 'key', tone: 'bad', label: 'Running low on keys', sub: w.low_keys.slice(0, 3).map((k) => `${k.name} (${k.keys})`).join(', '), href: '#products' });
@@ -93,6 +94,10 @@
   const districts = TN.districts({ shell, dateSpan: (...a) => dateSpan(...a), datePresets: () => DATE_PRESETS, openAgent: (code) => goSearch('agents', code), approve: (...a) => approveAgent(...a) });
   // The Reports page is in admin-reports.js.
   const reports = TN.reports({ dateSpan: (...a) => dateSpan(...a), datePresets: () => DATE_PRESETS, downloadCsv: (...a) => downloadCsv(...a), shell });
+  // The commission limit from Settings: at most pct % of the price less your cost (priceFor() in backend/server.js). No known cost = no limit yet.
+  let caps = { first: 0, renew: 0 };
+  const loadCaps = async () => { const s = await api('/api/admin/settings'); caps = { first: Number(s.comm_cap_first) || 0, renew: Number(s.comm_cap_renew) || 0 }; };
+  loadCaps().catch(() => {}); // only for the previews in the forms; the server uses its own
   refreshBadges();
 
   const waPhone = (p) => { let d = String(p || '').replace(/\D/g, ''); if (d.startsWith('0')) d = '94' + d.slice(1); return d; };
@@ -194,6 +199,7 @@
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(a.href), 2000);
   }
+  const limited = (comm, price, cost, known, pct) => (pct && known ? Math.max(0, Math.min(comm, Math.floor((price - cost) * pct / 100))) : comm);
   const commOf = (price, type, val) => Math.max(0, Math.min(price, Math.round(type === 'percent' ? price * (Number(val) || 0) / 100 : Number(val) || 0)));
 
   // ============================================================ OVERVIEW
@@ -324,6 +330,7 @@
     for (const k of o.low_keys.slice(0, 3)) todos.push(['#products', `Add keys for ${k.name}`, k.keys ? `Only ${k.keys} left` : 'Sold out until you add more', k.keys ? `${k.keys} left` : 'Sold out', !k.keys]);
     if (o.commission_owed > 0) todos.push(['#payouts', `Pay agents ${money(o.commission_owed)}`, 'Approved commission, ready to be paid', 'This week', false]);
     if (o.renewals) todos.push(['#renewals', `${o.renewals} plan${o.renewals === 1 ? '' : 's'} to be paid again`, 'The next payment is due', 'Today', true]);
+    if (o.no_cost) todos.push(['#payouts', `Add your cost for ${o.no_cost} order${o.no_cost === 1 ? '' : 's'}`, 'Their commission cannot be approved without it', 'This week', false]);
     if (o.to_approve) todos.push(['#payouts', `Approve commission of ${o.to_approve} order${o.to_approve === 1 ? '' : 's'}`, 'Delivered, and the time for refunds is over', 'This week', false]);
     if (o.commission_back > 0) todos.push(['#payouts', `Get back ${money(o.commission_back)}`, 'Paid to agents for orders that were refunded later', 'This week', false]);
     const todoHtml = todos.length ? `<div class="todo">${todos.map(([href, t, s, when, hot]) => `<a href="${href}"><span class="box"></span><span><b>${esc(t)}</b><small>${esc(s)}</small></span><span class="when ${hot ? 'hot' : ''}">${esc(when)}</span></a>`).join('')}</div>`
@@ -705,7 +712,7 @@
   const PLAN_STATE = { overdue: ['Overdue', 'bad'], soon: ['Due soon', 'warn'], active: ['Active', 'ok'], stopped: ['Stopped', ''] };
   let subTab = '';
   async function renewals(view) {
-    const { subs, today, months } = await api('/api/admin/subs');
+    const { subs, today, months, cap } = await api('/api/admin/subs');
     let q = '';
     const every = (x) => (x.billing === 'year' ? 'year' : 'month');
     const live = subs.filter((x) => x.state !== 'stopped');
@@ -755,9 +762,10 @@
         const k = Number(el('sn').value) || 0; const v = Number(el('sa').value) || 0;
         // The same sum as commission() in backend/src/subs.js.
         const paid = x.left === null ? k : Math.min(k, x.left);
-        const comm = k && v ? Math.min(v, Math.round(x.renew_type === 'fixed' ? x.renew_value * x.qty * paid : (v * paid / k) * x.renew_value / 100)) : 0;
+        const full = k && v ? Math.min(v, Math.round(x.renew_type === 'fixed' ? x.renew_value * x.qty * paid : (v * paid / k) * x.renew_value / 100)) : 0;
+        const comm = k && cap && x.cost_known ? Math.max(0, Math.min(full, Math.floor((v - x.cost * k) * paid * cap / (k * 100)))) : full;
         el('see').innerHTML = `<div class="calc"><div class="sum-row"><span>Renewal commission</span><b>${money(comm)}</b></div>
-          <p class="small muted" style="margin:6px 0 0">${paid < k ? `The ${months} months with commission are over${paid ? ' for a part of this payment' : ''}.` : x.seller_off ? 'The seller is suspended, so their part stays with you.' : `Shared between ${esc(x.seller || 'nobody')} and their leaders.`}</p></div>`;
+          <p class="small muted" style="margin:6px 0 0">${paid < k ? `The ${months} months with commission are over${paid ? ' for a part of this payment' : ''}.` : x.seller_off ? 'The seller is suspended, so their part stays with you.' : `Shared between ${esc(x.seller || 'nobody')} and their leaders.`}${comm < full ? ` It is less than ${money(full)} because of the limit in Settings.` : ''}${full && !x.cost_known ? ' It waits until you add your cost of this product.' : ''}</p></div>`;
         el('sgo').disabled = !(k >= 1 && k <= 12 && v >= 1);
       };
       el('sn').addEventListener('input', () => { el('sa').value = x.price * (Number(el('sn').value) || 0) || ''; see(); });
@@ -860,7 +868,7 @@
       if (pl.billing === 'ask') return `<div class="pl-plan ${pl.active ? '' : 'off'}"><div class="pl-plan-top"><b>${esc(pl.name)}${pl.active ? '' : ' <span class="badge">Off</span>'}</b><b>${TN.ASK_PRICE}</b></div><div class="pl-parts"><span>Customers message you on WhatsApp for the price.</span></div></div>`;
       return `<div class="pl-plan ${pl.active ? '' : 'off'}"><div class="pl-plan-top"><b>${esc(pl.name)}${pl.active ? '' : ' <span class="badge">Off</span>'}</b><b>${money(pl.price)}${pl.billing === 'month' || pl.billing === 'year' ? ` <small class="muted">every ${pl.billing}</small>` : ''}</b></div>
         <div class="pl-bar" aria-hidden="true">${part('cost', pl.cost_price)}${part('agent', pl.commission)}${part('keep', pl.profit)}</div>
-        <div class="pl-parts"><span class="cost">Your cost <b>${money(pl.cost_price)}</b></span><span class="agent">Agent gets <b>${money(pl.commission)}</b></span>
+        <div class="pl-parts"><span class="cost">Your cost <b>${pl.cost_known ? money(pl.cost_price) : 'not added'}</b></span><span class="agent">Agent gets <b>${money(pl.commission)}</b></span>
           <span class="${pl.profit < 0 ? 'loss' : 'keep'}">${pl.profit < 0 ? 'You lose' : 'You keep'} <b>${money(Math.abs(pl.profit))}</b></span>
           ${p.delivery_mode === 'auto' && p.plans.length > 1 ? `<span>${nKeys(pl.available || 0)}</span>` : ''}</div></div>`;
     };
@@ -1363,7 +1371,8 @@
       row.innerHTML = `${field('Plan name', `<input class="input" data-f="name" value="${esc(pl.name || '')}" placeholder="Any name: 1 Month, Family pack..." maxlength="60">`)}
         ${field('Price *', `<input class="input" data-f="price" type="number" min="1" inputmode="numeric" value="${esc(pl.price ?? '')}">`)}
         ${field('Old price', `<input class="input" data-f="compare_price" type="number" min="0" inputmode="numeric" value="${esc(pl.compare_price || '')}" placeholder="optional">`)}
-        ${field('Your cost', `<input class="input" data-f="cost_price" type="number" min="0" inputmode="numeric" value="${esc(pl.cost_price ?? '')}">`)}
+        ${field('Your cost', `<input class="input" data-f="cost_price" type="number" min="0" inputmode="numeric" value="${esc(pl.cost_price || '')}" ${pl.cost_free ? 'disabled' : ''}>`)}
+        <label class="plan-on"><input type="checkbox" data-f="cost_free" ${pl.cost_free ? 'checked' : ''}><span>It costs me nothing</span></label>
         <div class="field"><span>Agent commission</span><div class="row" style="gap:4px">
           <input class="input" data-f="commission_value" type="number" min="0" step="0.5" value="${esc(pl.commission_value ?? 10)}" style="min-width:0">
           <select class="select" data-f="commission_type" style="width:64px;padding:0 6px;background-image:none"><option value="percent" ${pl.commission_type !== 'fixed' ? 'selected' : ''}>%</option><option value="fixed" ${pl.commission_type === 'fixed' ? 'selected' : ''}>${esc(settings.currency)}</option></select></div></div>
@@ -1397,8 +1406,12 @@
     function calcPlan(row) {
       const g = (k) => row.querySelector(`[data-f=${k}]`).value;
       const price = Number(g('price')) || 0;
-      const comm = commOf(price, g('commission_type'), g('commission_value'));
-      const cost = Number(g('cost_price')) || 0;
+      const free = row.querySelector('[data-f=cost_free]').checked;
+      row.querySelector('[data-f=cost_price]').disabled = free;
+      const cost = free ? 0 : Number(g('cost_price')) || 0;
+      const known = free || cost > 0;
+      const full = commOf(price, g('commission_type'), g('commission_value'));
+      const comm = limited(full, price, cost, known, caps.first);
       const ask = g('billing') === 'ask';
       const again = g('billing') === 'month' || g('billing') === 'year';
       row.querySelector('[data-renew]').hidden = !again;
@@ -1413,7 +1426,7 @@
       const keep = price - cost - comm;
       const direct = price - cost;
       profitBanner.innerHTML = price
-        ? `<span class="ppb-icon">${icon('wallet')}</span><div class="ppb-copy"><div>Agent Earnings: <b>${money(comm)}</b>${again ? ` <small>(renewal ${money(commOf(price, g('renew_type'), g('renew_value')))})</small>` : ''}</div><div>Your Profit: <b style="color:${keep >= 0 ? 'var(--ok)' : 'var(--bad)'}">${money(keep)}</b> <small>(${money(direct)} direct)</small></div></div><span class="ppb-chart">${icon('chart')}</span>`
+        ? `<span class="ppb-icon">${icon('wallet')}</span><div class="ppb-copy"><div>Agent Earnings: <b>${money(comm)}</b>${again ? ` <small>(renewal ${money(limited(commOf(price, g('renew_type'), g('renew_value')), price, cost, known, caps.renew))})</small>` : ''}${comm < full ? ` <small>(limited, was ${money(full)})</small>` : ''}</div><div>Your Profit: <b style="color:${keep >= 0 ? 'var(--ok)' : 'var(--bad)'}">${money(keep)}</b> <small>(${money(direct)} direct)</small></div>${known ? '' : '<div><small>Add your cost. Until then the commission of this plan is not paid.</small></div>'}</div><span class="ppb-chart">${icon('chart')}</span>`
         : `<span class="ppb-icon">${icon('wallet')}</span><div class="ppb-copy"><div>Enter a price to preview <b>Agent Earnings</b> &amp; <b>Your Profit</b></div></div>`;
     }
     planBox.addEventListener('input', (e) => { const r = e.target.closest('.plan-row'); if (r) { if (/^renew_/.test(e.target.dataset.f || '')) r.dataset.renewSet = 1; calcPlan(r); syncPlanTabs(); } });
@@ -1463,7 +1476,7 @@
         plans: $$('.plan-row', planBox).map((r) => {
           const g = (k) => r.querySelector(`[data-f=${k}]`).value;
           return { id: r.dataset.id ? Number(r.dataset.id) : null, name: g('name'), price: g('price'), compare_price: g('compare_price') || null,
-            cost_price: g('cost_price') || 0, commission_type: g('commission_type'), commission_value: g('commission_value') || 0,
+            cost_price: r.querySelector('[data-f=cost_free]').checked ? 0 : g('cost_price') || 0, cost_free: r.querySelector('[data-f=cost_free]').checked, commission_type: g('commission_type'), commission_value: g('commission_value') || 0,
             billing: g('billing'), ...(['month', 'year'].includes(g('billing')) ? { renew_type: g('renew_type'), renew_value: g('renew_value') || 0 } : {}), code: g('code'), active: r.querySelector('[data-f=active]').checked };
         }),
       };
@@ -2506,7 +2519,7 @@
         ${list.map((r) => {
           const o = r.override || {};
           return `<tr data-pid="${r.id}" style="${r.active ? '' : 'opacity:.55'}"><td><b>${esc(r.product_name)}</b><div class="small muted">${esc(r.name)}</div>${r.override ? '<span class="badge brand">Custom</span>' : ''}</td>
-          <td class="num">${money(r.cost_price)}</td>
+          <td class="num">${r.cost_known ? money(r.cost_price) : '<span class="muted">Not added</span>'}</td>
           <td class="num">${money(r.base_price)}<div class="small muted">${money(r.base_commission)} comm.</div></td>
           <td><input class="input" data-f="price" type="number" min="1" placeholder="${r.base_price}" value="${o.price == null ? '' : o.price}" style="height:36px;width:120px"></td>
           <td><div class="row" style="gap:6px"><select class="select" data-f="ctype" style="height:36px;width:118px;font-size:13px">
@@ -2526,7 +2539,7 @@
       const cvalIn = tr.querySelector('[data-f=cval]');
       cvalIn.disabled = !ctype;
       const price = Number(tr.querySelector('[data-f=price]').value) || r.base_price;
-      const comm = ctype ? commOf(price, ctype, cvalIn.value) : commOf(price, r.base_type, r.base_value);
+      const comm = limited(ctype ? commOf(price, ctype, cvalIn.value) : commOf(price, r.base_type, r.base_value), price, r.cost_price, r.cost_known, caps.first);
       const profit = price - r.cost_price - comm;
       tr.querySelector('[data-out=comm]').innerHTML = `<b style="color:var(--ok)">${money(comm)}</b>`;
       tr.querySelector('[data-out=profit]').innerHTML = `<b style="color:${profit >= 0 ? 'inherit' : 'var(--bad)'}">${money(profit)}</b>`;
@@ -2630,12 +2643,13 @@
   let payTab = 'pay';
   async function payouts(view) {
     shell.actions(`<button class="btn sm brand" id="newPay">${icon('plus', 'sm')}<span class="desktop-only">Record payout</span></button>`);
-    const [list, agentsList, wait, book] = await Promise.all([api('/api/admin/payouts'), api('/api/admin/agents'), api('/api/admin/commissions'), api('/api/admin/ledger')]);
+    const [list, agentsList, wait, book, costs] = await Promise.all([api('/api/admin/payouts'), api('/api/admin/agents'), api('/api/admin/commissions'), api('/api/admin/ledger'), api('/api/admin/costs')]);
     const byIdP = new Map(agentsList.map((a) => [a.id, a]));
     const total = (f, l = agentsList) => l.reduce((t, a) => t + f(a.stats), 0);
     const toPay = agentsList.filter((a) => a.stats.balance > 0).sort((a, b) => b.stats.available - a.stats.available || b.stats.balance - a.stats.balance);
     const owing = agentsList.filter((a) => a.stats.balance < 0).sort((a, b) => a.stats.balance - b.stats.balance);
-    const ripe = (o) => o.status === 'delivered' && o.due <= wait.today;
+    const ripe = (o) => o.status === 'delivered' && !o.held && o.due <= wait.today;
+    const held = wait.orders.filter((o) => o.held);
     const real = list.filter((p) => !p.undone_at);
     // Filters: agent (or a leader's whole team), date, method, the agent's district.
     const pf = { agent: '', date: '', date_from: '', date_to: '', method: '', dist: '' };
@@ -2644,13 +2658,14 @@
     const methods = [...new Set(list.map((p) => p.method).filter(Boolean))].sort();
     const distsP = [...new Set(agentsList.map((a) => a.district).filter(Boolean))];
     const back = -total((w) => Math.min(0, w.balance));
-    const TABS = [['pay', 'Pay agents', toPay.length + owing.length], ['wait', 'Waiting', wait.orders.length], ['hist', 'Payments', list.length], ['book', 'Ledger', book.rows.length]];
+    const TABS = [['pay', 'Pay agents', toPay.length + owing.length], ['wait', 'Waiting', wait.orders.length], ['cost', 'Missing costs', costs.length], ['hist', 'Payments', list.length], ['book', 'Ledger', book.rows.length]];
     view.innerHTML = `<div id="payWrap"><div class="stats">
         ${TN.statCard({ label: 'Ready to pay', value: money(total((w) => Math.max(0, w.available))), sub: back ? `${money(back)} to get back` : 'Approved and available', ic: 'wallet', hl: true })}
         ${TN.statCard({ label: 'Approved for later', value: money(total((w) => w.soon)), sub: wait.payday ? `Next payout day ${niceDay(wait.payday)}` : 'No fixed payout days', ic: 'calendar', tone: 'info' })}
         ${TN.statCard({ label: 'Pending', value: money(total((w) => w.pending)), sub: `${wait.orders.length} paid order${wait.orders.length === 1 ? '' : 's'}`, ic: 'clock', tone: 'warn' })}
         ${TN.statCard({ label: 'Paid so far', value: money(real.reduce((t, p) => t + p.amount, 0)), sub: `${real.length} payment${real.length === 1 ? '' : 's'}`, ic: 'check', tone: 'ok' })}
       </div>
+      ${held.length ? `<div class="notice warn cost-note">${icon('alert')}<div><b>Commission of ${held.length} order${held.length === 1 ? '' : 's'} waits for your cost.</b> ${money(held.reduce((t, o) => t + o.amount, 0))} is not paid to agents until you add what the product costs you.</div><button type="button" class="btn sm primary" data-tab="cost">Add costs</button></div>` : ''}
       <div class="chips" id="payTabs" role="tablist" style="margin:16px 0 14px"></div>
       <div id="pfbox"></div><div id="pfsum"></div><div id="payList"></div></div>`;
     const agentOk = (id) => {
@@ -2681,9 +2696,9 @@
         const rows = wait.orders.filter((o) => o.split.some((x) => agentOk(x.agent_id)));
         shown = rows;
         const ready = rows.filter(ripe);
-        const state = (o) => (o.status !== 'delivered' ? '<span class="badge info">Not delivered yet</span>' : ripe(o) ? '<span class="badge ok">Ready to approve</span>'
+        const state = (o) => (o.status !== 'delivered' ? '<span class="badge info">Not delivered yet</span>' : o.held ? '<span class="badge bad">Your cost is missing</span>' : ripe(o) ? '<span class="badge ok">Ready to approve</span>'
           : `<span class="badge warn">${wait.auto ? 'By itself on' : 'Refunds until'} ${niceDay(o.due)}</span>`);
-        const act = (o) => (o.status === 'delivered' ? `<button class="btn sm ${ripe(o) ? 'primary' : 'ghost'}" data-approve="${o.id}">${ripe(o) ? 'Approve' : 'Approve now'}</button>` : '');
+        const act = (o) => (o.held ? '<button class="btn sm ghost" data-tab="cost">Add cost</button>' : o.status === 'delivered' ? `<button class="btn sm ${ripe(o) ? 'primary' : 'ghost'}" data-approve="${o.id}">${ripe(o) ? 'Approve' : 'Approve now'}</button>` : '');
         const split = (o) => o.split.map((x) => `${esc(x.name)} <span class="muted">${ROLE[x.role]}</span> <b class="tnum">${money(x.amount)}</b>`).join('<br>');
         return rows.length ? `${ready.length > 1 ? `<div class="notice" style="margin-bottom:14px;align-items:center">${icon('check')}<div style="flex:1">${ready.length} orders are past the ${wait.days} days for refunds.</div><button class="btn sm primary" data-approve="${ready.map((o) => o.id).join()}">Approve all ${ready.length}</button></div>` : ''}
           <div class="table-wrap d-only"><table class="t"><thead><tr><th>Order</th><th>Customer</th><th>Who gets it</th><th class="num">Commission</th><th>Approval</th><th></th></tr></thead><tbody>
@@ -2692,6 +2707,15 @@
           <div class="m-list m-only">${rows.map((o) => `<div class="m-item"><div class="grow"><b>${esc(o.order_no)}</b><small>${esc(o.customer_name)}</small><div class="small" style="margin:6px 0">${split(o)}</div>${state(o)}</div>
             <div class="end"><b class="tnum">${money(o.amount)}</b><div style="margin-top:8px">${act(o)}</div></div></div>`).join('')}</div>`
           : empty('clock', 'Nothing is waiting', 'Commission of paid orders shows here until it is approved.');
+      },
+      cost() {
+        shown = costs;
+        const info = (c) => [c.price && `${money(c.price)}${c.billing === 'month' || c.billing === 'year' ? ` every ${c.billing}` : ''}`, c.waiting ? `${c.waiting} order${c.waiting === 1 ? '' : 's'} waiting` : c.orders ? `${c.orders} sold` : 'Not sold yet'].filter(Boolean).join(', ');
+        return costs.length ? `<form id="costForm" class="card cost-list"><p class="muted">Type what you pay for one piece${costs.some((c) => c.billing === 'month' || c.billing === 'year') ? ' (one month or one year for a plan)' : ''}. It also goes into the orders that were sold without a cost.</p>
+            ${costs.map((c, i) => `<div class="cost-row" data-cost="${i}"><div class="grow"><b>${esc(c.product_name)}</b>${c.plan_name ? `<span>${esc(c.plan_name)}</span>` : ''}<small class="${c.waiting ? 'wait' : ''}">${info(c)}</small></div>
+              <input class="input" type="number" min="1" inputmode="numeric" placeholder="Your cost" aria-label="Your cost of ${esc(c.product_name)}, ${esc(c.plan_name)}"><label class="check"><input type="checkbox"><span>Costs nothing</span></label></div>`).join('')}
+            <div class="cost-foot"><button class="btn primary" id="costSave" disabled>Save costs</button><span class="small muted" id="costN"></span></div></form>`
+          : empty('check', 'Every product has a cost', 'Nothing is held back.');
       },
       hist(span) {
         const rows = list.filter((p) => agentOk(p.agent_id) && inSpan(p.created_at, span) && (!pf.method || p.method === pf.method));
@@ -2722,6 +2746,7 @@
     const csv = {
       pay: ['agents-to-pay', ['Agent', 'Code', 'District', 'Ready to pay', 'Approved for later', 'Payout day', 'Pending', 'Paid so far', 'Bank details'], (a) => [a.name, a.agent_code, a.district, a.stats.available, a.stats.soon, a.stats.soon_at, a.stats.pending, a.stats.paid, a.bank_details]],
       wait: ['commission-waiting', ['Order', 'Customer', 'Paid', 'Delivered', 'Approved on', 'Commission', 'Who gets it'], (o) => [o.order_no, o.customer_name, o.paid_at, o.delivered_at, o.due, o.amount, o.split.map((x) => `${x.name} ${x.amount}`).join('; ')]],
+      cost: ['missing-costs', ['Product', 'Plan', 'Price', 'Orders without cost', 'Orders waiting'], (c) => [c.product_name, c.plan_name, c.price, c.orders, c.waiting]],
       hist: ['payouts', ['Date', 'Agent', 'Code', 'Amount', 'Method', 'Reference', 'Note', 'Recorded by', 'Undone', 'Why undone'], (p) => [p.created_at, p.agent_name, p.agent_code, p.amount, p.method, p.ref, p.note, p.who, p.undone_at, p.undone_note]],
       book: ['commission-ledger', ['Line', 'Date', 'Agent', 'Code', 'What happened', 'Amount', 'Approved amount', 'Order', 'Part', 'Payout day', 'Reference', 'Note', 'By'], (x) => [x.id, x.at, x.agent_name, x.agent_code, LINE[x.kind][0], x.amount, x.kind === 'approve' ? x.base : '', x.order_no, x.role ? ROLE[x.role] : '', x.ready_at, x.ref, x.note, x.who]],
     };
@@ -2730,12 +2755,13 @@
       $('#payList').innerHTML = draw[payTab](dateSpan(pf.date, pf.date_from, pf.date_to));
       const sum = payTab === 'hist' ? `<span>Total <b>${money(shown.reduce((t, p) => t + (p.undone_at ? 0 : p.amount), 0))}</b></span>` : payTab === 'wait' ? `<span>Commission <b>${money(shown.reduce((t, o) => t + o.amount, 0))}</b></span>`
         : payTab === 'pay' ? `<span>Ready to pay <b>${money(total((w) => Math.max(0, w.available), shown))}</b></span>` : '';
-      $('#pfsum').innerHTML = shown.length ? `<div class="fsum"><span><b>${shown.length}</b> ${{ pay: 'agent', wait: 'order', hist: 'payment', book: 'line' }[payTab]}${shown.length === 1 ? '' : 's'}</span>${sum}<span class="spacer"></span><button type="button" class="btn sm ghost" id="pcsv">${icon('download', 'sm')}Export CSV</button></div>` : '';
+      $('#pfsum').innerHTML = shown.length ? `<div class="fsum"><span><b>${shown.length}</b> ${{ pay: 'agent', wait: 'order', cost: 'product', hist: 'payment', book: 'line' }[payTab]}${shown.length === 1 ? '' : 's'}</span>${sum}<span class="spacer"></span><button type="button" class="btn sm ghost" id="pcsv">${icon('download', 'sm')}Export CSV</button></div>` : '';
     };
     const filters = () => {
       const dated = payTab === 'hist' || payTab === 'book';
       if (!dated) { pf.date = ''; pf.date_from = ''; pf.date_to = ''; }
       if (payTab !== 'hist') pf.method = '';
+      $('#pfbox').hidden = payTab === 'cost';
       filterBar($('#pfbox'), [
         { key: 'agent', label: 'Agent', all: 'Any agent', options: [
           ...(leadersP.length ? [{ group: 'Whole team (leader + everyone under them)', items: leadersP.map((a) => [`t${a.id}`, `${a.name} + team`]) }] : []),
@@ -2748,6 +2774,25 @@
     filters();
     renderPay();
     $('#newPay').onclick = () => payoutForm(null, shell.refresh);
+    // Missing costs: only the lines that were filled in are saved.
+    const filled = () => $$('.cost-row', $('#payList')).map((r) => ({ c: costs[r.dataset.cost], cost: r.querySelector('[type=number]').value, free: r.querySelector('[type=checkbox]').checked })).filter((x) => x.free || Number(x.cost) > 0);
+    $('#payList').addEventListener('input', (e) => {
+      const r = e.target.closest('.cost-row'); if (!r) return;
+      r.querySelector('[type=number]').disabled = r.querySelector('[type=checkbox]').checked;
+      const n = filled().length;
+      $('#costSave').disabled = !n; $('#costN').textContent = n ? `${n} filled in` : '';
+    });
+    $('#payList').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const b = $('#costSave'); const rows = filled();
+      const loss = rows.filter((x) => !x.free && x.c.price && Number(x.cost) >= x.c.price);
+      if (loss.length && !(await TN.confirmBox(`${loss.map((x) => `${x.c.product_name}, ${x.c.plan_name}`).join('; ')}: the cost is not less than the price. Save it anyway?`, { okText: 'Save' }))) return;
+      TN.setBusy(b, true);
+      try {
+        const r = await api('/api/admin/costs', { method: 'POST', body: { rows: rows.map((x) => ({ plan_id: x.c.plan_id, item_id: x.c.plan_id ? null : x.c.item_id, cost: x.free ? null : x.cost, free: x.free })) } });
+        toast(`${r.count} cost${r.count === 1 ? '' : 's'} saved${r.orders ? `, ${r.orders} order${r.orders === 1 ? '' : 's'} updated` : ''}`); shell.refresh(); refreshBadges();
+      } catch (ex) { toast(ex.message, 'error'); TN.setBusy(b, false); }
+    });
     $('#payWrap').addEventListener('click', async (e) => {
       const hit = (k) => e.target.closest(`[data-${k}]`);
       if (hit('tab')) { payTab = hit('tab').dataset.tab; filters(); renderPay(); return; }
@@ -2937,7 +2982,10 @@
             ${field('No leader above the seller', sel('vacant_share', [['seller', 'The seller keeps that share'], ['company', 'The company keeps that share']]))}</div>
           <div class="grid-2" style="margin-top:12px">${field('Smallest payout', `<input class="input" name="payout_min" type="number" min="0" value="${esc(s.payout_min)}">`, '(0 = any amount)')}
             ${field('Largest payout', `<input class="input" name="payout_max" type="number" min="0" value="${esc(s.payout_max)}">`, '(0 = no limit)')}</div>
-          <div class="grid-2" style="margin-top:12px">${field('Months renewals pay commission', `<input class="input" name="renewal_months" type="number" min="0" max="120" value="${esc(s.renewal_months)}">`, '(from the first payment, 0 = always)')}</div></div>
+          <div class="grid-2" style="margin-top:12px">${field('Months renewals pay commission', `<input class="input" name="renewal_months" type="number" min="0" max="120" value="${esc(s.renewal_months)}">`, '(from the first payment, 0 = always)')}</div>
+          <div class="grid-2" style="margin-top:12px">${field('Most commission of a sale, %', `<input class="input" name="comm_cap_first" type="number" min="0" max="100" step="0.5" value="${esc(s.comm_cap_first)}">`, '(of the price less your cost, 0 = no limit)')}
+            ${field('Most commission of a renewal, %', `<input class="input" name="comm_cap_renew" type="number" min="0" max="100" step="0.5" value="${esc(s.comm_cap_renew)}">`, '(of the price less your cost, 0 = no limit)')}</div>
+          <p class="small muted" style="margin:10px 0 0" id="capEx"></p></div>
         <div><button class="btn primary">Save settings</button></div></div></form>
       <div style="display:grid;gap:14px;align-self:start">
       <div class="card" id="mailCard"><div class="card-title"><h3>Email</h3><span id="mailBadge"></span></div><div id="mailBody"><div class="skel" style="height:60px"></div></div></div>
@@ -3114,14 +3162,21 @@
     };
     $('#sf').addEventListener('input', teamExample);
     teamExample();
+    const capExample = () => {
+      const [a, b] = ['comm_cap_first', 'comm_cap_renew'].map((k) => Number($('#sf')[k].value) || 0);
+      const line = (pct, what) => (pct ? `${what} pays at most ${money(Math.floor(6000 * pct / 100))}` : `${what} has no limit`);
+      $('#capEx').textContent = `Price ${money(10000)}, your cost ${money(4000)}: a sale ${line(a, '').trim()}, a renewal ${line(b, '').trim()}. Orders that are already made keep their commission.`;
+    };
+    $('#sf').addEventListener('input', capExample);
+    capExample();
     $('#sf').addEventListener('submit', async (e) => {
       e.preventDefault();
       const f = e.target;
       const body = Object.fromEntries(['store_name', 'currency', 'tagline', 'whatsapp', 'hotline', 'company', 'address', 'contact_phone', 'bank_details',
         'team_parent_pct', 'team_grand_pct', 'team_limit_l1', 'team_limit_l2',
-        'refund_days', 'commission_approval', 'payout_days', 'vacant_share', 'payout_min', 'payout_max', 'renewal_months'].map((k) => [k, f[k].value]));
+        'refund_days', 'commission_approval', 'payout_days', 'vacant_share', 'payout_min', 'payout_max', 'renewal_months', 'comm_cap_first', 'comm_cap_renew'].map((k) => [k, f[k].value]));
       body.palette = f.palette.value;
-      try { await api('/api/admin/settings', { method: 'PUT', body }); smsInfo = null; toast('Settings saved'); TN.setCurrency(body.currency); TN.applyPalette(body.palette); savedPalette = body.palette; settings = { ...settings, ...body }; }
+      try { await api('/api/admin/settings', { method: 'PUT', body }); smsInfo = null; loadCaps().catch(() => {}); toast('Settings saved'); TN.setCurrency(body.currency); TN.applyPalette(body.palette); savedPalette = body.palette; settings = { ...settings, ...body }; }
       catch (ex) { toast(ex.message, 'error'); }
     });
     $('#pw').addEventListener('submit', async (e) => {

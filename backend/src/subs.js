@@ -23,11 +23,13 @@ function paidCycles(s, n, limit) {
   return Math.max(0, Math.min(n, all - s.cycles));
 }
 // The commission of one payment of "amount" that covers n months (or years).
-function commission(s, amount, n, limit) {
+// cap = { pct, cost, known }: at most pct % of what is left after the cost, when the cost is known.
+function commission(s, amount, n, limit, cap) {
   const k = paidCycles(s, n, limit);
   if (!k) return 0;
   const c = s.renew_type === 'fixed' ? s.renew_value * s.qty * k : (amount * k / n) * s.renew_value / 100;
-  return Math.max(0, Math.min(amount, Math.round(c)));
+  const most = cap && cap.pct && cap.known ? Math.floor((amount - cap.cost) * k * cap.pct / (n * 100)) : amount;
+  return Math.max(0, Math.min(amount, most, Math.round(c)));
 }
 
 // What a renewal pays for this order line. An agent with a rate of their own that is lower than the plan's never gets more for a renewal than for the sale.

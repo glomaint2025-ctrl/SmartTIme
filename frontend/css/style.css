@@ -2615,3 +2615,11 @@ html:is([lang="si"], [lang="ta"]) :is(h1, h2, h3, h4) { line-height: 1.35; }
 .rp-key { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--ink-3); } .rp-key i { width: 10px; height: 10px; border-radius: 3px; background: var(--brand); } .rp-key i.b { margin-left: 8px; background: var(--chart-2); }
 .rp-card { display: block; } .rp-card > b { display: block; font-size: 15px; } .rp-card.all { border-color: var(--line-2); }
 .rp-card dl { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 14px; margin: 10px 0 0; } .rp-card dt { font-size: 12.5px; color: var(--ink-3); } .rp-card dd { margin: 0; font-size: 14px; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+
+/* Admin -> Payouts: products without a cost */
+.cost-note { margin-top: 14px; align-items: center; } .cost-note > div { flex: 1; min-width: 0; } .cost-note .btn { flex: none; }
+.cost-list > p { margin: 0 0 6px; } .cost-row { display: flex; align-items: center; gap: 14px; padding: 12px 0; border-top: 1px solid var(--line); }
+.cost-row .grow { flex: 1; min-width: 0; } .cost-row b { display: block; } .cost-row .grow span { font-size: 14px; color: var(--ink-2); } .cost-row small { display: block; color: var(--ink-3); } .cost-row small.wait { color: var(--warn); font-weight: 600; }
+.cost-row .input { width: 150px; flex: none; } .cost-row .check { flex: none; margin: 0; }
+.cost-foot { display: flex; align-items: center; gap: 12px; padding-top: 14px; border-top: 1px solid var(--line); }
+@media (max-width: 640px) { .cost-note { flex-wrap: wrap; } .cost-note .btn { width: 100%; } .cost-row { flex-wrap: wrap; gap: 8px 12px; } .cost-row .grow { flex: 1 0 100%; } .cost-row .input { flex: 1; width: auto; min-width: 0; } }

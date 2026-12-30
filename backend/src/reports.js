@@ -1,7 +1,7 @@
 // The numbers of Admin -> Reports.
 //
 //   A sale counts on the day its payment was confirmed. A refund counts on the day the money went back, so a month that is over
-//   does not change later. Orders that are not paid, or were cancelled, do not count.
+//   does not change later (only a missing cost that is typed in later still changes its profit). Orders that are not paid, or were cancelled, do not count.
 //   profit = sales - refunds - cost - commission (less the commission taken back with a refund)
 //
 // An order with more than one product is divided by the price of each line. The parts always add up to the order.
@@ -41,7 +41,7 @@ async function build({ from, to, today, money, cost }) {
   ]);
   const ids = [...new Set([...orders.map((o) => o.id), ...refunds.map((r) => r.order_id)])];
   const [items, shares, backs] = await Promise.all([
-    db.prepare('SELECT i.order_id, i.product_id, COALESCE(p.name, i.product_name) AS name, i.qty, i.unit_price, i.unit_cost, i.unit_commission FROM order_items i LEFT JOIN products p ON p.id = i.product_id WHERE i.order_id = ANY(?) ORDER BY i.id').all(ids),
+    db.prepare('SELECT i.order_id, i.product_id, COALESCE(p.name, i.product_name) AS name, i.qty, i.unit_price, i.unit_cost, i.cost_free, i.unit_commission FROM order_items i LEFT JOIN products p ON p.id = i.product_id WHERE i.order_id = ANY(?) ORDER BY i.id').all(ids),
     db.prepare('SELECT order_id, agent_id, amount FROM order_commissions WHERE order_id = ANY(?)').all(orders.map((o) => o.id)),
     db.prepare("SELECT refund_id, agent_id, amount FROM ledger WHERE kind = 'reverse' AND refund_id = ANY(?)").all(refunds.map((r) => r.id)),
   ]);
@@ -73,7 +73,7 @@ async function build({ from, to, today, money, cost }) {
       const x = product(it);
       if (!seen.has(x)) { x.orders += 1; seen.add(x); }
       x.units += it.qty; x.sales += sales[i]; x.cost += costs[i]; x.commission += comm[i];
-      if (it.unit_price > 0 && !it.unit_cost) total.no_cost += sales[i];
+      if (it.unit_price > 0 && !it.unit_cost && !it.cost_free) total.no_cost += sales[i];
     });
   }
   for (const r of refunds) {

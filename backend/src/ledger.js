@@ -3,6 +3,7 @@
 //
 //   earn         + the customer's payment is confirmed. The commission is pending.
 //   approve        the order is delivered and the time for refunds is over (or an admin approved it). No money moves;
+//                  an order with a product whose cost is not known waits (HELD), so nobody is paid out of a loss.
 //                  ready_at is the payout day it becomes available on ('' = at once).
 //   reverse      - the order was refunded, all or in part, or cancelled after the payment.
 //   payout       - the store paid the agent.      payout_back  + that payout was undone.
@@ -39,6 +40,9 @@ function nextPayday(day, rule) {
 const OC = `(SELECT c.id, c.order_id, c.agent_id, c.role, c.amount AS gross, (c.amount + COALESCE(SUM(l.amount) FILTER (WHERE l.kind = 'reverse'), 0))::int AS amount,
   COALESCE(BOOL_OR(l.kind = 'approve'), false) AS ok FROM order_commissions c LEFT JOIN ledger l ON l.oc_id = c.id GROUP BY c.id, c.order_id, c.agent_id, c.role, c.amount)`;
 
+// An order (o) that still has a commission product without a cost: nothing of it is approved, by itself or by hand.
+const HELD = 'EXISTS (SELECT 1 FROM order_items hi WHERE hi.order_id = o.id AND hi.unit_cost = 0 AND hi.cost_free = 0 AND hi.unit_commission > 0)';
+
 const add = (e) => db.prepare(`INSERT INTO ledger (agent_id, kind, amount, base, oc_id, order_id, refund_id, payout_id, ready_at, note, who, at)
   VALUES (?,?,?,?,?,?,?,?,?,?,?,${NOW}) ON CONFLICT DO NOTHING`)
   .run(e.agent_id, e.kind, e.amount || 0, e.base || 0, e.oc_id || null, e.order_id || null, e.refund_id || null, e.payout_id || null, e.ready_at || '', e.note || '', e.who || '');
@@ -46,14 +50,15 @@ const add = (e) => db.prepare(`INSERT INTO ledger (agent_id, kind, amount, base,
 // Commission lines that are due now: paid orders with no "earn" yet, and delivered orders whose refund time is over.
 const DUE_DAY = "substr(COALESCE(o.delivered_at, o.updated_at), 1, 10)";
 function due(r, orderId) {
+  const ripe = r.auto ? `(NOT c.ok AND o.status = 'delivered' AND ${DUE_DAY} <= to_char(${TODAY}::date - ${r.days}, 'YYYY-MM-DD') AND NOT ${HELD})` : 'false';
   return db.prepare(`SELECT c.id, c.order_id, c.agent_id, c.amount, c.net, c.earned, o.status, ${DUE_DAY} AS day,
-      (NOT c.ok AND o.status = 'delivered' AND ${r.auto ? `${DUE_DAY} <= to_char(${TODAY}::date - ${r.days}, 'YYYY-MM-DD')` : 'false'}) AS ripe
+      ${ripe} AS ripe
     FROM (SELECT c.id, c.order_id, c.agent_id, c.amount, c.amount + COALESCE(SUM(l.amount) FILTER (WHERE l.kind = 'reverse'), 0) AS net,
         COALESCE(BOOL_OR(l.kind = 'earn'), false) AS earned, COALESCE(BOOL_OR(l.kind = 'approve'), false) AS ok
       FROM order_commissions c LEFT JOIN ledger l ON l.oc_id = c.id ${orderId ? 'WHERE c.order_id = ?' : ''} GROUP BY c.id, c.order_id, c.agent_id, c.amount
       HAVING NOT (COALESCE(BOOL_OR(l.kind = 'earn'), false) AND COALESCE(BOOL_OR(l.kind = 'approve'), false))) c
     JOIN orders o ON o.id = c.order_id WHERE o.status IN ('paid','in_progress','delivered')
-      AND (NOT c.earned OR (NOT c.ok AND o.status = 'delivered' AND ${r.auto ? `${DUE_DAY} <= to_char(${TODAY}::date - ${r.days}, 'YYYY-MM-DD')` : 'false'}))
+      AND (NOT c.earned OR ${ripe})
     ORDER BY c.id`).all(...(orderId ? [orderId] : []));
 }
 // Write the lines that are due. There is no timer: pages that show money call this first.
@@ -74,7 +79,7 @@ async function approve(settings, orderIds, who, today) {
   const ready = nextPayday(today, rules(settings).payday);
   return await tx(async () => {
     const rows = await db.prepare(`SELECT oc.id, oc.order_id, oc.agent_id, oc.amount FROM ${OC} oc JOIN orders o ON o.id = oc.order_id
-      WHERE oc.order_id = ANY(?) AND NOT oc.ok AND o.status = 'delivered'`).all(orderIds);
+      WHERE oc.order_id = ANY(?) AND NOT oc.ok AND o.status = 'delivered' AND NOT ${HELD}`).all(orderIds);
     for (const x of rows) await add({ agent_id: x.agent_id, oc_id: x.id, order_id: x.order_id, kind: 'approve', base: x.amount, ready_at: ready, who });
     return new Set(rows.map((x) => x.order_id)).size;
   });
@@ -116,4 +121,4 @@ async function wallets(ids) {
 }
 const EMPTY = { pending: 0, pending_orders: 0, earned: 0, reversed: 0, paid: 0, settled: 0, balance: 0, soon: 0, soon_at: '', available: 0 };
 
-module.exports = { RULES, OC, EMPTY, rules, nextPayday, addDays, add, sync, approve, reverse, wallets };
+module.exports = { HELD, RULES, OC, EMPTY, rules, nextPayday, addDays, add, sync, approve, reverse, wallets };
