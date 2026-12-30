@@ -446,6 +446,14 @@ const ADD_POLICIES = `CREATE TABLE IF NOT EXISTS policies (
 );
 ALTER TABLE policies ENABLE ROW LEVEL SECURITY;
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS policy_id INTEGER REFERENCES policies(id)`;
+// A plan paid every month or year can have a setup fee, paid once with the first payment. In an order it is a line of its own (setup = 1), so the plan
+// that starts from the order, and its renewals, only know the price of the month or year.
+const ADD_SETUP = `ALTER TABLE plans ADD COLUMN IF NOT EXISTS setup_fee INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE plans ADD COLUMN IF NOT EXISTS setup_cost INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE plans ADD COLUMN IF NOT EXISTS setup_cost_free INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE plans ADD COLUMN IF NOT EXISTS setup_type TEXT NOT NULL DEFAULT 'percent' CHECK (setup_type IN ('percent','fixed'));
+ALTER TABLE plans ADD COLUMN IF NOT EXISTS setup_value DOUBLE PRECISION NOT NULL DEFAULT 10;
+ALTER TABLE order_items ADD COLUMN IF NOT EXISTS setup INTEGER NOT NULL DEFAULT 0`;
 // An order for a customer who is the lead of another agent waits for a decision of the office (backend/src/checks.js). moved = that commission went to another agent.
 const ADD_CHECKS = `ALTER TABLE order_commissions ADD COLUMN IF NOT EXISTS moved INTEGER NOT NULL DEFAULT 0;
 CREATE TABLE IF NOT EXISTS order_checks (
@@ -823,6 +831,7 @@ ${ADD_CHECKS};
 ${ADD_OPEN};
 ${ADD_FINANCE};
 ${ADD_POLICIES};
+${ADD_SETUP};
 ${ADD_SECURITY}`;
 const TABLES = ['users', 'sessions', 'categories', 'products', 'plans', 'agent_overrides', 'orders', 'order_items', 'license_keys', 'payouts', 'settings', 'order_commissions', 'files', 'password_tokens', 'conversations', 'messages', 'message_reads', 'tries', 'audit_log', 'phone_codes', 'refunds', 'ledger', 'subs', 'materials', 'material_done'];
 // Every table of the shop, in the order they are made. Read from the schema itself, so a backup can't forget a new one.
@@ -962,6 +971,7 @@ function init() {
         try { await query('SELECT helper FROM order_commissions LIMIT 1'); } catch (e) { if (e.code !== '42703') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_OPEN}`); }
         if (!(await query("SELECT 1 FROM pg_constraint WHERE conname = 'users_role_check' AND pg_get_constraintdef(oid) LIKE '%finance%'")).rows.length) await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_FINANCE}`);
         try { await query('SELECT policy_id FROM orders LIMIT 1'); } catch (e) { if (e.code !== '42703') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_POLICIES}`); }
+        try { await query('SELECT setup FROM order_items LIMIT 1'); } catch (e) { if (e.code !== '42703') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_SETUP}`); }
       }
     }
     if (!ready) {

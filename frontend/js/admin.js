@@ -1112,7 +1112,9 @@
         <div class="pl-bar" aria-hidden="true">${part('cost', pl.cost_price)}${part('agent', pl.commission)}${part('keep', pl.profit)}</div>
         <div class="pl-parts"><span class="cost">Your cost <b>${pl.cost_known ? money(pl.cost_price) : 'not added'}</b></span><span class="agent">Agent gets <b>${money(pl.commission)}</b></span>
           <span class="${pl.profit < 0 ? 'loss' : 'keep'}">${pl.profit < 0 ? 'You lose' : 'You keep'} <b>${money(Math.abs(pl.profit))}</b></span>
-          ${p.delivery_mode === 'auto' && p.plans.length > 1 ? `<span>${nKeys(pl.available || 0)}</span>` : ''}</div></div>`;
+          ${p.delivery_mode === 'auto' && p.plans.length > 1 ? `<span>${nKeys(pl.available || 0)}</span>` : ''}</div>
+        ${pl.setup_fee ? `<div class="pl-parts pl-setup"><span>Setup fee <b>${money(pl.setup_fee)}</b>, one time</span><span class="cost">Your cost <b>${pl.setup_known ? money(pl.setup_cost) : 'not added'}</b></span><span class="agent">Agent gets <b>${money(pl.setup_commission)}</b></span>
+          <span class="${pl.setup_profit < 0 ? 'loss' : 'keep'}">${pl.setup_profit < 0 ? 'You lose' : 'You keep'} <b>${money(Math.abs(pl.setup_profit))}</b></span></div>` : ''}</div>`;
     };
     const rowHtml = (p) => {
       const note = !p.active ? '<span class="badge">Hidden</span>' : soldOut(p) ? '<span class="badge bad">No keys</span>' : lowKeys(p) ? '<span class="badge warn">Low keys</span>' : '';
@@ -1632,6 +1634,7 @@
       const row = document.createElement('div');
       row.className = 'plan-row';
       if (pl.id) { row.dataset.id = pl.id; row.dataset.renewSet = 1; }
+      if (pl.setup_fee) row.dataset.setupSet = 1;
       row.innerHTML = `${field('Plan name', `<input class="input" data-f="name" value="${esc(pl.name || '')}" placeholder="Any name: 1 Month, Family pack..." maxlength="60">`)}
         ${field('Price *', `<input class="input" data-f="price" type="number" min="1" inputmode="numeric" value="${esc(pl.price ?? '')}">`)}
         ${field('Old price', `<input class="input" data-f="compare_price" type="number" min="0" inputmode="numeric" value="${esc(pl.compare_price || '')}" placeholder="optional">`)}
@@ -1644,6 +1647,13 @@
         <div class="field" data-renew hidden><span>Commission of a renewal</span><div class="row" style="gap:4px">
           <input class="input" data-f="renew_value" type="number" min="0" step="0.5" value="${esc(pl.renew_value ?? 10)}" style="min-width:0">
           <select class="select" data-f="renew_type" aria-label="Kind of renewal commission" style="width:64px;padding:0 6px;background-image:none"><option value="percent" ${pl.renew_type !== 'fixed' ? 'selected' : ''}>%</option><option value="fixed" ${pl.renew_type === 'fixed' ? 'selected' : ''}>${esc(settings.currency)}</option></select></div></div>
+        <div class="plan-setup" data-setup hidden>
+          ${field('Setup fee, paid once', `<input class="input" data-f="setup_fee" type="number" min="0" inputmode="numeric" value="${esc(pl.setup_fee || '')}" placeholder="optional">`)}
+          <div class="field" data-setup-more hidden><span>Setup commission</span><div class="row" style="gap:4px">
+            <input class="input" data-f="setup_value" type="number" min="0" step="0.5" value="${esc(pl.setup_value ?? 10)}" style="min-width:0">
+            <select class="select" data-f="setup_type" aria-label="Kind of setup commission" style="width:64px;padding:0 6px;background-image:none"><option value="percent" ${pl.setup_type !== 'fixed' ? 'selected' : ''}>%</option><option value="fixed" ${pl.setup_type === 'fixed' ? 'selected' : ''}>${esc(settings.currency)}</option></select></div></div>
+          <div class="field" data-setup-more hidden><span>Your cost of the setup</span><input class="input" data-f="setup_cost" type="number" min="0" inputmode="numeric" aria-label="Your cost of the setup" value="${esc(pl.setup_cost || '')}"></div>
+          <label class="plan-on" data-setup-more hidden><input type="checkbox" data-f="setup_cost_free" ${pl.setup_cost_free ? 'checked' : ''}><span>Setup costs me nothing</span></label></div>
         ${field('Plan code', `<input class="input" data-f="code" value="${esc(pl.code || '')}" maxlength="30" autocomplete="off" autocapitalize="characters" placeholder="optional">`)}
         <label class="plan-on"><input type="checkbox" data-f="active" ${pl.active === false ? '' : 'checked'}><span>On the site</span></label>
         <button type="button" class="btn icon-btn sm ghost" data-rm-plan aria-label="Remove plan" style="align-self:end">${icon('trash', 'sm')}</button>
@@ -1679,6 +1689,17 @@
       const ask = g('billing') === 'ask';
       const again = g('billing') === 'month' || g('billing') === 'year';
       row.querySelector('[data-renew]').hidden = !again;
+      row.querySelector('[data-setup]').hidden = !again;
+      const fee = again ? Number(g('setup_fee')) || 0 : 0;
+      row.querySelectorAll('[data-setup-more]').forEach((x) => { x.hidden = !fee; });
+      // Until it is typed in, the setup fee pays the same % as the plan.
+      if (!row.dataset.setupSet) row.querySelector('[data-f=setup_value]').value = g('commission_type') === 'percent' ? g('commission_value') || 0 : 10;
+      const sFree = row.querySelector('[data-f=setup_cost_free]').checked;
+      row.querySelector('[data-f=setup_cost]').disabled = sFree;
+      const sCost = sFree ? 0 : Number(g('setup_cost')) || 0;
+      const sFull = commOf(fee, g('setup_type'), g('setup_value'));
+      const sComm = limited(sFull, fee, sCost, sFree || sCost > 0, caps.first);
+      const setupInfo = fee ? `<div>Setup fee: agent <b>${money(sComm)}</b>${sComm < sFull ? ` <small>(limited, was ${money(sFull)})</small>` : ''}, you keep <b style="color:${fee - sCost - sComm >= 0 ? 'var(--ok)' : 'var(--bad)'}">${money(fee - sCost - sComm)}</b></div>${sFree || sCost > 0 ? '' : '<div><small>Add your cost of the setup. Until then the commission of the first order is not paid.</small></div>'}` : '';
       // Until it is typed in, a new plan's renewal pays half of the first commission, at most 10% (halfOf() in backend/src/subs.js).
       if (!row.dataset.renewSet) {
         const half = Number(g('commission_value')) / 2 || 0;
@@ -1690,10 +1711,10 @@
       const keep = price - cost - comm;
       const direct = price - cost;
       profitBanner.innerHTML = price
-        ? `<span class="ppb-icon">${icon('wallet')}</span><div class="ppb-copy"><div>Agent Earnings: <b>${money(comm)}</b>${again ? ` <small>(renewal ${money(limited(commOf(price, g('renew_type'), g('renew_value')), price, cost, known, caps.renew))})</small>` : ''}${comm < full ? ` <small>(limited, was ${money(full)})</small>` : ''}</div><div>Your Profit: <b style="color:${keep >= 0 ? 'var(--ok)' : 'var(--bad)'}">${money(keep)}</b> <small>(${money(direct)} direct)</small></div>${known ? '' : '<div><small>Add your cost. Until then the commission of this plan is not paid.</small></div>'}</div><span class="ppb-chart">${icon('chart')}</span>`
+        ? `<span class="ppb-icon">${icon('wallet')}</span><div class="ppb-copy"><div>Agent Earnings: <b>${money(comm)}</b>${again ? ` <small>(renewal ${money(limited(commOf(price, g('renew_type'), g('renew_value')), price, cost, known, caps.renew))})</small>` : ''}${comm < full ? ` <small>(limited, was ${money(full)})</small>` : ''}</div><div>Your Profit: <b style="color:${keep >= 0 ? 'var(--ok)' : 'var(--bad)'}">${money(keep)}</b> <small>(${money(direct)} direct)</small></div>${known ? '' : '<div><small>Add your cost. Until then the commission of this plan is not paid.</small></div>'}${setupInfo}</div><span class="ppb-chart">${icon('chart')}</span>`
         : `<span class="ppb-icon">${icon('wallet')}</span><div class="ppb-copy"><div>Enter a price to preview <b>Agent Earnings</b> &amp; <b>Your Profit</b></div></div>`;
     }
-    planBox.addEventListener('input', (e) => { const r = e.target.closest('.plan-row'); if (r) { if (/^renew_/.test(e.target.dataset.f || '')) r.dataset.renewSet = 1; calcPlan(r); syncPlanTabs(); } });
+    planBox.addEventListener('input', (e) => { const r = e.target.closest('.plan-row'); if (r) { if (/^renew_/.test(e.target.dataset.f || '')) r.dataset.renewSet = 1; if (/^setup_(value|type)$/.test(e.target.dataset.f || '')) r.dataset.setupSet = 1; calcPlan(r); syncPlanTabs(); } });
     planBox.addEventListener('change', (e) => { const r = e.target.closest('.plan-row'); if (r) { calcPlan(r); syncPlanTabs(); } });
     (p.plans || []).forEach(addPlan);
     activePlanIdx = 0;
@@ -1741,7 +1762,8 @@
           const g = (k) => r.querySelector(`[data-f=${k}]`).value;
           return { id: r.dataset.id ? Number(r.dataset.id) : null, name: g('name'), price: g('price'), compare_price: g('compare_price') || null,
             cost_price: r.querySelector('[data-f=cost_free]').checked ? 0 : g('cost_price') || 0, cost_free: r.querySelector('[data-f=cost_free]').checked, commission_type: g('commission_type'), commission_value: g('commission_value') || 0,
-            billing: g('billing'), ...(['month', 'year'].includes(g('billing')) ? { renew_type: g('renew_type'), renew_value: g('renew_value') || 0 } : {}), code: g('code'), active: r.querySelector('[data-f=active]').checked };
+            billing: g('billing'), ...(['month', 'year'].includes(g('billing')) ? { renew_type: g('renew_type'), renew_value: g('renew_value') || 0, setup_fee: g('setup_fee') || 0, setup_type: g('setup_type'), setup_value: g('setup_value') || 0,
+              setup_cost: g('setup_cost') || 0, setup_cost_free: r.querySelector('[data-f=setup_cost_free]').checked } : {}), code: g('code'), active: r.querySelector('[data-f=active]').checked };
         }),
       };
       const btn = $(isDraft ? '#draftP' : '#saveP', m.el);
@@ -3078,7 +3100,7 @@
       if (loss.length && !(await TN.confirmBox(`${loss.map((x) => `${x.c.product_name}, ${x.c.plan_name}`).join('; ')}: the cost is not less than the price. Save it anyway?`, { okText: 'Save' }))) return;
       TN.setBusy(b, true);
       try {
-        const r = await api('/api/admin/costs', { method: 'POST', body: { rows: rows.map((x) => ({ plan_id: x.c.plan_id, item_id: x.c.plan_id ? null : x.c.item_id, cost: x.free ? null : x.cost, free: x.free })) } });
+        const r = await api('/api/admin/costs', { method: 'POST', body: { rows: rows.map((x) => ({ plan_id: x.c.plan_id, setup: x.c.setup, item_id: x.c.plan_id ? null : x.c.item_id, cost: x.free ? null : x.cost, free: x.free })) } });
         toast(`${r.count} cost${r.count === 1 ? '' : 's'} saved${r.orders ? `, ${r.orders} order${r.orders === 1 ? '' : 's'} updated` : ''}`); shell.refresh(); refreshBadges();
       } catch (ex) { toast(ex.message, 'error'); TN.setBusy(b, false); }
     });

@@ -64,7 +64,7 @@
     return `<label class="plan-row-opt ${sold ? 'sold' : ''}">
       <input type="radio" name="plan" value="${pl.id}" ${pl.id === plan.id ? 'checked' : ''} ${sold ? 'disabled' : ''}>
       <span class="pr-name"><b>${esc(pl.name)}</b>${off ? `<small class="pr-off">Save ${off}%</small>` : ''}${sold ? '<small class="stock-note out">Sold out</small>' : !ask && pl.available !== null && pl.available <= 3 ? `<small class="stock-note low">Only ${pl.available} left</small>` : ''}</span>
-      <span class="pr-price"><b>${ask ? TN.ASK_PRICE : money(pl.price)}</b>${TN.perMonth(pl)}</span>
+      <span class="pr-price"><b>${ask ? TN.ASK_PRICE : money(pl.price)}</b>${TN.perMonth(pl)}${pl.setup_fee ? `<span class="per">${TN.setupNote(pl)}</span>` : ''}</span>
     </label>`;
   }).join('');
 
@@ -102,7 +102,7 @@
           <button type="button" class="pdp-share" id="shareBtn">${icon('share', 'sm')}Share</button></div>
         <h1>${esc(p.name)}</h1>
         ${p.tagline ? `<p class="pdp-tagline">${esc(p.tagline)}</p>` : ''}
-        <div class="pdp-price"><strong id="planPrice"></strong><s id="comparePrice" hidden></s><span class="per" id="planPer"></span></div>
+        <div class="pdp-price"><strong id="planPrice"></strong><s id="comparePrice" hidden></s><span class="per" id="planPer"></span><span class="per setup" id="planSetup" hidden></span></div>
         <div class="pdp-plans" id="plans" role="radiogroup" aria-label="${p.plans.every((x) => TN.isLength(x.name)) ? 'How long do you need it?' : 'Choose a plan'}">${planHtml}</div>
         <p class="pdp-renew" id="renewNote" hidden></p>
         ${isWeb ? '' : `<div class="pdp-qty" id="qtyRow"><span>Quantity</span><div class="qty lg"><button id="qm" aria-label="Decrease">${icon('minus', 'sm')}</button><span id="qv">1</span><button id="qp" aria-label="Increase">${icon('plus', 'sm')}</button></div></div>`}
@@ -158,7 +158,10 @@
     const every = ['month', 'year'].includes(plan.billing) ? plan.billing : '';
     $('#planPer').textContent = every ? `every ${every}` : '';
     $('#renewNote').hidden = !every;
-    $('#renewNote').textContent = every ? `This order pays for 1 ${every}. We never charge you automatically.` : '';
+    $('#planSetup').hidden = !plan.setup_fee;
+    $('#planSetup').textContent = TN.setupNote(plan);
+    $('#renewNote').textContent = !every ? '' : plan.setup_fee ? `This order is ${money(plan.setup_fee + plan.price * qty)}: the setup fee and 1 ${every}. We never charge you automatically.`
+      : `This order pays for 1 ${every}. We never charge you automatically.`;
     $('#comparePrice').textContent = plan.compare_price ? money(plan.compare_price) : '';
     $('#comparePrice').hidden = !plan.compare_price;
     $('#stockChip').hidden = ask;
@@ -169,7 +172,7 @@
     if (isAgent) {
       const mine = shares.get(plan.id);
       $('#agentEarn').innerHTML = mine ? ` You earn <b>${money(mine)}</b> on ${esc(plan.name)}.` : '';
-      $('#agentWa').href = `https://wa.me/?text=${encodeURIComponent(`${p.name} (${plan.name}) - ${ask ? TN.ASK_PRICE : money(plan.price)}\n${shareUrl}`)}`;
+      $('#agentWa').href = `https://wa.me/?text=${encodeURIComponent(`${p.name} (${plan.name}) - ${ask ? TN.ASK_PRICE : money(plan.price)}${every ? ` every ${every}` : ''}${plan.setup_fee ? ` ${TN.setupNote(plan)}` : ''}\n${shareUrl}`)}`;
     }
   }
   const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;

@@ -414,11 +414,13 @@
     if (plan.billing === 'month' || plan.billing === 'year') return `<span class="per">every ${plan.billing}</span>`;
     const n = planMonths(plan.name); return n > 1 ? `<span class="per">${money(Math.round(plan.price / n))} / month</span>` : '';
   }
+  // A plan paid every month or year can have a setup fee, paid once with the first payment.
+  const setupNote = (plan) => (plan.setup_fee ? `+ ${money(plan.setup_fee)} setup fee, one time` : '');
   const ASK_PRICE = 'Price on request';
   function cardPrice(plan) {
     if (plan.billing === 'ask') return `<span class="price ask">${ASK_PRICE}</span>`;
     const off = discountPct(plan);
-    return `<span class="price">${money(plan.price)}</span>${off ? `<span class="was"><s>${money(plan.compare_price)}</s><span class="off">-${off}%</span></span>` : ''}${perMonth(plan)}`;
+    return `<span class="price">${money(plan.price)}</span>${off ? `<span class="was"><s>${money(plan.compare_price)}</s><span class="off">-${off}%</span></span>` : ''}${perMonth(plan)}${plan.setup_fee ? `<span class="per">${setupNote(plan)}</span>` : ''}`;
   }
   function cardButton(p, plan) {
     if (plan.billing === 'ask') return `<a class="btn go" href="${productUrl(p)}" data-card-go aria-label="Ask about ${esc(p.name)}">Ask us</a>`;
@@ -548,8 +550,8 @@
     </div><p class="small foot-end"><button type="button" data-toggle-theme>${icon('sun', 'sm')}Light or dark mode</button><span>&copy; ${new Date().getFullYear()} ${esc(s.store_name)}. All prices in ${esc(String(s.currency).replace(/\.$/, ''))}.</span></p></div></footer>`;
   }
   function orderTotals(lines) {
-    const subtotal = lines.reduce((t, l) => t + l.plan.price * l.qty, 0);
-    return { subtotal, total: subtotal };
+    const setup = lines.reduce((t, l) => t + (l.plan.setup_fee || 0), 0);
+    return { setup, total: lines.reduce((t, l) => t + l.plan.price * l.qty, setup) };
   }
   // [{ p, plan, qty }] being bought, skipping plans that no longer exist.
   function orderLines() {
@@ -728,7 +730,7 @@
     toggleTheme, applyTheme, applyPalette, getRef, clearRef, refQuery, Buying, buyNow, loadSettings, loadMe, loadProducts, loadCategories, inMyLanguage, media, productCard,
     skeletonCards, discountPct, stockNote, productUrl, mountStore, robot, agreeBox, orderLines, orderTotals, barChart, lastNDays,
     statusPill, STATUS_LABEL, DISTRICTS, chatHtml, videoEmbed, maxQty, LEVEL_NAME, TYPE_LABEL, TYPE_ICON, rememberOrder, myOrders, resizeImage, isVideo, materialPic,
-    perMonth, planMonths, isLength, canBuy, ASK_PRICE,
+    perMonth, planMonths, isLength, canBuy, ASK_PRICE, setupNote,
     settings: null, user: null, productMap: null, planMap: null,
     setCurrency(c) { CURRENCY = c || 'Rs.'; },
   };

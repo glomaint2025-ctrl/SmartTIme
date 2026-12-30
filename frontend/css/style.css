@@ -516,7 +516,8 @@ p { margin: 0 0 1em; }
 .pr-name small { font-size: 14px; font-weight: 600; }
 .pr-off { color: var(--ok); }
 .pr-price { display: grid; justify-items: end; font-size: 16.5px; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.pr-price .per { color: var(--ink-3); font-size: 14px; }
+.pr-price { min-width: 0; }
+.pr-price .per { color: var(--ink-3); font-size: 14px; white-space: normal; text-align: right; }
 .pdp-qty { display: flex; align-items: center; justify-content: space-between; margin-top: 14px; color: var(--ink-2); font-size: 16px; font-weight: 600; }
 .pdp-actions { display: grid; gap: 10px; margin-top: 18px; }
 .pdp-actions .btn { width: 100%; }
@@ -2736,3 +2737,8 @@ html[data-test-site]:not(:has(.test-strip)) body::before { content: 'Test site, 
 .cr-foot { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
 @media (max-width: 560px) { .cr-two { grid-template-columns: 1fr; } .cr-foot .btn { min-height: 44px; } }
 .open-share .linkish { display: block; margin-top: 4px; min-height: 28px; text-align: left; }
+/* The setup fee of a plan paid every month or year */
+.plan-setup { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 10px; align-items: end; }
+.pl-setup { padding-top: 10px; border-top: 1px dashed var(--line-2); }
+.setup-line { display: block; margin-top: 2px; color: var(--ink-3); font-size: 12px; font-weight: 600; }
+.pdp-price .per.setup { flex-basis: 100%; color: var(--ink-2); }

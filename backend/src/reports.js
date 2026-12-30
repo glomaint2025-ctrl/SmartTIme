@@ -45,7 +45,7 @@ async function build({ from, to, today, money, cost, cap }) {
   ]);
   const ids = [...new Set([...orders.map((o) => o.id), ...refunds.map((r) => r.order_id)])];
   const [items, shares, backs] = await Promise.all([
-    db.prepare('SELECT i.order_id, i.product_id, COALESCE(p.name, i.product_name) AS name, i.qty, i.unit_price, i.unit_cost, i.cost_free, i.unit_commission FROM order_items i LEFT JOIN products p ON p.id = i.product_id WHERE i.order_id = ANY(?) ORDER BY i.id').all(ids),
+    db.prepare('SELECT i.order_id, i.product_id, COALESCE(p.name, i.product_name) AS name, i.qty, i.setup, i.unit_price, i.unit_cost, i.cost_free, i.unit_commission FROM order_items i LEFT JOIN products p ON p.id = i.product_id WHERE i.order_id = ANY(?) ORDER BY i.id').all(ids),
     db.prepare('SELECT order_id, agent_id, amount FROM order_commissions WHERE moved = 0 AND order_id = ANY(?)').all(orders.map((o) => o.id)),
     db.prepare("SELECT refund_id, agent_id, amount FROM ledger WHERE kind = 'reverse' AND refund_id = ANY(?) AND NOT EXISTS (SELECT 1 FROM order_commissions c WHERE c.id = oc_id AND c.moved = 1)").all(refunds.map((r) => r.id)),
   ]);
@@ -79,7 +79,7 @@ async function build({ from, to, today, money, cost, cap }) {
     list.forEach((it, i) => {
       const x = product(it);
       if (!seen.has(x)) { x.orders += 1; seen.add(x); }
-      x.units += it.qty; x.sales += sales[i]; x.cost += costs[i]; x.commission += comm[i];
+      x.units += it.setup ? 0 : it.qty; x.sales += sales[i]; x.cost += costs[i]; x.commission += comm[i];
       if (it.unit_price > 0 && !it.unit_cost && !it.cost_free) total.no_cost += sales[i];
     });
   }
