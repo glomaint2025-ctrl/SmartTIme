@@ -286,9 +286,9 @@
           <td class="num">${money(o.subtotal)}<div class="small muted">commission ${money(o.total_commission)}</div></td>
           <td>${splitLine(o) || '<span class="small muted">All yours</span>'}</td>
           <td class="num"><span class="comm"><b style="${o.status === 'cancelled' ? 'color:var(--ink-3);text-decoration:line-through' : ''}">${money(o.my_share)}</b>${commissionState(o)}</span></td>
-          <td><div class="stack" style="gap:4px">${TN.statusPill(o.status)}${o.renewal ? '<span class="badge info">Renewal</span>' : ''}</div></td></tr>`).join('')}</tbody></table></div>
+          <td><div class="stack" style="gap:4px">${TN.statusPill(o.status)}${o.renewal ? `<span class="badge info">${o.plan_change ? 'Plan change' : 'Renewal'}</span>` : ''}</div></td></tr>`).join('')}</tbody></table></div>
         <div class="m-list m-only">${rows.map((o) => `<div class="m-item" data-no="${esc(o.order_no)}"><div class="grow"><b>${orderWho(o)}</b>
-          <small>${esc(o.order_no)} &middot; ${TN.fmtDate(o.created_at)}</small><div class="row wrap-row" style="margin-top:6px;gap:6px">${TN.statusPill(o.status)}${o.renewal ? '<span class="badge info">Renewal</span>' : ''}${fromLabel(o)}</div>${splitLine(o)}</div>
+          <small>${esc(o.order_no)} &middot; ${TN.fmtDate(o.created_at)}</small><div class="row wrap-row" style="margin-top:6px;gap:6px">${TN.statusPill(o.status)}${o.renewal ? `<span class="badge info">${o.plan_change ? 'Plan change' : 'Renewal'}</span>` : ''}${fromLabel(o)}</div>${splitLine(o)}</div>
           <div class="end"><div class="small muted">${money(o.subtotal)}</div><div class="tnum" style="font-weight:800;color:${o.status === 'cancelled' ? 'var(--ink-3)' : 'var(--ok)'}">+${money(o.my_share)}</div>${commissionState(o)}</div></div>`).join('')}</div>`;
     };
     $('#chips').addEventListener('click', (e) => { const c = e.target.closest('[data-f]'); if (c) { filter = c.dataset.f; render(); } });

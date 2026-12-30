@@ -2623,3 +2623,7 @@ html:is([lang="si"], [lang="ta"]) :is(h1, h2, h3, h4) { line-height: 1.35; }
 .cost-row .input { width: 150px; flex: none; } .cost-row .check { flex: none; margin: 0; }
 .cost-foot { display: flex; align-items: center; gap: 12px; padding-top: 14px; border-top: 1px solid var(--line); }
 @media (max-width: 640px) { .cost-note { flex-wrap: wrap; } .cost-note .btn { width: 100%; } .cost-row { flex-wrap: wrap; gap: 8px 12px; } .cost-row .grow { flex: 1 0 100%; } .cost-row .input { flex: 1; width: auto; min-width: 0; } }
+
+/* Admin -> Renewals: change plan */
+.cp-when { display: grid; gap: 8px; } .cp-when .check { margin: 0; } #cnow[hidden] { display: none; }
+@media (max-width: 1199px) { #subList table.t th, #subList table.t td { padding-inline: 10px; } #subList .btn.sm { padding-inline: 11px; } }

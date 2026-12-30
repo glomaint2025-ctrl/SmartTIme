@@ -16,6 +16,13 @@ function addMonths(day, n) {
 // The day the next payment is due. Counted from the first day each time, so a short month does not move the later ones.
 const nextAt = (s) => addMonths(s.anchor_at, (s.cycles - s.anchor_cycles) * MONTHS[s.billing]);
 
+// What is left of the time already paid, in periods: 0.5 = half a month, 2 = paid two months ahead.
+const daysTo = (a, b) => Math.round((Date.parse(b) - Date.parse(a)) / 864e5);
+function restOf(s, today) {
+  const days = Math.max(0, daysTo(today, s.next_at));
+  return { days, part: days / daysTo(addMonths(s.next_at, -MONTHS[s.billing]), s.next_at) };
+}
+
 // How many of the next n payments still pay commission: only those that start inside the commission period (0 = no end).
 function paidCycles(s, n, limit) {
   if (!limit) return n;
@@ -61,4 +68,4 @@ async function start(uplineOf, orderId) {
   }
 }
 
-module.exports = { MONTHS, commMonths, addMonths, nextAt, paidCycles, commission, halfOf, renewRule, planLabel, start };
+module.exports = { restOf, MONTHS, commMonths, addMonths, nextAt, paidCycles, commission, halfOf, renewRule, planLabel, start };

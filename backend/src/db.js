@@ -222,6 +222,10 @@ ALTER TABLE order_items ADD COLUMN cost_units INTEGER NOT NULL DEFAULT 1;
 UPDATE order_items i SET cost_units = COALESCE(substring(i.plan_name from ', ([0-9]+) (?:month|year)s(?: × [0-9]+)?$')::int, 1) * COALESCE(substring(i.plan_name from ' × ([0-9]+)$')::int, 1)
   FROM orders o WHERE o.id = i.order_id AND o.sub_id IS NOT NULL AND o.notes LIKE 'Renewal of %';
 END IF; END $do$`;
+// A customer can move to another plan of the same product. was_plan = the plan they still have until the next payment ('' = none);
+// orders.sub_change = 1 for the payment of the difference.
+const ADD_CHANGE = `ALTER TABLE orders ADD COLUMN IF NOT EXISTS sub_change INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE subs ADD COLUMN IF NOT EXISTS was_plan TEXT NOT NULL DEFAULT ''`;
 // Phone codes sent by SMS: one waiting code for each number.
 const ADD_PHONE = `CREATE TABLE IF NOT EXISTS phone_codes (
   phone TEXT PRIMARY KEY,
@@ -480,6 +484,7 @@ ${ADD_PHONE};
 ${ADD_LEDGER};
 ${ADD_SUBS};
 ${ADD_COST};
+${ADD_CHANGE};
 ${ADD_WISH};
 ${ADD_SECURITY}`;
 const TABLES = ['users', 'sessions', 'categories', 'products', 'plans', 'agent_overrides', 'orders', 'order_items', 'license_keys', 'payouts', 'settings', 'order_commissions', 'files', 'password_tokens', 'conversations', 'messages', 'message_reads', 'tries', 'audit_log', 'phone_codes', 'refunds', 'ledger', 'subs'];
@@ -600,6 +605,7 @@ function init() {
         try { await query('SELECT 1 FROM ledger LIMIT 1'); } catch (e) { if (e.code !== '42P01') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_LEDGER}`); }
         try { await query('SELECT 1 FROM subs LIMIT 1'); } catch (e) { if (e.code !== '42P01') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_SUBS}`); }
         try { await query('SELECT cost_units FROM order_items LIMIT 1'); } catch (e) { if (e.code !== '42703') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_COST}`); }
+        try { await query('SELECT was_plan FROM subs LIMIT 1'); } catch (e) { if (e.code !== '42703') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_CHANGE}`); }
       }
     }
     if (!ready) {

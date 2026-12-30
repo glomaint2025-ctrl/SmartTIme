@@ -503,7 +503,7 @@
           <td>${who(o)}</td>
           <td class="num"><b>${money(o.total)}</b>${backLine(o)}</td>
           <td class="num"><b style="color:${o.status === 'cancelled' ? 'var(--ink-3)' : o.profit < 0 ? 'var(--bad)' : 'var(--ok)'}">${money(o.profit)}</b></td>
-          <td><div class="stack" style="gap:4px">${TN.statusPill(o.status)}${nextStep(o)}${o.sub_id ? '<span class="small muted">Renewal</span>' : ''}</div></td></tr>`).join('')}</tbody></table></div>
+          <td><div class="stack" style="gap:4px">${TN.statusPill(o.status)}${nextStep(o)}${o.sub_id ? `<span class="small muted">${o.sub_change ? 'Plan change' : 'Renewal'}</span>` : ''}</div></td></tr>`).join('')}</tbody></table></div>
         <div class="m-list m-only">${rows.map((o) => `<div class="m-item" data-open="${o.id}" style="cursor:pointer"><div class="grow"><b>${esc(o.customer_name)}</b>
           <small>${esc(o.order_no)} &middot; ${TN.timeAgo(o.created_at)}${o.agent_name ? ` &middot; ${esc(o.agent_name)} (${esc(o.agent_code)})` : ''}</small>
           <div class="row wrap-row" style="margin-top:6px;gap:6px">${TN.statusPill(o.status)}${nextStep(o)}${who(o)}</div></div>
@@ -621,7 +621,7 @@
         title: `Order ${o.order_no}`, wide: true,
         body: `<div class="dash-grid" style="margin-top:0">
           <div>
-            <div class="row wrap-row">${TN.statusPill(o.status)}${o.sub_id ? '<span class="badge info">Renewal</span>' : ''}<span class="muted small">${TN.fmtDate(o.created_at, true)}</span></div>
+            <div class="row wrap-row">${TN.statusPill(o.status)}${o.sub_id ? `<span class="badge info">${o.sub_change ? 'Plan change' : 'Renewal'}</span>` : ''}<span class="muted small">${TN.fmtDate(o.created_at, true)}</span></div>
             <div style="margin-top:6px">${itemsHtml}</div>
             <div class="calc" style="margin-top:14px">
               <div class="sum-row"><span>Total paid by customer</span><b>${money(o.total)}</b></div>
@@ -732,9 +732,10 @@
     let shown = [];
     const state = (x) => `<span class="badge ${PLAN_STATE[x.state][1]}">${PLAN_STATE[x.state][0]}</span>`;
     const next = (x) => (x.state === 'stopped' ? `<span class="muted">${niceDay(x.ended_at)}</span><div class="small muted">${esc(x.end_note)}</div>` : `${niceDay(x.next_at)}<div class="small muted">Paid ${x.cycles} ${every(x)}${x.cycles === 1 ? '' : 's'}</div>`);
-    const acts = (x) => `<div class="row" style="gap:6px;justify-content:flex-end"><button class="btn sm ${x.state === 'overdue' || x.state === 'soon' ? 'primary' : 'ghost'}" data-pay="${x.id}">${x.state === 'stopped' ? 'Start again' : 'Record payment'}</button>${x.state === 'stopped' ? '' : `<button class="btn sm ghost" data-stop="${x.id}">Stop</button>`}</div>`;
+    const acts = (x) => `<div class="row" style="gap:6px;justify-content:flex-end"><button class="btn sm ${x.state === 'overdue' || x.state === 'soon' ? 'primary' : 'ghost'}" data-pay="${x.id}">${x.state === 'stopped' ? 'Start again' : 'Record payment'}</button>${x.state === 'stopped' ? '' : `<button class="btn sm ghost" data-change="${x.id}">Change plan</button><button class="btn sm ghost" data-stop="${x.id}">Stop</button>`}</div>`;
     const seller = (x) => (x.seller ? `${esc(x.seller)}<div class="small muted">${esc(x.agent_code)}${x.seller_off ? ', suspended' : ''}</div>` : '<span class="muted">-</span>');
-    const plan = (x) => `${esc(x.product_name)}<div class="small muted">${esc(x.plan_name.replace(/, 1 (month|year)$/, ''))}${x.qty > 1 ? ` &times; ${x.qty}` : ''}</div>`;
+    const until = (x) => (x.was_plan && x.state !== 'stopped' ? `<div class="small" style="color:var(--warn)">${esc(x.was_plan)} until the next payment</div>` : '');
+    const plan = (x) => `${esc(x.product_name)}<div class="small muted">${esc(x.plan_name.replace(/, 1 (month|year)$/, ''))}${x.qty > 1 ? ` &times; ${x.qty}` : ''}</div>${until(x)}`;
     const draw = () => {
       $('#subTabs').innerHTML = TABS.map(([k, l, c]) => `<button type="button" role="tab" aria-selected="${subTab === k}" class="chip ${subTab === k ? 'active' : ''}" data-tab="${k}">${l} <span class="count">${c}</span></button>`).join('');
       const s = q.trim().toLowerCase();
@@ -742,7 +743,7 @@
       $('#subSum').innerHTML = shown.length ? `<div class="fsum"><span><b>${shown.length}</b> plan${shown.length === 1 ? '' : 's'}</span><span class="spacer"></span><button type="button" class="btn sm ghost" id="scsv">${icon('download', 'sm')}Export CSV</button></div>` : '';
       $('#subList').innerHTML = shown.length ? `<div class="table-wrap d-only"><table class="t"><thead><tr><th>Customer</th><th>Plan</th><th>Sold by</th><th class="num">Price</th><th>Next payment</th><th>Status</th><th></th></tr></thead><tbody>
           ${shown.map((x) => `<tr><td><b>${esc(x.customer_name)}</b><div class="small muted">${esc(x.phone)}</div></td><td>${plan(x)}</td><td>${seller(x)}</td><td class="num"><b>${money(x.price)}</b><div class="small muted">every ${every(x)}</div></td><td>${next(x)}</td><td>${state(x)}</td><td class="num">${acts(x)}</td></tr>`).join('')}</tbody></table></div>
-        <div class="m-list m-only">${shown.map((x) => `<div class="m-item" style="flex-wrap:wrap"><div class="grow"><b>${esc(x.customer_name)}</b><small>${esc(x.product_name)} &middot; ${esc(x.plan_name.replace(/, 1 (month|year)$/, ''))}</small><small style="display:block">${x.state === 'stopped' ? `Stopped ${niceDay(x.ended_at)}` : `Next payment ${niceDay(x.next_at)}`}${x.seller ? ` &middot; ${esc(x.seller)}` : ''}</small></div>
+        <div class="m-list m-only">${shown.map((x) => `<div class="m-item" style="flex-wrap:wrap"><div class="grow"><b>${esc(x.customer_name)}</b><small>${esc(x.product_name)} &middot; ${esc(x.plan_name.replace(/, 1 (month|year)$/, ''))}</small><small style="display:block">${x.state === 'stopped' ? `Stopped ${niceDay(x.ended_at)}` : `Next payment ${niceDay(x.next_at)}`}${x.seller ? ` &middot; ${esc(x.seller)}` : ''}</small>${until(x)}</div>
           <div class="end"><b class="tnum">${money(x.price)}</b><div style="margin-top:6px">${state(x)}</div></div><div style="flex-basis:100%">${acts(x)}</div></div>`).join('')}</div>`
         : `<div class="empty card"><div class="ei">${icon('refresh', 'lg')}</div><b>No plans here</b>${subs.length ? 'Try another tab or search.' : 'When a customer pays for a monthly or yearly plan, it shows here.'}</div>`;
     };
@@ -781,6 +782,52 @@
         } catch (ex) { el('se').textContent = ex.message; el('se').hidden = false; TN.setBusy(b, false); }
       };
     }
+    // Basic -> Standard: from the next payment, or today with the difference for the days that are left.
+    async function changeForm(x) {
+      let d;
+      try { d = await api(`/api/admin/subs/${x.id}/plans`); } catch (ex) { toast(ex.message, 'error'); return; }
+      const oldName = x.plan_name.replace(/, 1 (month|year)$/, '');
+      const notNow = d.late ? ' (the payment is late, so use the next payment)' : x.was_plan ? ` (change back to ${esc(x.was_plan)} first)` : '';
+      if (!d.plans.length) { TN.modal({ title: 'Change plan', body: `<p style="margin:0">${esc(x.product_name)} has no other plan that is paid every ${every(x)}. Add one in Products first.</p>`, foot: '<button class="btn ghost" data-close>Close</button>' }); return; }
+      const pick = d.plans.find((p) => p.active && p.price > x.price) || d.plans.find((p) => p.active) || d.plans[0];
+      const m = TN.modal({
+        title: 'Change plan',
+        body: `<div class="form-grid"><div class="notice">${icon('info')}<div><b>${esc(x.customer_name)}</b>, ${esc(x.product_name)}. ${x.was_plan ? `Now ${esc(x.was_plan)}. From ${niceDay(x.next_at)}: ${esc(oldName)}, ${money(x.price)} every ${every(x)}.` : `Now ${esc(oldName)}, ${money(x.price)} every ${every(x)}. Next payment ${niceDay(x.next_at)}.`}</div></div>
+          ${field('New plan', `<select class="select" id="cp">${d.plans.map((p) => `<option value="${p.id}" ${p === pick ? 'selected' : ''}>${esc(p.name)}, ${money(p.price)}${p.active ? '' : ' (not on the site)'}</option>`).join('')}</select>`)}
+          <div class="field"><span>When</span><div class="cp-when"><label class="check"><input type="radio" name="cw" value="now" ${notNow ? 'disabled' : 'checked'}><span>Today${notNow}</span></label>
+            <label class="check"><input type="radio" name="cw" value="next" ${notNow ? 'checked' : ''}><span>From the next payment, ${niceDay(x.next_at)}</span></label></div></div>
+          <div class="grid-2" id="cnow">${field('Customer paid now', '<input class="input" id="ca" type="number" min="0" inputmode="numeric">')}${field('Bank reference', '<input class="input" id="cr" maxlength="60" autocomplete="off">', '(optional)')}</div>
+          <div id="csee"></div><div class="form-error" id="ce" hidden></div></div>`,
+        foot: '<button class="btn ghost" data-close>Close</button><button class="btn primary" id="cgo">Change plan</button>',
+      });
+      const el = (id) => $(`#${id}`, m.el);
+      const plan2 = () => d.plans.find((p) => p.id === Number(el('cp').value));
+      const now = () => $('[name=cw]:checked', m.el).value === 'now';
+      const see = () => {
+        const p = plan2(); const v = Number(el('ca').value) || 0;
+        el('cnow').hidden = !now();
+        // The same sum as changeCommission() in backend/server.js.
+        const comm = Math.max(0, Math.min(v, Math.round(v * p.rate / 100), p.cap && p.known ? Math.floor((v - p.cost) * p.cap / 100) : v));
+        el('csee').innerHTML = `<div class="calc">${now() ? `<div class="sum-row"><span>Difference for the ${d.days} day${d.days === 1 ? '' : 's'} left</span><b>${money(p.diff)}</b></div>${v ? `<div class="sum-row"><span>Commission</span><b>${money(comm)}</b></div>` : ''}` : ''}
+          <div class="sum-row"><span>From ${niceDay(x.next_at)}</span><b>${money(p.price)} every ${every(x)}</b></div>
+          <p class="small muted" style="margin:6px 0 0">${now() ? (v ? `Check that the money is in your bank first. It is saved as an order with the renewal commission.${p.known ? '' : ' The commission waits until you add your cost.'}` : 'Nothing is paid now, so there is no order and no commission.') : `The customer keeps ${esc(x.was_plan || oldName)} until then. No commission before that payment.`}</p></div>`;
+        el('cgo').disabled = now() && !(v >= 0 && el('ca').value !== '');
+      };
+      const fill = () => { el('ca').value = plan2().diff; see(); };
+      el('cp').onchange = fill;
+      el('ca').addEventListener('input', see);
+      $$('[name=cw]', m.el).forEach((r) => { r.onchange = see; });
+      fill();
+      el('cgo').onclick = async (e) => {
+        const b = e.currentTarget; el('ce').hidden = true;
+        TN.setBusy(b, true);
+        try {
+          const o = await api(`/api/admin/subs/${x.id}/change`, { method: 'POST', body: { plan_id: plan2().id, when: now() ? 'now' : 'next', amount: now() ? el('ca').value : 0, ref: el('cr').value, from: x.plan_id, cycle: x.cycles } });
+          toast(`${o.who} ${now() ? `has ${o.now} now` : `gets ${o.now} from ${niceDay(o.next_at)}`}.${o.order_no ? ` Payment saved as order ${o.order_no}.` : ''}${o.emailed ? ' The customer was told by email.' : ''}${o.email_error ? ` The customer email failed: ${o.email_error}.` : ''}`, o.email_error ? 'error' : undefined);
+          m.close(); shell.refresh(); refreshBadges();
+        } catch (ex) { el('ce').textContent = ex.message; el('ce').hidden = false; TN.setBusy(b, false); }
+      };
+    }
     draw();
     $('#sq').addEventListener('input', TN.debounce((e) => { q = e.target.value; draw(); }, 150));
     $('#subWrap').addEventListener('click', (e) => {
@@ -788,6 +835,7 @@
       const of = (k) => subs.find((x) => x.id === Number(hit(k).dataset[k]));
       if (hit('tab')) { subTab = hit('tab').dataset.tab; draw(); }
       else if (hit('pay')) payForm(of('pay'));
+      else if (hit('change')) changeForm(of('change'));
       else if (hit('stop')) {
         const x = of('stop');
         askForm({ title: 'Stop this plan', ok: 'Stop plan', danger: true,
