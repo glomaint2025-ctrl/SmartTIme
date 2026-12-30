@@ -41,7 +41,7 @@ const als = new AsyncLocalStorage();
 // "?" placeholders -> $1, $2, ... (the shop's SQL never uses a literal "?").
 const toPg = (sql) => { let i = 0; return sql.replace(/\?/g, () => `$${++i}`); };
 // Tables with an id column: INSERTs return it as lastInsertRowid.
-const ID_TABLES = new Set(['users', 'categories', 'products', 'plans', 'license_keys', 'orders', 'order_items', 'payouts', 'order_commissions', 'conversations', 'messages', 'tries', 'refunds', 'subs', 'materials', 'backups', 'problems']);
+const ID_TABLES = new Set(['users', 'categories', 'products', 'plans', 'license_keys', 'orders', 'order_items', 'payouts', 'order_commissions', 'conversations', 'messages', 'tries', 'refunds', 'subs', 'materials', 'backups', 'problems', 'agent_notes']);
 
 const isTransientPoolErr = (e) => !!e && (
   e.code === '53300' || e.code === 'ECONNRESET' || e.code === 'ETIMEDOUT'
@@ -403,6 +403,23 @@ const ADD_BACKUPS = `CREATE TABLE IF NOT EXISTS backups (
   created_at TEXT NOT NULL DEFAULT (${T})
 );
 ALTER TABLE backups ENABLE ROW LEVEL SECURITY`;
+// Applicants: how far the office is with them, the day to call again, and the other districts somebody works in (JSON list; "district" is where they live).
+// agent_notes = the notes about one person, and every step and move: kind is note, stage, call, approved or move.
+const ADD_APPLICANTS = `ALTER TABLE users ADD COLUMN IF NOT EXISTS stage TEXT NOT NULL DEFAULT 'new';
+ALTER TABLE users ADD COLUMN IF NOT EXISTS next_call TEXT NOT NULL DEFAULT '';
+ALTER TABLE users ADD COLUMN IF NOT EXISTS work_districts TEXT NOT NULL DEFAULT '[]';
+CREATE TABLE IF NOT EXISTS agent_notes (
+  id SERIAL PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL,
+  old_value TEXT NOT NULL DEFAULT '',
+  new_value TEXT NOT NULL DEFAULT '',
+  note TEXT NOT NULL DEFAULT '',
+  who TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT (${T})
+);
+CREATE INDEX IF NOT EXISTS idx_agent_notes ON agent_notes (user_id, id);
+ALTER TABLE agent_notes ENABLE ROW LEVEL SECURITY`;
 // Errors of the site (backend/src/problems.js): the same error is one row with a count.
 const ADD_PROBLEMS = `CREATE TABLE IF NOT EXISTS problems (
   id SERIAL PRIMARY KEY,
@@ -681,6 +698,7 @@ ${ADD_DISCOUNTS};
 ${ADD_BACKUPS};
 ${ADD_PROBLEMS};
 ${ADD_WISH};
+${ADD_APPLICANTS};
 ${ADD_SECURITY}`;
 const TABLES = ['users', 'sessions', 'categories', 'products', 'plans', 'agent_overrides', 'orders', 'order_items', 'license_keys', 'payouts', 'settings', 'order_commissions', 'files', 'password_tokens', 'conversations', 'messages', 'message_reads', 'tries', 'audit_log', 'phone_codes', 'refunds', 'ledger', 'subs', 'materials', 'material_done'];
 // Every table of the shop, in the order they are made. Read from the schema itself, so a backup can't forget a new one.
@@ -813,6 +831,7 @@ function init() {
         try { await query('SELECT 1 FROM discounts LIMIT 1'); } catch (e) { if (e.code !== '42P01') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_DISCOUNTS}`); }
         try { await query('SELECT 1 FROM backups LIMIT 1'); } catch (e) { if (e.code !== '42P01') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_BACKUPS}`); }
         try { await query('SELECT 1 FROM problems LIMIT 1'); } catch (e) { if (e.code !== '42P01') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_PROBLEMS}`); }
+        try { await query('SELECT 1 FROM agent_notes LIMIT 1'); } catch (e) { if (e.code !== '42P01') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_APPLICANTS}`); }
       }
     }
     if (!ready) {

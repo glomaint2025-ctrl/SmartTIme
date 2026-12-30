@@ -2685,3 +2685,21 @@ button.mt-card { cursor: pointer; height: 100%; } button.mt-card:hover { border-
 html[data-test-site]:not(:has(.test-strip)) body::before { content: 'Test site, not real'; } /* the admin and agent panels draw the page again */
 .cx > .card > .sec-row:first-child { border-top: 0; }
 .test-strip, html[data-test-site]:not(:has(.test-strip)) body::before { position: fixed; z-index: 101; top: 0; left: 50%; transform: translateX(-50%); padding: 1px 12px 2px; border-radius: 0 0 9px 9px; background: #b42318; color: #fff; font-size: 11px; font-weight: 700; line-height: 1.35; white-space: nowrap; pointer-events: none; }
+/* Applicants, and the "other districts" boxes of the sign-up form */
+.work { border: 1px solid var(--line-2); border-radius: 14px; } .work summary { padding: 13px 14px; cursor: pointer; font-weight: 600; font-size: 14px; } .work summary .hint { font-weight: 400; }
+.work summary:focus-visible { outline: 3px solid var(--brand); outline-offset: 2px; border-radius: 14px; }
+.work-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(136px, 1fr)); gap: 2px 10px; padding: 0 14px 12px; }
+.work-list label { display: flex; align-items: center; gap: 9px; min-height: 40px; font-size: 14.5px; cursor: pointer; } .work-list input { flex: none; width: 18px; height: 18px; accent-color: var(--brand); }
+.req-link { display: flex; align-items: center; gap: 10px; padding: 14px 16px; color: var(--ink); } .req-link span { flex: 1; } .req-link:hover b { text-decoration: underline; }
+#ap #apTabs { flex: 1 0 100%; } #ap .toolbar .input-group { flex: 1 1 240px; }
+#ap .pl-row { min-height: 60px; } #ap .pl-row small { display: block; } #ap small.ap-due { color: var(--warn); font-weight: 600; } #ap .pl-row .badge { flex: none; }
+.ap-reach { display: flex; flex-wrap: wrap; gap: 10px; margin: 16px 0; }
+.ap-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 14px 24px; margin: 18px 0 24px; } .ap-facts dt { color: var(--ink-3); font-size: 13px; } .ap-facts dd { margin: 2px 0 0; overflow-wrap: anywhere; }
+.ap-steps { margin: 0 0 16px; padding: 0; border: 0; min-width: 0; } .ap-steps legend { padding: 0; margin-bottom: 8px; font-weight: 600; font-size: 14px; } .ap-steps div { display: flex; flex-wrap: wrap; gap: 8px; }
+.ap-steps label { cursor: pointer; } .ap-steps input { position: absolute; opacity: 0; pointer-events: none; }
+.ap-steps span { display: inline-flex; align-items: center; height: 40px; padding: 0 15px; border: 1px solid var(--line-2); border-radius: 999px; font-size: 14px; font-weight: 600; color: var(--ink-2); }
+.ap-steps input:checked + span { border-color: var(--brand); background: var(--brand-soft); color: var(--ink); } .ap-steps input:focus-visible + span { outline: 3px solid var(--brand); outline-offset: 2px; }
+.ap-two { display: grid; gap: 14px; } @media (min-width: 640px) { .ap-two { grid-template-columns: 180px minmax(0, 1fr); } }
+#ap .pl-actions { margin-top: 16px; } #ap .pl-actions .grow { flex: 1; } @media (max-width: 480px) { #ap .pl-actions .grow { display: none; } #ap #apSave { flex: 1 0 100%; } } .ap-h { margin: 30px 0 12px; } #apErr { margin-top: 12px; }
+.ap-hist { list-style: none; margin: 0; padding: 0; } .ap-hist li { padding: 12px 0; border-top: 1px solid var(--line); font-size: 14.5px; } .ap-hist li:first-child { border-top: 0; padding-top: 0; }
+.ap-hist p { margin: 4px 0; white-space: pre-wrap; overflow-wrap: anywhere; } .ap-hist small { color: var(--ink-3); }

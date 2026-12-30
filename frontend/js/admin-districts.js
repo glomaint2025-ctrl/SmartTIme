@@ -104,7 +104,8 @@
             <div><dt>Running plans</dt><dd>${d.plans}${d.late ? ` <small class="ds-late">${d.late} overdue</small>` : ''}</dd></div><div><dt>Income every month</dt><dd>${money(d.monthly)}</dd></div></dl>
           ${waiting.length ? `<h4>Applications <span class="count">${waiting.length}</span></h4>${waiting.map((p) => `<div class="ds-person"><span class="avatar lv-${p.level}">${esc(TN.initials(p.name))}</span>
             <span class="ds-who"><b>${esc(p.name)}</b><small>${p.parent ? `Asked by ${esc(p.parent)}` : p.want_level ? `Wants to be a ${ROLE[p.want_level]}` : 'Applied on the site'} · ${TN.timeAgo(p.created_at)}</small></span><button type="button" class="btn sm primary" data-approve="${p.id}">Approve</button></div>`).join('')}` : ''}
-          ${teams.length ? teams.map((t) => `<h4>Team of ${esc(t.name)} <span class="count">${t.people.length}</span></h4>${t.people.map(person).join('')}`).join('') : '<p class="muted">Nobody here yet.</p>'}`;
+          ${teams.length ? teams.map((t) => `<h4>Team of ${esc(t.name)} <span class="count">${t.people.length}</span></h4>${t.people.map(person).join('')}`).join('') : '<p class="muted">Nobody here yet.</p>'}
+          ${d.also && d.also.length ? `<h4>Also work here <span class="count">${d.also.length}</span></h4><p class="small muted" style="margin:0 0 6px">They live in another district, so they are not in the count.</p>${d.also.map((p) => `<div class="ds-person"><button type="button" class="ds-link" data-code="${esc(p.agent_code)}"><span class="avatar lv-${p.level}">${esc(TN.initials(p.name))}</span><span class="ds-who"><b>${esc(p.name)}</b><small>${ROLE[p.level]} · lives in ${esc(p.district || 'no district')}</small></span></button></div>`).join('')}` : ''}`;
       }
       const side = () => (open ? drawOne(open) : (turn++, drawList()));
       async function load() {
@@ -155,14 +156,16 @@
         };
       }
       const KEEP = '<p class="small muted" style="margin:0">Commission of orders already placed does not change. The change is written in the audit log.</p>';
-      const promote = (id, replace) => api(`/api/admin/agents/${id}/promote`, { method: 'POST', body: { replace } });
+      const WHY = '<label class="field"><span>Reason</span><input class="input" id="dsWhy" maxlength="300" placeholder="Written in their history"></label>';
+      const why = (box) => { const v = $('#dsWhy', box).value.trim(); if (v.length < 3) { $('#dsWhy', box).focus(); throw new Error('Write the reason first.'); } return v; };
+      const promote = (id, replace, box) => api(`/api/admin/agents/${id}/promote`, { method: 'POST', body: { replace, reason: why(box) } });
       function makeManager(a, all) {
         let top = a;
         while (top.parent_id && all.some((x) => x.id === top.parent_id)) top = all.find((x) => x.id === top.parent_id);
         const pick = (value, title, text, on) => `<label class="check-row"><input type="radio" name="dsHow" value="${value}"${on ? ' checked' : ''}><span><b>${title}</b><br><span class="small muted">${text}</span></span></label>`;
         ask(`Make ${a.name} a manager`, `${pick('', 'A new team of their own', `${esc(a.name)} leaves the team of ${esc(top.name)}. The people under ${esc(a.name)} go with them.`, true)}
-          ${pick(top.id, `The place of ${esc(top.name)}`, `The two change places, and the team stays together.`)}${KEEP}`, 'Make manager',
-        async (box) => { await promote(a.id, Number($('[name=dsHow]:checked', box).value) || null); return `${a.name} is a manager now`; });
+          ${pick(top.id, `The place of ${esc(top.name)}`, `The two change places, and the team stays together.`)}${WHY}${KEEP}`, 'Make manager',
+        async (box) => { await promote(a.id, Number($('[name=dsHow]:checked', box).value) || null, box); return `${a.name} is a manager now`; });
       }
       // Somebody of the team takes the place of a suspended leader.
       function successor(old, all) {
@@ -170,14 +173,14 @@
         const list = all.filter((x) => x.status === 'active' && under(x)).sort((x, y) => x.level - y.level || x.name.localeCompare(y.name));
         if (!list.length) return void toast(`Nobody active is left in the team of ${old.name}.`, 'error');
         ask(`Who takes the place of ${old.name}?`, `<label class="field"><span>New ${esc(ROLE[old.level])}</span><select class="select" id="dsNext">${list.map((x) => `<option value="${x.id}">${esc(x.name)} (${esc(ROLE[x.level])}, ${esc(x.district || 'no district')})</option>`).join('')}</select></label>
-          <p style="margin:0">The two change places. ${esc(old.name)} stays suspended, and the team can take new people again.</p>${KEEP}`, 'Give the place',
-        async (box) => { const id = Number($('#dsNext', box).value); await promote(id, old.id); return `${list.find((x) => x.id === id).name} has the place of ${old.name}`; });
+          <p style="margin:0">The two change places. ${esc(old.name)} stays suspended, and the team can take new people again.</p>${WHY}${KEEP}`, 'Give the place',
+        async (box) => { const id = Number($('#dsNext', box).value); await promote(id, old.id, box); return `${list.find((x) => x.id === id).name} has the place of ${old.name}`; });
       }
       function putUnder(a, all) {
         const leaders = all.filter((x) => x.id !== a.id && x.status === 'active' && x.team_limit > x.team_size).sort((x, y) => (y.district === a.district) - (x.district === a.district) || x.level - y.level || x.name.localeCompare(y.name));
-        ask(`Put ${a.name} under a leader`, `<label class="field"><span>Leader</span><select class="select" id="dsLead">${leaders.map((x) => `<option value="${x.id}">${esc(x.name)} (${esc(x.district || 'no district')}, ${x.team_size}/${x.team_limit})</option>`).join('')}</select></label>
+        ask(`Put ${a.name} under a leader`, `<label class="field"><span>Leader</span><select class="select" id="dsLead">${leaders.map((x) => `<option value="${x.id}">${esc(x.name)} (${esc(x.district || 'no district')}, ${x.team_size}/${x.team_limit})</option>`).join('')}</select></label>${WHY}
           <p class="small muted" style="margin:0">Their team goes with them. Commission of orders already placed does not change.</p>`, 'Move',
-        async (box) => { await api(`/api/admin/agents/${a.id}/move`, { method: 'POST', body: { parent_id: Number($('#dsLead', box).value) } }); return `${a.name} is moved`; });
+        async (box) => { await api(`/api/admin/agents/${a.id}/move`, { method: 'POST', body: { parent_id: Number($('#dsLead', box).value), reason: why(box) } }); return `${a.name} is moved`; });
       }
 
       await load();

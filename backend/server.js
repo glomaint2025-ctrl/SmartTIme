@@ -357,6 +357,20 @@ async function signupWish(body) {
   if (await cannotAddSub(leader)) throw bad('This team is full. Leave the code empty, and we will find you a leader.');
   return { level, leader };
 }
+// The other districts somebody works in, besides the one where they live.
+function workDistricts(list, home) {
+  if (!Array.isArray(list)) list = list ? [list] : [];
+  if (list.length > 25) throw bad('Please choose the districts from the list');
+  const out = [...new Set(list.map((d) => cleanDistrict(d)))];
+  if (out.includes('')) throw bad('Please choose the districts from the list');
+  return JSON.stringify(out.filter((d) => d !== home).sort());
+}
+// The history of one person: notes of the office, the steps of an application, and every move to another team.
+const keepNote = (id, who, kind, o = {}) => db.prepare('INSERT INTO agent_notes (user_id, kind, old_value, new_value, note, who) VALUES (?,?,?,?,?,?)').run(id, kind, o.old || '', o.now || '', o.note || '', who);
+// "Team Leader in the team of Kamal"
+const placeOf = async (a) => { const p = await agentRow(a.parent_id); return p ? `${ROLE_NAME[a.level]} under ${p.name}` : `${ROLE_NAME[1]}, own team`; };
+const moveReason = (body) => str(body.reason, { min: 3, max: 300, name: 'Reason' });
+
 async function createAgent({ name, email, phone, city, district = '', password, parent, status, commission_rate = null, must_change_password = 0 }) {
   return tx(async () => {
     if (await db.prepare('SELECT 1 FROM users WHERE lower(email) = lower(?)').get(email)) throw bad('An account with this email already exists');
@@ -903,6 +917,7 @@ route('POST', '/api/auth/register', async ({ body, req, log }) => {
   if (!district) throw bad('Please choose your district');
   const city = str(body.city, { max: 60, name: 'City' });
   const wish = await signupWish(body);
+  const works = workDistricts(body.work_districts, district);
   if (checkPhone) {
     phone = `0${mobile}`;
     if (!body.code) throw bad('Press "Send code" and enter the code from the SMS');
@@ -913,7 +928,7 @@ route('POST', '/api/auth/register', async ({ body, req, log }) => {
   }
   // No password here: the store's approval emails a temporary one, which is changed at the first sign in.
   const id = await createAgent({ name, email, phone, city, district, password: crypto.randomBytes(24).toString('base64url'), parent: null, status: 'pending' });
-  await db.prepare('UPDATE users SET agreed_at = ?, want_level = ?, want_code = ? WHERE id = ?').run(localNow(), wish.level, wish.leader ? wish.leader.agent_code : '', id);
+  await db.prepare('UPDATE users SET agreed_at = ?, want_level = ?, want_code = ?, work_districts = ? WHERE id = ?').run(localNow(), wish.level, wish.leader ? wish.leader.agent_code : '', works, id);
   await log({ kind: 'users', who: name, what: `${name} asked to become ${wish.level ? `a ${ROLE_NAME[wish.level]}` : 'an agent'}${wish.leader ? ` under ${wish.leader.name}` : ''}${checkPhone ? ' (phone number checked by SMS)' : ''}`, now: 'Waiting' });
   return { id, status: 'pending' };
 });
@@ -1532,6 +1547,7 @@ route('GET', '/api/admin/notifications', { role: 'admin' }, async ({ user }) => 
       (SELECT COUNT(*) FROM orders WHERE status='awaiting_payment' AND slip = '') unpaid,
       (SELECT COUNT(*) FROM orders WHERE status IN ('paid','in_progress')) deliver,
       (SELECT COUNT(*) FROM users WHERE role='agent' AND status='pending') agents,
+      (SELECT COUNT(*) FROM users WHERE role='agent' AND status='pending' AND next_call <> '' AND next_call <= ${TODAY}) calls,
       (SELECT COUNT(*) FROM subs WHERE status='active' AND next_at <= ${TODAY}) renewals`).get(),
     all(AUTO_PLANS), keyCounts(), all("SELECT id FROM conversations WHERE kind = 'store'"),
     order('created_at'), order('slip_at'), order('paid_at'), order('delivered_at'),
@@ -3111,7 +3127,7 @@ route('GET', '/api/admin/agents', { role: 'admin' }, async () => {
   }
   return agents.map((a) => {
     const oc = orderCount.get(a.id);
-    return { ...publicUser(a), bank_checked: a.bank_checked, commission_rate: a.commission_rate, overrides: ovCount.get(a.id) || 0, request_note: a.request_note || '', want_level: a.want_level, want_code: a.want_code,
+    return { ...publicUser(a), bank_checked: a.bank_checked, commission_rate: a.commission_rate, overrides: ovCount.get(a.id) || 0, request_note: a.request_note || '', want_level: a.want_level, want_code: a.want_code, stage: a.stage, next_call: a.next_call, work_districts: pj(a.work_districts, []),
       orders: oc ? oc.n : 0, sales: oc ? oc.s : 0, stats: { ...stats.get(a.id), gave_up: gaveUp.get(a.id) || 0 },
       from_team: fromTeam.get(a.id) || {},
       parent_name: a.parent_id ? names.get(a.parent_id) || '' : '', team_size: counts.get(a.id) || 0, team_limit: teamLimit(a, ts) };
@@ -3214,7 +3230,7 @@ async function tellLeader(member, approved, reason = '') {
     text: approved ? `Hi ${leader.name},\n\nThe store approved ${member.name} as your team member. They got an email to set their password and sign in.`
       : `Hi ${leader.name},\n\nThe store did not approve your request to add ${member.name}.${reason ? `\nReason: ${reason}` : ''}` });
 }
-route('POST', '/api/admin/agents/:id/approve', { role: 'admin' }, async ({ params, body, log }) => {
+route('POST', '/api/admin/agents/:id/approve', { role: 'admin' }, async ({ params, body, user, log }) => {
   const a = await db.prepare("SELECT * FROM users WHERE id = ? AND role = 'agent'").get(Number(params.id));
   if (!a) throw new HttpError(404, 'Agent not found');
   if (a.status !== 'pending') throw bad('This agent is already approved');
@@ -3224,9 +3240,12 @@ route('POST', '/api/admin/agents/:id/approve', { role: 'admin' }, async ({ param
   if (body.parent_id && !leader) throw bad('Leader not found');
   const hash = hashPassword(pw);
   await tx(async () => {
+    await phoneFree(a.phone, a.id); // never a second account for the same person
     if (leader && leader.id !== a.parent_id) await moveAgent(a, leader); else if (a.level === 1) needDistrict(a.district); else await leaderWorks(a);
     const done = await db.prepare("UPDATE users SET status = 'active', request_note = '', password_hash = ?, must_change_password = 1 WHERE id = ? AND status = 'pending'").run(hash, a.id);
     if (!done.changes) throw bad('This agent is already approved');
+    await db.prepare("UPDATE users SET next_call = '' WHERE id = ?").run(a.id);
+    await keepNote(a.id, user.name, 'approved', { now: await placeOf(await agentRow(a.id)), note: a.request_note });
   });
   const out = { ...(await inviteResult(a.id, invite, tempPw)), ...(await approvedSms(a.id, bySms, pw)) };
   await log({ kind: 'users', what: `Approved ${a.name}${leader ? `, under ${leader.name}` : a.level === 1 ? `, ${ROLE_NAME[1]}` : ''}`, old: 'Waiting', now: 'Active' });
@@ -3242,6 +3261,74 @@ route('POST', '/api/admin/agents/:id/reject', { role: 'admin' }, async ({ params
   await log({ kind: 'users', what: `Rejected ${a.name}`, old: 'Waiting', now: 'Rejected' });
   await tellLeader(a, false, reason);
   return { ok: true };
+});
+
+// ---------------------------------------------------------------- admin: applicants
+// Everyone who waits for approval, with the step the office is at. Only an approval makes the account active, whatever the step.
+const STAGES = { new: 'New', contacted: 'Contacted', qualified: 'Qualified', registered: 'Registered', interviewed: 'Interviewed', recommended: 'Recommended' };
+route('GET', '/api/admin/applicants', { role: 'admin' }, async () => {
+  const people = await db.prepare(`SELECT u.*, p.name leader, p.agent_code leader_code, p.level leader_level, p.status leader_status FROM users u LEFT JOIN users p ON p.id = u.parent_id
+    WHERE u.role = 'agent' AND u.status = 'pending' ORDER BY u.id DESC`).all();
+  const codes = people.map((x) => x.want_code).filter(Boolean);
+  const wished = new Map((codes.length ? await db.prepare("SELECT name, agent_code, status, level FROM users WHERE role = 'agent' AND agent_code = ANY(?)").all(codes) : []).map((x) => [x.agent_code, x]));
+  const last = new Map((people.length ? await db.prepare("SELECT DISTINCT ON (user_id) user_id, note FROM agent_notes WHERE note <> '' AND user_id = ANY(?) ORDER BY user_id, id DESC").all(people.map((x) => x.id)) : []).map((x) => [x.user_id, x.note]));
+  return { today: localNow().slice(0, 10), people: people.map((x) => {
+    const w = wished.get(x.want_code);
+    const leader = x.leader ? { name: x.leader, code: x.leader_code, level: x.leader_level, ok: x.leader_status === 'active', asked: true }
+      : w ? { name: w.name, code: w.agent_code, level: w.level, ok: w.status === 'active', asked: false } : null;
+    return { id: x.id, name: x.name, email: x.email, phone: x.phone, city: x.city, district: x.district, work_districts: pj(x.work_districts, []), created_at: x.created_at,
+      level: x.level, want_level: x.parent_id ? x.level : x.want_level, leader, stage: STAGES[x.stage] ? x.stage : 'new', next_call: x.next_call, request_note: x.request_note || '', last_note: last.get(x.id) || '',
+      // Nobody is their leader yet. A manager needs none. A leader is never guessed from the district.
+      unassigned: x.want_level !== 1 && !(leader && leader.ok) };
+  }) };
+});
+// The office writes in somebody who called or came by. They become an applicant like everybody else.
+route('POST', '/api/admin/applicants', { role: 'admin' }, async ({ body, user, log }) => {
+  const name = str(body.name, { min: 2, max: 80, name: 'Name' });
+  const email = cleanEmail(body.email);
+  const phone = str(body.phone, { min: 9, max: 20, name: 'Mobile number' });
+  if (normPhone(phone).length < 9) throw bad('Please enter a valid mobile number');
+  const district = cleanDistrict(body.district);
+  if (!district) throw bad('Please choose their district');
+  const wish = await signupWish(body);
+  if (!wish.level) throw bad('Choose what they want to be');
+  const note = str(body.note, { max: 1000, name: 'Note' });
+  const works = workDistricts(body.work_districts, district);
+  const id = await createAgent({ name, email, phone, city: str(body.city, { max: 60, name: 'City' }), district, password: crypto.randomBytes(24).toString('base64url'), parent: null, status: 'pending' });
+  await db.prepare('UPDATE users SET want_level = ?, want_code = ?, work_districts = ? WHERE id = ?').run(wish.level, wish.leader ? wish.leader.agent_code : '', works, id);
+  await keepNote(id, user.name, 'stage', { now: `${STAGES.new}, written in by the office`, note });
+  await log({ kind: 'users', what: `Added the applicant ${name}`, now: 'Waiting' });
+  return { id };
+});
+route('POST', '/api/admin/applicants/:id', { role: 'admin' }, async ({ params, body, user, log }) => {
+  const id = Number(params.id);
+  const note = str(body.note, { max: 1000, name: 'Note' });
+  const { a, stage, call } = await tx(async () => {
+    const a = await agentRow(id);
+    if (!a) throw new HttpError(404, 'This application is not here any more');
+    if (a.status !== 'pending') throw bad('This person is already approved');
+    const stage = body.stage === undefined ? a.stage : String(body.stage);
+    if (!Object.hasOwn(STAGES, stage)) throw bad('Choose a step from the list');
+    const call = body.next_call === undefined ? a.next_call : String(body.next_call || '');
+    if (call && (!isDay(call) || Number.isNaN(Date.parse(call)) || new Date(call).toISOString().slice(0, 10) !== call)) throw bad('Choose the day of the next call');
+    if (call !== a.next_call && call && call < localNow().slice(0, 10)) throw bad('The next call cannot be in the past');
+    if (stage === a.stage && call === a.next_call && !note) throw bad('Nothing is changed yet');
+    await db.prepare('UPDATE users SET stage = ?, next_call = ? WHERE id = ?').run(stage, call, id);
+    // The note goes with the first thing that changed.
+    let left = note;
+    const add = async (kind, old, now) => { await keepNote(id, user.name, kind, { old, now, note: left }); left = ''; };
+    if (stage !== a.stage) await add('stage', STAGES[a.stage] || '', STAGES[stage]);
+    if (call !== a.next_call) await add('call', a.next_call, call);
+    if (left) await add('note', '', '');
+    return { a, stage, call };
+  });
+  if (stage !== a.stage) await log({ kind: 'users', what: `Changed the step of the applicant ${a.name}`, old: STAGES[a.stage] || '', now: STAGES[stage] });
+  return { ok: true, stage, next_call: call };
+});
+// Notes, steps and moves of one person, the newest first. Only for the office.
+route('GET', '/api/admin/agents/:id/history', { role: 'admin' }, async ({ params }) => {
+  if (!await agentRow(Number(params.id))) throw new HttpError(404, 'Agent not found');
+  return db.prepare('SELECT id, kind, old_value, new_value, note, who, created_at FROM agent_notes WHERE user_id = ? ORDER BY id DESC LIMIT 200').all(Number(params.id));
 });
 
 // Send the set-password email again (an agent or admin lost it, or the link expired).
@@ -3323,7 +3410,13 @@ route('PUT', '/api/admin/agents/:id', { role: 'admin' }, async ({ body, params, 
   await tx(async () => {
     if (normPhone(phone) !== normPhone(a.phone)) await phoneFree(phone, id);
     if (a.level === 1 && status === 'active' && (a.status !== 'active' || district !== a.district)) needDistrict(district);
-    if (a.status === 'pending' && status === 'active') await leaderWorks(a);
+    if (a.status === 'pending' && status === 'active') {
+      await phoneFree(phone, id);
+      await leaderWorks(a);
+      await db.prepare("UPDATE users SET next_call = '' WHERE id = ?").run(id);
+      await keepNote(id, user.name, 'approved', { now: await placeOf(a), note: a.request_note });
+    }
+    if (body.work_districts !== undefined) await db.prepare('UPDATE users SET work_districts = ? WHERE id = ?').run(workDistricts(body.work_districts, district), id);
     await db.prepare('UPDATE users SET status=?, name=?, email=?, phone=?, city=?, district=?, commission_rate=?, bank_details=? WHERE id=?').run(status, name, email, phone, city, district, rate, bank, id);
   });
   if (status !== a.status) {
@@ -3361,7 +3454,7 @@ async function districtData(query) {
   const [from, to] = ['from', 'to'].map((k) => (isDay(query.get(k)) ? query.get(k) : ''));
   await tx(() => startPlans());
   const [people, ts, sales, running] = await Promise.all([
-    db.prepare(`SELECT u.id, u.name, u.agent_code, u.level, u.status, u.district, u.created_at, u.parent_id, u.want_level, p.name parent, p.district parent_district
+    db.prepare(`SELECT u.id, u.name, u.agent_code, u.level, u.status, u.district, u.created_at, u.parent_id, u.want_level, u.work_districts, p.name parent, p.district parent_district
       FROM users u LEFT JOIN users p ON p.id = u.parent_id WHERE u.role = 'agent' ORDER BY u.level, u.name`).all(),
     teamSettings(),
     db.prepare(`SELECT o.agent_id id, COUNT(*) n, SUM(${REV}) s FROM orders o WHERE ${PAID} AND o.agent_id IS NOT NULL
@@ -3408,12 +3501,15 @@ route('GET', '/api/admin/districts/:name', { role: 'admin' }, async ({ params, q
   const name = params.name === 'none' ? '' : cleanDistrict(decodeURIComponent(params.name));
   if (!name && params.name !== 'none') throw new HttpError(404, 'District not found');
   const { people, cap, districts } = await districtData(query);
-  return { cap, ...districts.find((d) => d.name === name), people: people.filter((x) => (x.district || '') === name) };
+  return { cap, ...districts.find((d) => d.name === name), people: people.filter((x) => (x.district || '') === name),
+    // Active people of other districts who also work here. They are not in the count.
+    also: !name ? [] : people.filter((x) => x.status === 'active' && x.district !== name && pj(x.work_districts, []).includes(name)).map((x) => ({ id: x.id, name: x.name, agent_code: x.agent_code, level: x.level, district: x.district })) };
 });
 
 // Give an agent a higher place: a new team of their own (they become a manager), or the place of a leader above them (replace).
 // With replace the two people change places. The team stays together, and so does everyone else.
-route('POST', '/api/admin/agents/:id/promote', { role: 'admin' }, async ({ params, body, log }) => {
+route('POST', '/api/admin/agents/:id/promote', { role: 'admin' }, async ({ params, body, user, log }) => {
+  const reason = moveReason(body);
   const id = Number(params.id);
   const oldId = body.replace ? int(body.replace, { min: 1, name: 'Leader' }) : 0;
   const out = await tx(async () => {
@@ -3421,11 +3517,14 @@ route('POST', '/api/admin/agents/:id/promote', { role: 'admin' }, async ({ param
     if (!a) throw new HttpError(404, 'Agent not found');
     if (a.status !== 'active') throw bad('Only an active agent can get this place');
     if (a.level === 1) throw bad(`${a.name} is already a manager`);
-    if (!oldId) { needDistrict(a.district); await moveAgent(a, null); return { a, old: null }; }
+    const was = await placeOf(a);
+    const kept = async (x, before) => keepNote(x.id, user.name, 'move', { old: before, now: await placeOf(await agentRow(x.id)), note: reason });
+    if (!oldId) { needDistrict(a.district); await moveAgent(a, null); await kept(a, was); return { a, old: null }; }
     let old = await agentRow(a.parent_id);
     while (old && old.id !== oldId) old = await agentRow(old.parent_id);
     if (!old) throw bad(`That leader is not above ${a.name}`);
     if (old.level === 1) needDistrict(a.district);
+    const oldWas = await placeOf(old);
     // Only the people directly under each of them get a new leader.
     const team = async (x) => (await db.prepare("SELECT id FROM users WHERE parent_id = ? AND role = 'agent' AND id <> ?").all(x.id, a.id)).map((k) => k.id);
     const [ofOld, ofNew] = [await team(old), await team(a)];
@@ -3434,20 +3533,28 @@ route('POST', '/api/admin/agents/:id/promote', { role: 'admin' }, async ({ param
     await set.run(a.parent_id === old.id ? a.id : a.parent_id, a.level, old.id);
     if (ofOld.length) await db.prepare('UPDATE users SET parent_id = ? WHERE id = ANY(?)').run(a.id, ofOld);
     if (ofNew.length) await db.prepare('UPDATE users SET parent_id = ? WHERE id = ANY(?)').run(old.id, ofNew);
+    await kept(a, was);
+    await kept(old, oldWas);
     return { a, old };
   });
   await log({ kind: 'users', what: out.old ? `${out.a.name} took the place of ${out.old.name}, ${ROLE_NAME[out.old.level]}` : `Made ${out.a.name} a ${ROLE_NAME[1]}`,
-    old: out.old ? out.old.name : ROLE_NAME[out.a.level], now: out.old ? out.a.name : ROLE_NAME[1], level: 'warn' });
+    old: out.old ? out.old.name : ROLE_NAME[out.a.level], now: `${out.old ? out.a.name : ROLE_NAME[1]} (${reason})`, level: 'warn' });
   return { ok: true };
 });
 // Put an agent, with their team, under another leader.
-route('POST', '/api/admin/agents/:id/move', { role: 'admin' }, async ({ params, body, log }) => {
+route('POST', '/api/admin/agents/:id/move', { role: 'admin' }, async ({ params, body, user, log }) => {
+  const reason = moveReason(body);
   const [a, leader] = [await agentRow(Number(params.id)), await agentRow(int(body.parent_id, { min: 1, name: 'Leader' }))];
   if (!a) throw new HttpError(404, 'Agent not found');
   if (!leader) throw bad('Leader not found');
   const before = await agentRow(a.parent_id);
-  await tx(async () => { await moveAgent(await agentRow(a.id), await agentRow(leader.id)); });
-  await log({ kind: 'users', what: `Moved ${a.name} to another leader`, old: before ? before.name : ROLE_NAME[1], now: leader.name, level: 'warn' });
+  await tx(async () => {
+    const x = await agentRow(a.id);
+    const was = await placeOf(x);
+    await moveAgent(x, await agentRow(leader.id));
+    await keepNote(a.id, user.name, 'move', { old: was, now: await placeOf(await agentRow(a.id)), note: reason });
+  });
+  await log({ kind: 'users', what: `Moved ${a.name} to another leader`, old: before ? before.name : ROLE_NAME[1], now: `${leader.name} (${reason})`, level: 'warn' });
   return { ok: true };
 });
 

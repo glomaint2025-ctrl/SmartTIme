@@ -45,7 +45,8 @@
     if (w.slips) todo.push({ icon: 'bank', tone: 'warn', label: `${many(w.slips, 'payment slip', 'payment slips')} to check`, sub: 'Confirm the money is in your bank', href: '#orders' });
     if (w.deliver) todo.push({ icon: 'code', tone: 'info', label: `${many(w.deliver, 'order', 'orders')} to deliver`, sub: 'Paid, waiting for the website or files', href: '#orders' });
     if (w.renewals) todo.push({ icon: 'refresh', tone: 'warn', label: `${many(w.renewals, 'plan', 'plans')} to be paid again`, sub: 'The next payment is due', href: '#renewals' });
-    if (w.agents) todo.push({ icon: 'users', tone: 'brand', label: `${many(w.agents, 'agent', 'agents')} to approve`, sub: 'New sign-ups waiting', href: '#agents' });
+    if (w.agents) todo.push({ icon: 'users', tone: 'brand', label: `${many(w.agents, 'agent', 'agents')} to approve`, sub: 'New sign-ups waiting', href: '#applicants' });
+    if (w.calls) todo.push({ icon: 'phone', tone: 'warn', label: `Call ${many(w.calls, 'applicant', 'applicants')}`, sub: 'The day of the next call is here', href: '#applicants' });
     if (w.no_cost) todo.push({ icon: 'alert', tone: 'warn', label: `Add your cost: commission of ${many(w.no_cost, 'order', 'orders')} waits`, sub: 'It cannot be approved without the cost', href: '#payouts' });
     if (w.commissions) todo.push({ icon: 'wallet', tone: 'ok', label: `Approve commission of ${many(w.commissions, 'order', 'orders')}`, sub: 'The time for refunds is over', href: '#payouts' });
     if (w.unread) todo.push({ icon: 'chat', tone: 'info', label: many(w.unread, 'unread message', 'unread messages'), sub: 'From your agents', href: '#messages' });
@@ -78,6 +79,7 @@
         { key: 'discounts', label: 'Discounts', icon: 'percent', title: 'Discount codes' }] },
       { label: 'Agents', icon: 'users', tabs: [
         { key: 'agents', label: 'Agents', icon: 'users' },
+        { key: 'applicants', label: 'Applicants', icon: 'clock' },
         { key: 'districts', label: 'Districts', icon: 'pin', title: 'District network' },
         { key: 'training', label: 'Training', icon: 'book', title: 'Training and marketing' }] },
       { key: 'messages', label: 'Messages', icon: 'chat' },
@@ -92,7 +94,7 @@
         { key: 'errors', label: 'Errors', icon: 'alert' },
         ...(isTest ? [{ key: 'test', label: 'Test data', icon: 'refresh' }] : [])] },
     ],
-    onRoute: (key, view) => ({ overview, orders, renewals, products, agents, messages: messagesView, payouts, categories, settings: settingsView, security: (el) => security.view(el), districts: (el) => districts.view(el), reports: (el) => reports.view(el), discounts: (el) => discounts.view(el), backup: (el) => backup.view(el), errors: (el) => errors.view(el), test: (el) => testData.view(el), training: (el) => training.view(el), connections: (el) => connections.view(el) }[key](view)),
+    onRoute: (key, view) => ({ overview, orders, renewals, products, agents, messages: messagesView, payouts, categories, settings: settingsView, security: (el) => security.view(el), districts: (el) => districts.view(el), applicants: (el) => applicants.view(el), reports: (el) => reports.view(el), discounts: (el) => discounts.view(el), backup: (el) => backup.view(el), errors: (el) => errors.view(el), test: (el) => testData.view(el), training: (el) => training.view(el), connections: (el) => connections.view(el) }[key](view)),
   });
 
   async function refreshBadges(range) {
@@ -107,6 +109,8 @@
   const security = TN.security({ shell, dateSpan: (...a) => dateSpan(...a), datePresets: () => DATE_PRESETS, downloadCsv: (...a) => downloadCsv(...a) });
   // The Districts page (map and district teams) is in admin-districts.js.
   const districts = TN.districts({ shell, dateSpan: (...a) => dateSpan(...a), datePresets: () => DATE_PRESETS, openAgent: (code) => goSearch('agents', code), approve: (...a) => approveAgent(...a) });
+  // The Applicants page (steps, notes and next calls) is in admin-applicants.js.
+  const applicants = TN.applicants({ shell, approve: (...a) => approveAgent(...a), reject: (...a) => rejectAgent(...a) });
   // The Reports page is in admin-reports.js.
   const reports = TN.reports({ dateSpan: (...a) => dateSpan(...a), datePresets: () => DATE_PRESETS, downloadCsv: (...a) => downloadCsv(...a), shell });
   // The Training page (lessons and marketing files for the agents) is in admin-training.js.
@@ -353,7 +357,7 @@
     const todos = [];
     if (o.slips_to_check) todos.push(['#orders', `Check ${o.slips_to_check} payment slip${o.slips_to_check === 1 ? '' : 's'}`, 'Confirm the money is in your bank, then press Payment received', 'Now', true]);
     if (o.to_deliver) todos.push(['#orders', `Deliver ${o.to_deliver} order${o.to_deliver === 1 ? '' : 's'}`, 'Paid websites and manual items', 'Today', true]);
-    if (o.pending_agents) todos.push(['#agents', `Approve ${o.pending_agents} new agent${o.pending_agents === 1 ? '' : 's'}`, 'They are waiting to start selling', 'Today', false]);
+    if (o.pending_agents) todos.push(['#applicants', `Approve ${o.pending_agents} new agent${o.pending_agents === 1 ? '' : 's'}`, 'They are waiting to start selling', 'Today', false]);
     for (const k of o.low_keys.slice(0, 3)) todos.push(['#products', `Add keys for ${k.name}`, k.keys ? `Only ${k.keys} left` : 'Sold out until you add more', k.keys ? `${k.keys} left` : 'Sold out', !k.keys]);
     if (o.commission_owed > 0) todos.push(['#payouts', `Pay agents ${money(o.commission_owed)}`, 'Approved commission, ready to be paid', 'This week', false]);
     if (o.renewals) todos.push(['#renewals', `${o.renewals} plan${o.renewals === 1 ? '' : 's'} to be paid again`, 'The next payment is due', 'Today', true]);
@@ -1841,7 +1845,7 @@
     const opt = (a) => `<option value="${a.id}"${a.id === picked ? ' selected' : ''}>${LEVEL_NAME[a.level + 1]} under ${esc(a.name)} (${esc(a.district || 'no district')}, ${a.team_size}/${a.team_limit})</option>`;
     const m = TN.modal({
       title: `Approve ${r.name}?`,
-      body: `<div class="form-grid"><p style="margin:0">${esc(r.name)} (${esc(r.email)}) becomes an active agent${r.district ? ` in ${esc(r.district)}` : ''} and can start selling.</p>
+      body: `<div class="form-grid">${r.stage !== 'recommended' ? `<div class="notice" style="padding:10px 12px">${icon('alert', 'sm')}<div class="small">The step of ${esc(r.name)} is <b>${applicants.STAGE[r.stage] || 'New'}</b>, not Recommended.</div></div>` : ''}<p style="margin:0">${esc(r.name)} (${esc(r.email)}) becomes an active agent${r.district ? ` in ${esc(r.district)}` : ''} and can start selling.</p>
         ${alone && r.want_level ? `<p style="margin:0">${wish.text}.${pick && !picked ? ` ${esc(pick.name)} has no free place or is not active.` : ''}</p>` : ''}
         ${alone ? field('Place', `<select class="select" id="aplace">${choose ? '<option value="x" selected>Choose a place</option>' : ''}${r.level === 1 ? '<option value="">Business Development Manager, own team</option>' : ''}${leaders.map(opt).join('')}</select>`) : ''}
         ${asked && alone ? `<p class="small muted" style="margin:0">Their leader, ${esc(asked.name)}, is not active. Choose another one.</p>` : ''}
@@ -1861,6 +1865,23 @@
         sentToast(`${r.name} approved`, res, r.email);
         m.close(); onDone();
       } catch (ex) { err.textContent = ex.message; err.hidden = false; TN.setBusy(btn, false); }
+    };
+  }
+
+  // The request goes away for good. Used by the Applicants page.
+  async function rejectAgent(r, onDone) {
+    const mi = await getMail();
+    const m = TN.modal({
+      title: `Reject ${r.name}?`,
+      body: `<div class="form-grid"><p style="margin:0">The application and its notes are deleted, and no account is made.${mi.configured && r.parent_id ? ' The agent who asked gets an email.' : ''}</p>
+        ${field('Reason', '<input class="input" id="rjr" maxlength="300" placeholder="Optional, e.g. already works with another agent">', mi.configured && r.parent_id ? '(sent to the agent)' : '(optional)')}
+        <div class="form-error" id="rjerr" hidden></div></div>`,
+      foot: '<button type="button" class="btn ghost" data-close>Cancel</button><button type="button" class="btn danger" id="rjok">Reject request</button>',
+    });
+    $('#rjok', m.el).onclick = async (ev) => {
+      const btn = ev.currentTarget; TN.setBusy(btn, true, 'Rejecting');
+      try { await api(`/api/admin/agents/${r.id}/reject`, { method: 'POST', body: { reason: $('#rjr', m.el).value } }); toast(`Request for ${r.name} rejected`); m.close(); onDone(); }
+      catch (ex) { const err = $('#rjerr', m.el); err.textContent = ex.message; err.hidden = false; TN.setBusy(btn, false); }
     };
   }
 
@@ -1924,51 +1945,13 @@
     });
     const reload = async () => { list = await api('/api/admin/agents'); render(); refreshBadges(); };
 
-    // New agent applications and team requests stay inactive until approved here.
+    // Applications are handled on their own page. Here only the number.
     function renderReqs() {
-      const byId = new Map(list.map((a) => [a.id, a]));
-      const reqs = list.filter((a) => a.status === 'pending').sort((x, y) => String(x.created_at).localeCompare(String(y.created_at)));
-      $('#reqs').innerHTML = reqs.length ? `<div class="card req-card"><div class="card-title"><h3>${icon('users', 'sm')}Agent applications and team requests <span class="count">${reqs.length}</span></h3>
-          <span class="small muted">New agents can't sign in until you approve them.</span></div>
-        <div class="req-list">${reqs.map((r) => {
-          const lead = byId.get(r.parent_id);
-          const top = lead && byId.get(lead.parent_id);
-          return `<div class="req-row" data-req="${r.id}">
-            <span class="avatar lv-${r.level}">${esc(TN.initials(r.name))}</span>
-            <div class="req-who"><b>${esc(r.name)}</b>${distTag(r)}
-              <span class="small muted">${esc(r.email)} &middot; ${esc(r.phone)}${r.city ? ` &middot; ${esc(r.city)}` : ''}</span>
-              <span class="small">${lead ? `Asked by <b>${esc(lead.name)}</b> (${esc(LEVEL_NAME[lead.level] || '')}, ${esc(lead.agent_code)})` : wishOf(r, list).text} &middot; ${TN.fmtDate(r.created_at)}</span>
-              ${lead ? `<span class="req-chain">${top ? `<span class="kind kind-1 sm">${esc(top.name)}</span>${icon('chevronRight', 'sm')}` : ''}<span class="kind kind-${lead.level} sm">${esc(lead.name)}</span>${icon('chevronRight', 'sm')}<span class="kind kind-${r.level} sm"><b>${esc(r.name)}</b> &middot; new ${esc(LEVEL_NAME[r.level] || '')}</span></span>` : ''}
-              ${r.request_note ? `<span class="req-note">&ldquo;${esc(r.request_note)}&rdquo;</span>` : ''}</div>
-            <div class="req-act"><button type="button" class="btn sm primary" data-approve="${r.id}">${icon('check', 'sm')}Approve</button>
-              <button type="button" class="btn sm ghost" data-reject="${r.id}">${icon('x', 'sm')}Reject</button></div></div>`;
-        }).join('')}</div></div>` : '';
+      const n = list.filter((a) => a.status === 'pending').length;
+      $('#reqs').innerHTML = n ? `<a class="card req-card req-link" href="#applicants">${icon('clock', 'sm')}<span><b>${n} application${n === 1 ? '' : 's'}</b> waiting for approval</span>${icon('arrowRight', 'sm')}</a>` : '';
     }
-    $('#reqs').addEventListener('click', async (e) => {
-      const ap = e.target.closest('[data-approve]');
-      const rj = e.target.closest('[data-reject]');
-      if (!ap && !rj) return;
-      const r = list.find((a) => a.id === Number(ap ? ap.dataset.approve : rj.dataset.reject));
-      if (!r) return;
-      if (ap) { approveAgent(r, list, reload); return; }
-      const mi = await getMail();
-      {
-        const m = TN.modal({
-          title: `Reject ${r.name}?`,
-          body: `<div class="form-grid"><p style="margin:0">The request is removed and no account is made.${mi.configured ? ' The agent who asked gets an email.' : ''}</p>
-            ${field('Reason', '<input class="input" id="rjr" maxlength="300" placeholder="Optional, e.g. already works with another agent">', mi.configured ? '(sent to the agent)' : '(optional)')}
-            <div class="form-error" id="rjerr" hidden></div></div>`,
-          foot: '<button type="button" class="btn ghost" data-close>Cancel</button><button type="button" class="btn danger" id="rjok">Reject request</button>',
-        });
-        $('#rjok', m.el).onclick = async (ev) => {
-          const btn = ev.currentTarget; TN.setBusy(btn, true, 'Rejecting');
-          try { await api(`/api/admin/agents/${r.id}/reject`, { method: 'POST', body: { reason: $('#rjr', m.el).value } }); toast(`Request for ${r.name} rejected`); m.close(); reload(); }
-          catch (ex) { const err = $('#rjerr', m.el); err.textContent = ex.message; err.hidden = false; TN.setBusy(btn, false); }
-        };
-      }
-    });
 
-    // Only Business Development Managers (team leaders) are listed. A leader shows when they, or anyone in their team, match
+    // Only Business Development Managers are listed. A leader shows when they, or anyone in their team, match
     // the filter/search; matching team members appear as buttons that open their own profile.
     function render() {
       renderReqs();
@@ -2399,6 +2382,7 @@
                 ${dl('Name', esc(a.name))}${dl('Agent type', kindBadge(lvl, true))}
                 ${dl('Email', esc(a.email))}${dl('Phone', esc(a.phone) || '<span class="muted">Not set</span>')}
                 ${dl('District', esc(a.district) || '<span class="muted">Not set</span>')}${dl('City / town', esc(a.city) || '<span class="muted">Not set</span>')}
+                ${a.work_districts.length ? dl('Also works in', esc(a.work_districts.join(', '))) : ''}
                 ${dl('Status', TN.statusPill(a.status))}
                 ${dl('Leader', parent ? esc(parent.name) : '<span class="muted">None (top of team)</span>')}${dl('Team size', a.team_limit ? `${a.team_size} of ${a.team_limit} direct` : '<span class="muted">Cannot add subs</span>')}
               </dl>
@@ -2413,6 +2397,7 @@
               <p class="small muted" style="margin:12px 0 0">Team shares are set in Settings. Custom plan rules are in the Custom pricing tab.</p>
             </div>
           </div>
+          <div class="card" style="padding:18px;margin-top:16px"><h3 style="margin-bottom:12px">Notes and moves</h3><div id="apLog"><div class="skel" style="height:44px;border-radius:12px"></div></div></div>
         </section>
 
         ${hasTeam ? `<section data-panel="team" role="tabpanel">
@@ -2679,6 +2664,7 @@
           <div class="grid-2">${field('Name', `<input class="input" name="name" value="${esc(a.name)}" required>`)}${field('Phone', `<input class="input" name="phone" type="tel" value="${esc(a.phone)}">`)}</div>
           ${field('Email', `<input class="input" name="email" type="email" value="${esc(a.email)}" required>`, '(the agent signs in with this)')}
           <div class="grid-2">${field('District', `<select class="select" name="district">${districtOptions(a.district)}</select>`)}${field('City / town', `<input class="input" name="city" value="${esc(a.city)}">`)}</div>
+          ${applicants.workBoxes(a.work_districts)}
           <div class="grid-2">${field('Status', `<select class="select" name="status">${['pending', 'active', 'suspended'].map((s) => `<option value="${s}" ${a.status === s ? 'selected' : ''}>${s === 'pending' ? 'Waiting approval' : TN.STATUS_LABEL[s]}</option>`).join('')}</select>`)}</div>
           ${field('Commission on all items', `<input class="input" name="commission_rate" type="number" min="0" max="100" step="0.5" value="${a.commission_rate == null ? '' : a.commission_rate}" placeholder="Empty = use each plan's default">`, '(%) replaces plan defaults')}
           ${field('Bank details for payouts', `<textarea class="textarea" name="bank_details" maxlength="400" placeholder="Account name&#10;Bank and branch&#10;Account number">${esc(a.bank_details || '')}</textarea>`, '(only you can change these)')}
@@ -2694,7 +2680,7 @@
       const save = async () => {
         const err = $('#aerr', e.el); err.hidden = true;
         if (!f.name.value.trim()) { err.textContent = 'Name is required.'; err.hidden = false; return; }
-        const body = { name: f.name.value.trim(), email: f.email.value.trim(), phone: f.phone.value, city: f.city.value, district: f.district.value, status: f.status.value,
+        const body = { name: f.name.value.trim(), email: f.email.value.trim(), phone: f.phone.value, city: f.city.value, district: f.district.value, work_districts: applicants.readBoxes(f), status: f.status.value,
           commission_rate: f.commission_rate.value === '' ? null : f.commission_rate.value, bank_details: f.bank_details.value };
         if (f.password.value) body.password = f.password.value;
         const btn = $('#saveA', e.el);
@@ -2716,6 +2702,7 @@
       };
     };
     $('#editA', m.el).onclick = openEdit;
+    api(`/api/admin/agents/${a.id}/history`).then((h) => { $('#apLog', m.el).innerHTML = applicants.historyHtml(h); }, (ex) => { $('#apLog', m.el).textContent = ex.message; });
     $$('[data-edit]', m.el).forEach((b) => { b.onclick = openEdit; });
     $('#payBtn', m.el).onclick = () => payoutForm(a.id, () => { m.close(); });
     $('#sendA', m.el).onclick = () => sendForm(a);
