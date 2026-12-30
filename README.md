@@ -1,4 +1,6 @@
-# Gloma Nest – digital products store with agents & commissions
+# SmartTime – digital products store with agents & commissions
+
+**Something is wrong, or you are taking over this site?** Start with [HANDOVER.md](HANDOVER.md).
 
 Sell **software subscriptions** (Photoshop, CapCut, Canva...), **websites** you build for customers, and **downloads**
 (templates, presets). Agents share products and earn commission.
@@ -11,7 +13,7 @@ Sell **software subscriptions** (Photoshop, CapCut, Canva...), **websites** you 
 
 Needs Node.js 22.13 or newer. Data is kept in **PostgreSQL**:
 - **Online:** Supabase. Put `DATABASE_URL` (and the Supabase Storage keys) in a `.env` file. See **[SUPABASE_SETUP.md](SUPABASE_SETUP.md)**
-  for the full steps, including putting the site online on Render.
+  for making the database. The live site runs on Vercel (HANDOVER.md, part 5).
 - **On this PC with no `.env`:** a built-in Postgres (PGlite) stored in `data/pg`. Nothing else to install.
 
 ## Run it
@@ -172,4 +174,4 @@ Never restore a backup of the real shop into the test database: it has real cust
 - If you ever loaded the sample data (`npm run seed`), don't use it on the live site: its keys start with `DEMO-`.
 - Only sell genuine licenses and subscriptions you are allowed to resell. Shared or cracked accounts break the software
   makers' terms, get banned, and lead to complaints.
-- Host it on HTTPS (Render does this for you; see SUPABASE_SETUP.md). Turn on backups (below).
+- Host it on HTTPS (Vercel does this for you). Turn on backups (above).
