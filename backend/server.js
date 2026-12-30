@@ -317,6 +317,23 @@ async function splitCommission(seller, total, ts, up) {
   if (rest > 0) out.unshift({ agent_id: seller.id, role: 'seller', amount: rest });
   return out;
 }
+// The rules that decide how much commission an order pays and to whom. Each change of them in Settings gets the next number, and each order keeps its number:
+// a discount or a review later goes by the rules of the day of the sale, and it can always be seen why somebody got what they got.
+const policyOf = (s) => ({ leader: Number(s.team_parent_pct) || 0, manager: Number(s.team_grand_pct) || 0, empty: ledger.rules(s).vacant,
+  cap_first: capPct(s, 'comm_cap_first'), cap_renew: capPct(s, 'comm_cap_renew'), months: subs.commMonths(s) });
+// The number of the rules in Settings now. Call inside tx().
+async function policyNow(who = '') {
+  const rules = JSON.stringify(policyOf(await getSettings()));
+  const last = await db.prepare('SELECT id, rules FROM policies ORDER BY id DESC LIMIT 1').get();
+  if (last && last.rules === rules) return last.id;
+  return (await db.prepare('INSERT INTO policies (rules, who) VALUES (?, ?) RETURNING id').get(rules, who)).id;
+}
+// The rules of an order. An order from before they were saved goes by the ones in Settings now.
+async function policyFor(o) {
+  const p = o.policy_id && await db.prepare('SELECT rules FROM policies WHERE id = ?').get(o.policy_id);
+  return p ? JSON.parse(p.rules) : policyOf(await getSettings());
+}
+const splitByOrder = async (o, seller, total) => { const p = await policyFor(o); return splitCommission(seller, total, { p1: p.leader, p2: p.manager, vacant: p.empty }); };
 // ts = teamSettings() result (pass it in; the limit needs no database call then).
 function teamLimit(agent, ts) { return agent.level === 1 ? ts.l1 : agent.level === 2 ? ts.l2 : 0; }
 async function teamCount(agentId) { return (await db.prepare("SELECT COUNT(*) n FROM users WHERE parent_id = ? AND role = 'agent'").get(agentId)).n; }
@@ -646,10 +663,10 @@ route('POST', '/api/orders', { bodyLimit: 8 * 1024 * 1024 }, async ({ body, user
   // Checked before the photo is saved, and again below when the order is made.
   if (code) await limitedCode(req, async () => { if (!await db.prepare('SELECT 1 FROM discounts WHERE code = ? AND active = 1').get(code)) throw bad('This discount code is not valid'); });
   const slip = body.slip ? await saveImage(body.slip) : '';
-  const ts = await teamSettings();
-  const cap = await firstCap();
 
   const placed = await tx(async () => {
+    const ts = await teamSettings(); // read here, so they are the same rules saveSplit() writes down
+    const cap = await firstCap();
     const counts = await keyCounts();
     const lines = [];
     let subtotal = 0, totalCost = 0, totalComm = 0;
@@ -2260,8 +2277,10 @@ async function shareSub(sub, total) {
 }
 // A seller who left gets nothing any more; the leaders do.
 const withoutGone = (seller, split) => Object.assign(split.filter((x) => x.role !== 'seller' || seller.status === 'active'), { open: split.open });
-async function saveSplit(orderId, split) {
+// keep = the order moves to another agent, by the rules it already has.
+async function saveSplit(orderId, split, keep = false) {
   const of = split.reduce((t, x) => t + x.amount, 0);
+  if (!keep) await db.prepare('UPDATE orders SET policy_id = ? WHERE id = ?').run(await policyNow(), orderId);
   await db.prepare('UPDATE orders SET open_share = ? WHERE id = ?').run(split.open && split.open.length ? JSON.stringify({ of, list: split.open }) : '', orderId);
   for (const x of split) await db.prepare('INSERT INTO order_commissions (order_id, agent_id, role, amount) VALUES (?,?,?,?)').run(orderId, x.agent_id, x.role, x.amount);
   return split.reduce((t, x) => t + x.amount, 0);
@@ -3043,7 +3062,7 @@ async function fullPrice(o) {
 async function setPrice(orderId, price) {
   const o = await db.prepare('SELECT * FROM orders WHERE id = ?').get(orderId);
   const { list, items, old } = await fullPrice(o);
-  const next = commissionFor(items, list, price, old, capPct(await getSettings(), o.sub_id ? 'comm_cap_renew' : 'comm_cap_first'));
+  const next = commissionFor(items, list, price, old, (await policyFor(o))[o.sub_id ? 'cap_renew' : 'cap_first']);
   const before = price < list ? JSON.stringify({ commission: old.commission, items: Object.fromEntries(items.map((i) => [i.id, i.unit_commission])), split: Object.fromEntries(old.split.map((x) => [x.id, x.amount])) }) : '';
   for (const x of next.split) await db.prepare('UPDATE order_commissions SET amount = ? WHERE id = ?').run(x.amount, x.id);
   for (const i of items) await db.prepare('UPDATE order_items SET unit_commission = ? WHERE id = ?').run(next.commission && i.unit_commission ? Math.max(1, Math.round(i.unit_commission * next.commission / old.commission)) : 0, i.id);
@@ -3064,7 +3083,7 @@ route('GET', '/api/admin/orders/:id/commission', { role: 'admin' }, async ({ par
     old = { split, commission: split.reduce((t, x) => t + x.amount, 0) };
     items[0].unit_commission = Math.round(old.commission / items[0].qty);
   }
-  const cap = capPct(await getSettings(), sub ? 'comm_cap_renew' : 'comm_cap_first');
+  const cap = sub ? capPct(await getSettings(), 'comm_cap_renew') : (await policyFor(o))[o.sub_id ? 'cap_renew' : 'cap_first'];
   const { commission, split } = commissionFor(items, list, got, old, cap);
   const names = new Map((await db.prepare('SELECT id, name FROM users WHERE id = ANY(?)').all(split.map((x) => x.agent_id))).map((x) => [x.id, x.name]));
   const full = query.has('discount') ? old.commission : commissionFor(items, list, o.total, old, cap).commission;
@@ -3346,7 +3365,7 @@ route('POST', '/api/admin/agents/:id/reject', { role: 'admin' }, async ({ params
 
 // ---------------------------------------------------------------- customer leads and meetings (backend/src/leads.js)
 // Orders for a customer who is the lead of another agent: the commission waits for the office (backend/src/checks.js).
-const checks = require('./src/checks')({ route, HttpError, bad, str, splitCommission, saveSplit, agentRow, syncLedger, startPlans });
+const checks = require('./src/checks')({ route, HttpError, bad, str, splitByOrder, saveSplit, agentRow, syncLedger, startPlans });
 const leads = require('./src/leads')({ route, HttpError, bad, str, int, cleanDistrict, localNow, countTry: sec.countTry, mail,
   mailWrap: async (a, rows) => {
     const store = await storeName();
@@ -4195,7 +4214,11 @@ route('PUT', '/api/admin/settings', { role: 'admin' }, async ({ body, user, req,
   if (Number(s.team_parent_pct) + Number(s.team_grand_pct) > 90) throw bad('The two team shares together can be at most 90%, so the seller always keeps some commission');
   const before = await getSettings();
   const up = db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value');
-  await tx(async () => { for (const [k, v] of Object.entries(s)) await up.run(k, v); });
+  await tx(async () => {
+    await policyNow(); // the rules until now, when no order has written them down yet
+    for (const [k, v] of Object.entries(s)) await up.run(k, v);
+    await policyNow(user.name);
+  });
   await logChanges(log, 'settings', '', { store_name: 'store name', tagline: 'tagline', currency: 'currency', whatsapp: 'WhatsApp number', hotline: 'hotline', company: 'company name', address: 'address', contact_phone: 'contact number', palette: 'colour theme',
     team_parent_pct: "Team Leader's share", team_grand_pct: "manager's share", team_limit_l1: 'limit of Team Leaders per Business Development Manager', team_limit_l2: 'limit of Sales Partners per Team Leader',
     ...Object.fromEntries([['refund_days', 'days for refunds before commission is approved'], ['commission_approval', 'way commission is approved'], ['payout_days', 'payout days'], ['payout_min', 'smallest payout'],
@@ -4203,6 +4226,16 @@ route('PUT', '/api/admin/settings', { role: 'admin' }, async ({ body, user, req,
   (k, v) => (k === 'remind_days' ? remind.TIMES[v] || v : k === 'remind_by' ? (v === 'email' ? 'Email' : 'Email and SMS') : k === 'payout_days' ? ledger.RULES[v] || v : k === 'commission_approval' ? (v === 'admin' ? 'An admin approves' : 'By itself') : k === 'empty_share' ? (v === 'seller' ? 'The seller' : 'The company') : /^comm_cap/.test(k) ? (Number(v) ? `${v}% after your cost` : 'No limit') : /_pct$/.test(k) && v !== '' ? `${v}%` : v));
   if (s.bank_details !== (before.bank_details || '')) await bankChanged(req, user, log, 'the bank details shown to customers', before.bank_details, s.bank_details);
   return { ok: true };
+});
+
+// Every version of the commission rules, newest first, and how many orders were made with each.
+route('GET', '/api/admin/policies', { role: 'admin' }, async () => {
+  const now = await tx(() => policyNow());
+  const [rows, old] = await Promise.all([
+    db.prepare('SELECT p.id, p.rules, p.who, p.created_at, (SELECT COUNT(*) FROM orders o WHERE o.policy_id = p.id AND o.agent_id IS NOT NULL) AS orders FROM policies p ORDER BY p.id DESC LIMIT 200').all(),
+    db.prepare('SELECT COUNT(*) AS n FROM orders WHERE policy_id IS NULL AND agent_id IS NOT NULL').get(),
+  ]);
+  return { now, before: old.n, versions: rows.map(({ rules, ...x }) => ({ ...x, ...JSON.parse(rules) })) };
 });
 
 // The questions customers are asked at the checkout (at most 6, each with at most 8 answers to tap).

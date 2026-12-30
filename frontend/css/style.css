@@ -2605,6 +2605,14 @@ html:is([lang="si"], [lang="ta"]) :is(h1, h2, h3, h4) { line-height: 1.35; }
 /* A choice with a second line of text (what a payment is for). */
 .roles { display: grid; gap: 8px; margin: 0; padding: 0; border: 0; min-width: 0; }
 .roles legend { margin-bottom: 8px; padding: 0; font-weight: 600; font-size: 14px; }
+/* The commission rules an order was made with */
+.policies { display: grid; gap: 14px; }
+.policy { padding: 16px; border: 1px solid var(--line-2); border-radius: 14px; }
+.policy-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.policy dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px 16px; margin: 12px 0 0; font-size: 14px; }
+.policy dt { color: var(--ink-3); }
+.policy dd { margin: 0; text-align: right; font-weight: 600; }
+.linkish.inline { display: inline; margin: 0; font-size: inherit; }
 /* My account, for a finance account */
 .my-account { display: grid; gap: 16px; max-width: 640px; }
 .my-account .sec-two { grid-template-columns: minmax(0, 1fr); }

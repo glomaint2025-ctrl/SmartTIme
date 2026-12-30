@@ -791,7 +791,8 @@
               <div class="list-rows small" style="margin-top:8px">${o.splits.map((x) => `<div><span style="flex:1">${esc(x.name)} <span class="muted">&middot; ${x.helper ? 'helped with the sale' : x.role === 'seller' ? 'seller' : x.role === 'parent' ? 'leader' : 'top leader'}</span></span>${x.gross !== x.amount ? `<s class="muted tnum">${money(x.gross)}</s>` : ''}<b class="tnum">${money(x.amount)}</b></div>`).join('')}
                 ${o.open.map((x) => `<div class="open-share"><span style="flex:1">${x.role === 'parent' ? 'Team Leader' : 'Manager'} share <span class="muted">&middot; stays with the company</span>${canRefund ? `<button type="button" class="linkish" data-helper="${x.role}">Give it to a helper</button>` : ''}</span><b class="tnum muted">${money(x.amount)}</b></div>`).join('')}</div>
               <p class="small muted" style="margin:6px 0 0">Total ${money(o.total_commission - o.comm_back)}. ${o.status === 'cancelled' ? 'The order is cancelled, so nothing is paid.' : o.status === 'refunded' ? 'The commission was taken back.'
-                : o.status === 'awaiting_payment' ? 'Pending when the payment is confirmed.' : o.splits.every((x) => x.ok) ? 'Approved.' : o.status === 'delivered' ? 'Pending: approved when the time for refunds is over (Payouts page).' : 'Pending until the order is delivered.'}</p>` : '<p class="muted small" style="margin:0">Direct sale, no commission.</p>'}</div>
+                : o.status === 'awaiting_payment' ? 'Pending when the payment is confirmed.' : o.splits.every((x) => x.ok) ? 'Approved.' : o.status === 'delivered' ? 'Pending: approved when the time for refunds is over (Payouts page).' : 'Pending until the order is delivered.'}</p>
+              <p class="small muted" style="margin:6px 0 0">${o.policy_id ? `Made with <button type="button" class="linkish inline" data-policy>commission rules no. ${o.policy_id}</button>` : 'Made before the commission rules were saved with each order.'}</p>` : '<p class="muted small" style="margin:0">Direct sale, no commission.</p>'}</div>
           </div></div>`,
         foot,
       });
@@ -836,6 +837,8 @@
           } });
       }; });
       $('[data-copy-link]', m.el).onclick = () => TN.copyText(fullLink);
+      const pol = $('[data-policy]', m.el);
+      if (pol) pol.onclick = () => policyWindow(o.policy_id);
       if (o.status === 'awaiting_payment') $('[data-discount]', m.el).onclick = () => { m.close(); discountForm(o); };
       if (canRefund) $('[data-refund]', m.el).onclick = () => { m.close(); refundForm(o); };
       $$('[data-act]', m.el).forEach((b) => b.addEventListener('click', async () => {
@@ -857,9 +860,9 @@
     $('#fsum').addEventListener('click', (e) => {
       if (!e.target.closest('#csv')) return;
       downloadCsv(`orders-${ymd(new Date())}.csv`,
-        ['Order', 'Date', 'Status', 'Customer', 'Phone', 'Email', "Customer's district", 'Agent', 'Agent code', "Agent's district", 'Assigned to', 'Items', 'Discount', 'Discount code', 'Total', 'Given back', 'Cost', 'Commission', 'Profit'],
+        ['Order', 'Date', 'Status', 'Customer', 'Phone', 'Email', "Customer's district", 'Agent', 'Agent code', "Agent's district", 'Assigned to', 'Items', 'Discount', 'Discount code', 'Total', 'Given back', 'Cost', 'Commission', 'Profit', 'Commission rules no.'],
         shown.map((o) => [o.order_no, o.created_at, TN.STATUS_LABEL[o.status] || o.status, o.customer_name, o.phone, o.email, o.customer_district || 'Unknown', o.agent_name || 'Direct', o.agent_code || '', o.agent_district || '', o.assigned_name || '',
-          o.items.map((i) => `${i.product_name} (${i.plan_name}) x${i.qty}`).join('; '), o.discount, o.discount_code, o.total, o.refunded, o.cost, o.total_commission - o.comm_back, o.status === 'cancelled' ? 0 : o.profit]));
+          o.items.map((i) => `${i.product_name} (${i.plan_name}) x${i.qty}`).join('; '), o.discount, o.discount_code, o.total, o.refunded, o.cost, o.total_commission - o.comm_back, o.status === 'cancelled' ? 0 : o.profit, (o.agent_name && o.policy_id) || '']));
     });
     // Coming from the top search or the dashboard: show all orders matching it, and open it if it is one order.
     const fromSearch = takeQuery();
@@ -2875,6 +2878,24 @@
       } catch (ex) { err.textContent = ex.message; err.hidden = false; TN.setBusy(b, false); }
     };
   }
+  // The commission rules of one order, or every version of them.
+  async function policyWindow(id) {
+    let r;
+    try { r = await api('/api/admin/policies'); } catch (ex) { toast(ex.message, 'error'); return; }
+    const cap = (n) => (n ? `At most ${n}% of the price less your cost` : 'No limit');
+    const card = (p) => `<section class="policy"><div class="policy-top"><b>Rules no. ${p.id}</b>${p.id === r.now ? '<span class="badge ok">In use now</span>' : ''}</div>
+        <small class="muted">Since ${TN.fmtDate(p.created_at, true)}${p.who ? `, saved by ${esc(p.who)}` : ''}. ${p.orders ? `${p.orders} agent order${p.orders === 1 ? '' : 's'}.` : 'No agent orders yet.'}</small>
+        <dl><dt>Seller</dt><dd>${+(100 - p.leader - p.manager).toFixed(2)}%</dd><dt>Team Leader</dt><dd>${p.leader}%</dd><dt>Manager</dt><dd>${p.manager}%</dd>
+          <dt>Share of an empty post</dt><dd>${p.empty === 'seller' ? 'The seller keeps it' : 'The company keeps it'}</dd>
+          <dt>Commission of a sale</dt><dd>${cap(p.cap_first)}</dd><dt>Commission of a renewal</dt><dd>${cap(p.cap_renew)}</dd>
+          <dt>Renewals pay commission</dt><dd>${p.months ? `For ${p.months} month${p.months === 1 ? '' : 's'}` : 'Always'}</dd></dl></section>`;
+    const list = id ? r.versions.filter((p) => p.id === id) : r.versions;
+    TN.modal({ title: id ? 'Rules of this order' : 'Commission rules',
+      body: `<div class="policies">${list.map(card).join('')}${!id && r.before ? `<p class="small muted" style="margin:0">${r.before} older agent order${r.before === 1 ? ' was' : 's were'} made before the rules were saved.</p>` : ''}</div>`,
+      foot: `${id && r.versions.length > 1 ? '<button type="button" class="btn ghost" data-all>See all rules</button>' : ''}<button type="button" class="btn primary" data-close>Close</button>` });
+    const all = $('[data-all]');
+    if (all) all.onclick = () => { all.closest('.modal').querySelector('[data-close]').click(); policyWindow(); };
+  }
   // A small form with one question (undo a payout, settle what an agent owes).
   function askForm({ title, body, ok, danger, save }) {
     const m = TN.modal({ title, body: `<div class="form-grid">${body}<div class="form-error" data-err hidden></div></div>`,
@@ -3283,7 +3304,9 @@
           <div class="grid-2" style="margin-top:12px">${field('Months renewals pay commission', `<input class="input" name="renewal_months" type="number" min="0" max="120" value="${esc(s.renewal_months)}">`, '(from the first payment, 0 = always)')}</div>
           <div class="grid-2" style="margin-top:12px">${field('Most commission of a sale, %', `<input class="input" name="comm_cap_first" type="number" min="0" max="100" step="0.5" value="${esc(s.comm_cap_first)}">`, '(of the price less your cost, 0 = no limit)')}
             ${field('Most commission of a renewal, %', `<input class="input" name="comm_cap_renew" type="number" min="0" max="100" step="0.5" value="${esc(s.comm_cap_renew)}">`, '(of the price less your cost, 0 = no limit)')}</div>
-          <p class="small muted" style="margin:10px 0 0" id="capEx"></p></div>
+          <p class="small muted" style="margin:10px 0 0" id="capEx"></p>
+          <p class="small muted" style="margin:10px 0 0">When the shares, limits or months change, the rules get a new number. Each order keeps the number it was made with.</p>
+          <button type="button" class="btn sm ghost" id="polBtn" style="margin-top:10px">${icon('clock', 'sm')}See all commission rules</button></div>
         <div class="card" id="remindSet" style="padding:16px"><h3 style="margin-bottom:10px">Payment reminders</h3>
           <div class="grid-2">${field('Remind customers', `<select class="select" name="remind_days">${[['', 'Off'], ['1', '1 day before'], ['3', '3 days before'], ['5', '5 days before'], ['7', '7 days before'], ['7,1', '7 days and 1 day before']].map(([k, t]) => `<option value="${k}" ${s.remind_days === k ? 'selected' : ''}>${t}</option>`).join('')}</select>`)}
             ${field('Send by', `<select class="select" name="remind_by"><option value="both">Email and SMS</option><option value="email" ${s.remind_by === 'email' ? 'selected' : ''}>Email only</option></select>`)}</div>
@@ -3431,6 +3454,7 @@
       $('#adsave', m.el).onclick = save;
       if ($('#adlink', m.el)) $('#adlink', m.el).onclick = (ev) => sendLink(x.id, ev.currentTarget);
     };
+    $('#polBtn').onclick = () => policyWindow();
     $('#addAdmin').onclick = () => adminForm(null);
     $('#adminList').addEventListener('click', async (e) => {
       const ed = e.target.closest('[data-ed]');
