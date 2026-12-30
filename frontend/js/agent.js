@@ -39,7 +39,7 @@
 
   const nav = [
     { key: 'overview', label: 'Overview', icon: 'home', title: `Hi, ${user.name.split(' ')[0]}` },
-    { key: 'products', label: 'Products & commission', short: 'Products', icon: 'tag' },
+    { key: 'products', label: 'Products', icon: 'tag', title: 'Products & commission' },
     { key: 'orders', label: 'My orders', short: 'Orders', icon: 'receipt' },
     { key: 'messages', label: 'Messages', icon: 'chat' },
   ];

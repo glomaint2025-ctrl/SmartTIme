@@ -6,13 +6,16 @@
   const { icon, esc, $, $$ } = TN;
 
   /**
-   * nav:     [{ key, label, short?, icon, title? }]
+   * nav:     [{ key, label, short?, icon, title? }], or { label, icon, tabs: [such items] } for one menu item with a row of pages under it
    * promo:   optional HTML for the card at the bottom of the sidebar
    * search:  optional { placeholder, find(q) -> Promise<[{ icon, label, sub, group, go() }]> }
    * bell:    optional () -> Promise<[{ icon, label, sub, href, tone }]>   (notifications)
    */
   TN.shell = function ({ user, settings, nav, roleLabel, subtitle, promo, search, bell, onRoute }) {
-    const def = nav[0].key;
+    const pages = nav.flatMap((n) => n.tabs || [n]);
+    const groupOf = (key) => nav.find((n) => (n.tabs || [n]).some((p) => p.key === key));
+    const counts = {}; // the number on each page's menu item
+    const def = pages[0].key;
      const isAdmin = roleLabel === 'Administrator';
      const isAgent = roleLabel.toLowerCase().includes('agent');
      const isDashboard = isAdmin || isAgent;
@@ -41,9 +44,10 @@
           <button class="btn icon-btn ghost" id="navBtn" aria-label="Menu" aria-expanded="false" aria-controls="topNav">${icon('menu')}<span class="dot" id="navDot" hidden></span></button>
         </header>
         <div class="top-nav-wrap" id="topNav">
-          <nav class="top-nav" aria-label="Dashboard">${nav.map((n) => `<a class="top-nav-link" href="#${n.key}" data-nav="${n.key}">${icon(n.icon, 'sm')}<span>${esc(n.label)}</span><span class="badge" data-badge="${n.key}" hidden></span></a>`).join('')}</nav>
+          <nav class="top-nav" aria-label="Dashboard">${nav.map((n) => { const key = (n.tabs || [n])[0].key; return `<a class="top-nav-link" href="#${key}" data-nav="${key}">${icon(n.icon, 'sm')}<span>${esc(n.label)}</span><span class="badge" data-badge="${key}" hidden></span></a>`; }).join('')}</nav>
         </div>
         <div class="page-head" id="pageHead"></div>
+        <nav class="sub-nav" id="subNav" aria-label="Pages" hidden></nav>
         <div class="content" id="view"></div>
       </div>
     </div>`;
@@ -187,10 +191,25 @@
       }
     });
 
+    const setCount = (el, n) => { el.textContent = n; el.hidden = !n; };
+    function drawCounts() {
+      for (const n of nav) { // a group shows the sum of its pages
+        const list = n.tabs || [n];
+        setCount($(`[data-badge="${list[0].key}"]`), list.reduce((t, p) => t + (Number(counts[p.key]) || 0), 0));
+      }
+      $$('[data-sub]').forEach((el) => setCount(el, counts[el.dataset.sub] || 0));
+      $('#navDot').hidden = !pages.some((p) => counts[p.key]);
+    }
+
     function route() {
       const key = (location.hash || '').slice(1) || def;
-      const item = nav.find((n) => n.key === key) || nav[0];
-      $$('[data-nav]').forEach((el) => el.classList.toggle('active', el.dataset.nav === item.key));
+      const item = pages.find((n) => n.key === key) || pages[0];
+      const group = groupOf(item.key);
+      $$('[data-nav]').forEach((el) => el.classList.toggle('active', el.dataset.nav === (group.tabs || [group])[0].key));
+      const sub = $('#subNav');
+      sub.hidden = !group.tabs;
+      sub.innerHTML = (group.tabs || []).map((p) => `<a href="#${p.key}" ${p === item ? 'class="active" aria-current="page"' : ''}>${icon(p.icon, 'sm')}<span>${esc(p.label)}</span><span class="badge" data-sub="${p.key}" hidden></span></a>`).join('');
+      drawCounts();
       $('#pageTitle').textContent = item.title || item.label;
       $('#topActions').innerHTML = '';
       closePops();
@@ -208,9 +227,8 @@
 
     return {
       setBadge(key, n) {
-        const b = $(`[data-badge="${key}"]`);
-        if (b) { b.textContent = n; b.hidden = !n; }
-        $('#navDot').hidden = !$$('[data-badge]').some((x) => !x.hidden);
+        counts[key] = n;
+        drawCounts();
       },
       actions(html) { $('#topActions').innerHTML = html; },
       refresh: route,

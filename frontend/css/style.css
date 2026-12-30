@@ -2559,8 +2559,13 @@ html:is([lang="si"], [lang="ta"]) :is(h1, h2, h3, h4) { line-height: 1.35; }
 .ds-link { display: flex; align-items: center; gap: 12px; flex: 1 1 200px; min-width: 0; padding: 0; border: 0; background: none; color: var(--ink); text-align: left; font: inherit; cursor: pointer; } .ds-link:hover b { text-decoration: underline; }
 #dsSide { scroll-margin-top: 84px; } @media (min-width: 1024px) { #dsSide { scroll-margin-top: 150px; } }
 @media (max-width: 560px) { .ds-link { flex-basis: 150px; } .ds-row { flex-wrap: wrap; row-gap: 6px; } .ds-row .ds-who { flex-basis: calc(100% - 180px); } .ds-row .ds-num.wide { display: none; } .ds-row .ds-pill { width: 100%; } }
-/* Twelve admin sections on one line on a laptop: without the icons. */
-@media (min-width: 1024px) and (max-width: 1399px) { .top-nav-wrap { padding-inline: 12px; } .top-nav { gap: 1px; } .top-nav-link { padding: 0 8px; gap: 5px; font-size: 13px; } .top-nav-link > svg { display: none; } }
+/* The agent menu on one line on a laptop, in every language. */
+@media (min-width: 1024px) and (max-width: 1399px) { .agent-app .top-nav-wrap { padding-inline: 12px; } .agent-app .top-nav { gap: 1px; } .agent-app .top-nav-link { padding: 0 9px; gap: 5px; font-size: 13px; } .agent-app .top-nav-link > svg { display: none; } }
+/* The pages of one menu item (Orders: Orders, Renewals), under the menu. */
+.sub-nav { display: flex; gap: 22px; max-width: 1380px; margin: 0 auto; padding: 14px 16px 0; overflow-x: auto; scrollbar-width: none; } .sub-nav[hidden] { display: none; } .sub-nav::-webkit-scrollbar { display: none; }
+.sub-nav a { display: inline-flex; align-items: center; gap: 7px; flex: none; height: 42px; border-bottom: 2px solid transparent; color: var(--ink-3); font-size: 14.5px; font-weight: 600; } .sub-nav a:hover { color: var(--ink); }
+.sub-nav a.active { border-color: var(--brand); color: var(--ink); } .sub-nav a:focus-visible { outline: 2px solid var(--brand); outline-offset: -2px; border-radius: 6px; } .sub-nav .badge { height: 18px; padding: 0 6px; font-size: 10.5px; background: var(--brand); color: var(--brand-ink); }
+@media (min-width: 768px) { .sub-nav { padding-inline: 28px; } }
 
 /* Prices on request, plans paid every month, and Admin -> Products -> Gloma products */
 .pdp-price .per { color: var(--ink-3); font-size: 16px; } .p-price .price.ask { font-size: 18px; }

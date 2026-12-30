@@ -65,18 +65,22 @@
     search: { placeholder: 'Search orders, agents, products...', find: findAnything },
     bell: bellItems,
     nav: [
-      { key: 'overview', label: 'Dashboard', short: 'Home', icon: 'home', title: 'Dashboard' },
-      { key: 'orders', label: 'Orders', icon: 'receipt' },
-      { key: 'renewals', label: 'Renewals', icon: 'refresh', title: 'Monthly and yearly plans' },
+      { key: 'overview', label: 'Dashboard', icon: 'home' },
+      { label: 'Orders', icon: 'receipt', tabs: [
+        { key: 'orders', label: 'Orders', icon: 'receipt' },
+        { key: 'renewals', label: 'Renewals', icon: 'refresh', title: 'Monthly and yearly plans' }] },
       { key: 'products', label: 'Products', icon: 'tag' },
-      { key: 'agents', label: 'Agents', icon: 'users' },
-      { key: 'districts', label: 'Districts', icon: 'pin', title: 'District network' },
-      { key: 'training', label: 'Training', icon: 'book', title: 'Training and marketing' },
+      { label: 'Agents', icon: 'users', tabs: [
+        { key: 'agents', label: 'Agents', icon: 'users' },
+        { key: 'districts', label: 'Districts', icon: 'pin', title: 'District network' },
+        { key: 'training', label: 'Training', icon: 'book', title: 'Training and marketing' }] },
       { key: 'messages', label: 'Messages', icon: 'chat' },
-      { key: 'payouts', label: 'Payouts', icon: 'wallet', title: 'Commission and payouts' },
-      { key: 'reports', label: 'Reports', icon: 'chart' },
-      { key: 'settings', label: 'Settings', icon: 'settings', title: 'Store settings' },
-      { key: 'security', label: 'Security', icon: 'shield' },
+      { label: 'Money', icon: 'wallet', tabs: [
+        { key: 'payouts', label: 'Payouts', icon: 'wallet', title: 'Commission and payouts' },
+        { key: 'reports', label: 'Reports', icon: 'chart' }] },
+      { label: 'Settings', icon: 'settings', tabs: [
+        { key: 'settings', label: 'Settings', icon: 'settings', title: 'Store settings' },
+        { key: 'security', label: 'Security', icon: 'shield' }] },
     ],
     onRoute: (key, view) => ({ overview, orders, renewals, products, agents, messages: messagesView, payouts, categories, settings: settingsView, security: (el) => security.view(el), districts: (el) => districts.view(el), reports: (el) => reports.view(el), training: (el) => training.view(el) }[key](view)),
   });
