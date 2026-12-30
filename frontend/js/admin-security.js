@@ -38,6 +38,8 @@
       out.push(o.password_at
         ? { ok: !old, title: old ? 'Your password is more than a year old' : 'Your password was changed', sub: when(o.password_at), go: old && ['Change', '#settings'] }
         : { ok: false, title: 'Change your password once', sub: 'No change has been recorded yet', go: ['Change', '#settings'] });
+      out.push(o.two_step ? { ok: true, title: 'Code at sign in', sub: 'Your password plus a code from your phone' }
+        : { ok: false, title: 'Turn on the code at sign in', sub: 'Then a stolen password is not enough to get in', go: ['Turn on', 'protection'] });
       out.push(!o.mail_on ? { ok: false, title: 'Security emails can\'t be sent', sub: 'Gmail is not connected', go: ['Connect', '#settings'] }
         : { ok: o.alerts_on === o.alerts, title: 'Security emails', sub: o.alerts_on === o.alerts ? 'On' : `${o.alerts_on} of ${o.alerts} are on`, go: o.alerts_on < o.alerts && ['Turn on', 'protection'] });
       out.push({ ok: !o.suspended_signed_in, title: 'Suspended users are signed out', sub: o.suspended ? many(o.suspended, 'suspended user') : 'Nobody is suspended', go: o.suspended_signed_in ? ['Check', 'devices'] : null });
@@ -63,7 +65,7 @@
         <div class="sec-two"><section class="card"><div class="card-title"><h3>Safety checklist</h3></div>
           ${list.map((c) => `<div class="sec-row"><span class="sec-ic ${c.ok ? 'ok' : c.bad ? 'bad' : 'warn'}">${icon(c.ok ? 'check' : 'alert')}</span><div><b>${esc(c.title)}</b><small>${esc(c.sub)}</small></div>
             ${c.go ? `<button type="button" class="btn sm ghost" data-go="${c.go[1]}">${c.go[0]}</button>` : ''}</div>`).join('')}
-          <div class="sec-row"><span class="sec-ic">${icon('phone')}</span><div><b>Phone code at sign in</b><small>Coming later</small></div></div></section>
+          </section>
         <section class="card"><div class="card-title"><h3>Latest changes</h3><button type="button" class="btn sm ghost" data-go="log">See all</button></div>
           ${o.latest.map(line).join('') || `<p class="sec-none">No changes yet.</p>`}</section></div>`;
     }
@@ -98,6 +100,7 @@
           <h4>Actions</h4><div class="sec-acts">
             <button type="button" class="btn ghost" data-act="out">${u.me ? 'Sign out my other devices' : 'Sign out everywhere'}</button>
             ${u.me || u.status !== 'active' ? '' : '<button type="button" class="btn ghost" data-act="pw">Ask for a new password</button>'}
+            ${u.two_step && !u.me ? '<button type="button" class="btn ghost" data-act="two">Turn off their sign-in code</button>' : ''}
             ${u.admin || u.status === 'pending' ? '' : `<button type="button" class="btn ${u.status === 'suspended' ? 'primary' : 'danger'}" data-act="stop">${u.status === 'suspended' ? 'Allow again' : 'Suspend'}</button>`}</div>` });
       m.el.classList.add('sec-side');
       $('.modal', m.el).classList.add('dashboard-dark');
@@ -108,7 +111,8 @@
         const act = b.dataset.act;
         try {
           if (b.dataset.out) { await signOut(b); return; }
-          if (act === 'out') {
+          if (act === 'two') TWO.off(null, u, m.close);
+          else if (act === 'out') {
             if (!(await TN.confirmBox(u.me ? 'Every device you are signed in on, except this one, will be signed out.' : `${u.name} will be signed out on every device. They can sign in again with their password.`, { title: 'Sign out?', okText: 'Sign out' }))) return;
             TN.setBusy(b, true);
             const r = await api(`/api/admin/security/users/${id}/sign-out`, { method: 'POST', body: {} });
@@ -204,17 +208,75 @@
 
     // ---------- Protection
     async function protection(out, mine) {
-      const r = await api('/api/admin/security/alerts');
+      const [r, t] = await Promise.all([api('/api/admin/security/alerts'), api('/api/admin/security/two-step')]);
       if (!mine()) return;
       const always = (t, s) => `<div class="sec-row"><span class="sec-ic ok">${icon('shield')}</span><div><b>${t}</b><small>${s}</small></div>${pill('Always on', 'ok')}</div>`;
       out.innerHTML = `<div class="sec-two"><section class="card"><div class="card-title"><h3>Sign in</h3></div>
           ${always('Block after 10 wrong passwords', 'No more tries from that address for 15 minutes')}
           ${always('Sign out other devices when a password changes', 'For admins and agents')}
-          <div class="sec-row"><span class="sec-ic">${icon('phone')}</span><div><b>Phone code for admins</b><small>Password plus a 6-digit code from the phone</small></div>${pill('Coming later')}</div></section>
+          <div class="sec-row"><span class="sec-ic ${t.on ? 'ok' : 'warn'}">${icon('phone')}</span><div><b>Code at sign in</b><small>${t.on ? `After your password, a code goes to ${esc(t.phone)}` : t.sms_on ? 'After your password, a 6-digit code from your phone' : 'SMS is not connected, so a code can\'t be sent'}</small></div>
+            ${t.on ? pill('On', 'ok') : t.sms_on ? '<button type="button" class="btn sm primary" data-two="phone">Turn on</button>' : ''}</div>
+          ${t.on ? `${t.codes_left < 3 ? `<div class="notice warn">${icon('alert')}<div>${t.codes_left ? `Only ${many(t.codes_left, 'backup code')} left.` : 'You have no backup codes left.'} Make new ones, so you can sign in without your phone.</div></div>` : ''}
+          <div class="sec-acts"><button type="button" class="btn sm ghost" data-two="codes">New backup codes (${t.codes_left} left)</button><button type="button" class="btn sm ghost" data-two="phone">Change phone</button><button type="button" class="btn sm ghost" data-two="off">Turn off</button></div>` : ''}</section>
         <section class="card"><div class="card-title"><h3>Email the admins when</h3></div>
           ${r.mail_on ? '' : `<div class="notice warn" style="margin-bottom:8px">${icon('alert')}<div>Gmail is not connected, so these emails can't be sent. <a href="#settings">Connect it in Settings</a>.</div></div>`}
           ${r.alerts.map((a) => `<label class="sec-row sec-switch"><span>${esc(a.label)}</span><input type="checkbox" role="switch" data-alert="${esc(a.key)}" ${a.on ? 'checked' : ''}></label>`).join('')}</section></div>`;
       out.addEventListener('change', onAlert);
+      out.addEventListener('click', (e) => { const b = e.target.closest('[data-two]'); if (b) TWO[b.dataset.two](t); });
+    }
+    // ---------- the code at sign in
+    const pwField = `<label class="field"><span>Your current password</span><input class="input" name="password" type="password" autocomplete="current-password" required></label>
+      <p class="small muted" style="margin:0">If you use Google and have no password, make one with "Forgot password?" on the sign-in page.</p>`;
+    // A window with a form. save(form) does the work; an error is shown inside the window.
+    function ask({ title, body, ok, danger, save }) {
+      const m = TN.modal({ title, body: `<form class="sec-form" novalidate>${body}<div class="form-error" role="alert" hidden></div>
+        <div class="row" style="justify-content:flex-end;gap:10px"><button type="button" class="btn ghost" data-cancel>Cancel</button><button class="btn ${danger ? 'danger' : 'primary'}">${ok}</button></div></form>` });
+      $('.modal', m.el).classList.add('dashboard-dark');
+      const f = $('form', m.el); const b = $('button:not([type])', f); const err = $('.form-error', f);
+      $('[data-cancel]', f).onclick = m.close;
+      f.onsubmit = async (e) => {
+        e.preventDefault(); err.hidden = true;
+        TN.setBusy(b, true);
+        try { await save(f, m); } catch (ex) { err.textContent = ex.message; err.hidden = false; }
+        TN.setBusy(b, false);
+      };
+      return m;
+    }
+    const post = (path, body) => api(`/api/admin/security/two-step/${path}`, { method: 'POST', body });
+    const TWO = {
+      phone: (t) => ask({ title: t.on ? 'Change the phone' : 'Turn on the code at sign in', ok: 'Send code',
+        body: `<p class="muted" style="margin:0">We send a code to this phone first, to be sure it arrives.</p>
+          <label class="field"><span>Mobile number</span><input class="input" name="phone" type="tel" autocomplete="tel" value="${t.on ? '' : esc(t.my_phone)}" placeholder="07XXXXXXXX" required></label>${pwField}`,
+        save: async (f, m) => {
+          const { phone } = await post('start', { phone: f.phone.value, password: f.password.value });
+          m.close();
+          ask({ title: 'Enter the code', ok: t.on ? 'Change phone' : 'Turn on',
+            body: `<p class="muted" style="margin:0">We sent a 6-digit code to ${esc(phone)}. It works for 10 minutes.</p>
+              <label class="field"><span>Code from the SMS</span><input class="input code-input" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="7" placeholder="000000" required></label>`,
+            save: async (f2, m2) => {
+              const r = await post('confirm', { phone, code: f2.code.value });
+              m2.close(); toast(t.on ? 'Phone changed' : 'Code at sign in is on'); showCodes(r.codes); draw(); badge();
+            } });
+        } }),
+      codes: () => ask({ title: 'Make new backup codes?', ok: 'Make new codes', body: `<p class="muted" style="margin:0">Your old backup codes stop working.</p>${pwField}`,
+        save: async (f, m) => { const r = await post('codes', { password: f.password.value }); m.close(); showCodes(r.codes); draw(); } }),
+      off: (t, who = null, then = null) => ask({ title: 'Turn off the code at sign in?', ok: 'Turn off', danger: true,
+        body: `<p class="muted" style="margin:0">${who ? `${esc(who.name)} will sign in with only a password.` : 'Your password alone will be enough to sign in.'}</p>${pwField}`,
+        save: async (f, m) => { await post('off', { password: f.password.value, ...(who ? { user_id: who.id } : {}) }); m.close(); toast('Code at sign in is off'); if (then) then(); draw(); badge(); } }),
+    };
+    function showCodes(codes) {
+      const text = codes.join('\n');
+      const m = TN.modal({ title: 'Save your backup codes', body: `<p style="margin:0 0 14px">Use one of these when you don't have your phone. Each code works once. They are shown only now, so keep them somewhere safe, not only on this phone or computer.</p>
+        <div class="sec-codes">${codes.map((c) => `<code>${esc(c)}</code>`).join('')}</div>`,
+      foot: `<button type="button" class="btn ghost" data-copy>${icon('copy', 'sm')}Copy</button><button type="button" class="btn ghost" data-file>${icon('download', 'sm')}Download</button><button type="button" class="btn primary" data-close>I saved them</button>` });
+      $('.modal', m.el).classList.add('dashboard-dark');
+      $('[data-copy]', m.el).onclick = async () => { await TN.copyText(text); toast('Codes copied'); };
+      $('[data-file]', m.el).onclick = () => {
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(new Blob([`SmartTime backup codes\nEach code works once.\n\n${text}\n`], { type: 'text/plain' }));
+        a.download = 'smarttime-backup-codes.txt'; a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+      };
     }
     async function onAlert(e) {
       const b = e.target.closest('[data-alert]');

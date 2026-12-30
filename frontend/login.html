@@ -40,6 +40,14 @@
         <button class="btn primary lg block" id="btn">Sign in</button>
         <p class="small muted agree-line">By signing in you agree to the <a href="/terms" target="_blank">Terms</a> and the <a href="/privacy" target="_blank">Privacy Policy</a>.</p>
       </form>
+      <form id="codeForm" hidden novalidate>
+        <p id="codeText" role="status"></p>
+        <label class="field"><span id="codeLabel">Code from the SMS</span><input class="input code-input" name="code" autocomplete="one-time-code" inputmode="numeric" maxlength="7" placeholder="000000" required></label>
+        <div id="codeErr" class="form-error" role="alert" hidden></div>
+        <button class="btn primary lg block" id="codeBtn">Sign in</button>
+        <div class="code-more"><button type="button" class="btn ghost" id="againBtn">Send again</button><button type="button" class="btn ghost" id="backupBtn">Use a backup code</button></div>
+        <a href="/login" class="small" id="codeBack">Back to sign in</a>
+      </form>
       <form id="pwChangeForm" hidden novalidate>
         <div class="notice" style="padding:10px 12px"><div class="small">You signed in with a temporary password. Choose a new password (8+ characters) to continue.</div></div>
         <label class="field"><span>New password</span><div class="pw-wrap"><input class="input" name="new_password" type="password" minlength="8" autocomplete="new-password" placeholder="At least 8 characters" required>
@@ -78,11 +86,69 @@
   const next = new URLSearchParams(location.search).get('next');
   const home = (u) => (next && next.startsWith('/') && !next.startsWith('//') ? next : u.role === 'admin' ? '/admin' : '/agent');
   let pendingUser = null;
+  function hideForm() {
+    $('#form').hidden = $('#googleBtn').hidden = $('.auth-divider').hidden = true;
+  }
+  // After the password, Google or the code: go in, or show the next step.
+  function signedIn(r) {
+    if (r.step) showCodeStep(r);
+    else if (r.user.must_change_password) showTempPwStep(r.user);
+    else location.href = home(r.user);
+  }
+
+  // ---------- the code from the phone (admins)
+  function showCodeStep(first) {
+    hideForm();
+    $('.auth-foot-links').hidden = true;
+    $('.auth-form h1').textContent = 'Enter your code';
+    $('.auth-form > p.muted').hidden = true;
+    const f = $('#codeForm'); const input = f.code; const bad = $('#codeErr'); const again = $('#againBtn');
+    let backup = false; let timer = 0;
+    const say = (text) => { bad.textContent = text || ''; bad.hidden = !text; };
+    function sent(r) {
+      say(r.sent ? '' : r.error);
+      $('#codeText').hidden = !r.sent;
+      $('#codeText').textContent = r.sent ? `We sent a 6-digit code to ${r.phone}. It works for 10 minutes.` : '';
+      clearInterval(timer);
+      let left = r.sent ? 30 : 0;
+      const tick = () => { again.disabled = left > 0; again.textContent = left > 0 ? `Wait ${left}s` : 'Send again'; if (left-- <= 0) clearInterval(timer); };
+      tick();
+      if (r.sent) timer = setInterval(tick, 1000);
+    }
+    function kind(to) {
+      backup = to;
+      $('#codeLabel').textContent = to ? 'Backup code' : 'Code from the SMS';
+      $('#backupBtn').textContent = to ? 'Use the code from the SMS' : 'Use a backup code';
+      input.maxLength = to ? 9 : 7; input.inputMode = to ? 'text' : 'numeric'; input.placeholder = to ? 'XXXX-XXXX' : '000000'; input.autocomplete = to ? 'off' : 'one-time-code';
+      input.value = ''; again.hidden = to; input.focus();
+    }
+    f.hidden = false;
+    kind(false); sent(first);
+    $('#backupBtn').onclick = () => { say(''); kind(!backup); };
+    again.onclick = async () => {
+      again.disabled = true;
+      try { sent(await TN.api('/api/auth/step-code', { method: 'POST', body: { step: first.step } })); } catch (ex) { say(ex.message); again.disabled = false; }
+      input.value = ''; input.focus();
+    };
+    const send = async () => {
+      if ($('#codeBtn').disabled) return;
+      if (!input.value.trim()) { say('Enter the code'); input.focus(); return; }
+      say('');
+      TN.setBusy($('#codeBtn'), true, 'Signing in...');
+      try {
+        const r = await TN.api('/api/auth/step', { method: 'POST', body: { step: first.step, code: input.value } });
+        f.hidden = true; signedIn(r);
+      } catch (ex) { say(ex.message); TN.setBusy($('#codeBtn'), false); input.select(); }
+    };
+    f.onsubmit = (e) => { e.preventDefault(); send(); };
+    // All 6 digits are in: no need to press the button.
+    input.oninput = () => { if (!backup && input.value.replace(/\D/g, '').length === 6) send(); };
+  }
+
   function showTempPwStep(u) {
     pendingUser = u;
-    $('#form').hidden = true;
-    $('#googleBtn').hidden = true;
-    $('.auth-divider').hidden = true;
+    hideForm();
+    $('.auth-form > p.muted').hidden = false;
     $('.auth-form h1').textContent = 'Set your new password';
     $('.auth-form > p.muted').textContent = `Signed in as ${u.email}`;
     $('#pwChangeForm').hidden = false;
@@ -93,6 +159,11 @@
     if (me.must_change_password) showTempPwStep(me);
     else { location.replace(home(me)); return; }
   }
+
+  // Sent here by the "choose a password" page, which passed the first step already.
+  let step = null;
+  try { step = JSON.parse(sessionStorage.getItem('step')); sessionStorage.removeItem('step'); } catch { /* none */ }
+  if (step && step.step && !me) showCodeStep(step);
 
   if (given && !$('#form').hidden) {
     const f = $('#form');
@@ -134,7 +205,8 @@
         }
         try {
           const r = await TN.api('/api/auth/google', { method: 'POST', body: { access_token: resp.access_token } });
-          location.href = home(r.user);
+          TN.setBusy(googleBtn, false);
+          signedIn(r);
         } catch (ex) {
           err.textContent = ex.message;
           err.hidden = false;
@@ -156,12 +228,8 @@
     TN.setBusy(btn, true, 'Signing in...');
     try {
       const r = await TN.api('/api/auth/login', { method: 'POST', body: { email: f.email.value.trim(), password: f.password.value, robot: (await robotP).token() } });
-      if (r.user && r.user.must_change_password) {
-        TN.setBusy(btn, false);
-        showTempPwStep(r.user);
-      } else {
-        location.href = home(r.user);
-      }
+      if (r.step || r.user.must_change_password) TN.setBusy(btn, false);
+      signedIn(r);
     } catch (ex) {
       err.textContent = ex.message; err.hidden = false; TN.setBusy(btn, false);
       (await robotP).reset();

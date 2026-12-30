@@ -172,6 +172,7 @@ async function startSession(u, req, how = '') {
 // Signs a person out everywhere, or everywhere except the device making this request.
 async function endSessions(userId, keepReq = null) {
   const keep = keepReq ? parseCookies(keepReq).sid || '' : '';
+  await db.prepare('DELETE FROM signin_steps WHERE user_id = ?').run(userId);
   return (await db.prepare('DELETE FROM sessions WHERE user_id = ? AND token <> ?').run(userId, keep)).changes;
 }
 // Saves a new password. Every other device of that person is signed out, and old set-password links stop working.
@@ -630,7 +631,7 @@ route('POST', '/api/auth/login', async ({ body, req }) => {
   if (u.status === 'suspended') throw new HttpError(403, 'This account is suspended. Please contact the store.');
   if (u.status === 'pending') throw new HttpError(403, 'This account is waiting for the store to approve it. You will get an email when it is ready.');
   await sec.clearTries('login', clientIp(req), accountKey(email));
-  return startSession(u, req);
+  return signIn(u, req);
 });
 
 const GOOGLE_CLIENT_ID = String(process.env.GOOGLE_CLIENT_ID || '').trim();
@@ -680,24 +681,27 @@ route('POST', '/api/auth/google', async ({ body, req }) => {
   if (u.status === 'suspended') throw new HttpError(403, 'This account is suspended. Please contact the store.');
   if (u.status === 'pending') throw new HttpError(403, 'This account is waiting for the store to approve it. You will get an email when it is ready.');
   await sec.dropTry(t.id);
-  return startSession(u, req, 'with Google');
+  return signIn(u, req, 'with Google');
 });
 
 // ---------- phone codes (SMS) ----------
 const CODE_MINUTES = 10;
+const TOO_MANY_CODES = 'Too many codes were sent. Please wait 15 minutes and try again.';
 const SMS_A_DAY = 200; // the most code messages in 24 hours, so nobody can use up the SMS money
 const lkMobile = (s) => { const d = String(s || '').replace(/\D/g, '').replace(/^(?:0094|94|0)(?=\d{9}$)/, ''); return /^7\d{8}$/.test(d) ? d : ''; };
 const codeHash = (mobile, code) => sec.hash(`phone:${mobile}:${code}`);
-async function sendPhoneCode(req, mobile) {
-  if (!(await sec.countTry('sms', clientIp(req), { account: mobile, max: 10, accountMax: 3 }))) throw new HttpError(429, 'Too many codes were sent. Please wait 15 minutes and try again.');
-  const day = await db.prepare("SELECT COUNT(*) AS n FROM tries WHERE kind = 'sms' AND at > ?").get(Date.now() - 86400000);
+// Makes a new code, saves it under a key (the number, or what the code is for) and sends it.
+async function sendCode(key, mobile, text) {
   const code = String(crypto.randomInt(0, 1000000)).padStart(6, '0');
-  let out = { sent: false, error: `The limit of ${SMS_A_DAY} codes a day is reached` };
-  if (Number(day.n) <= SMS_A_DAY) {
-    await db.prepare(`INSERT INTO phone_codes (phone, code_hash, at, tries) VALUES (?,?,?,0)
-      ON CONFLICT (phone) DO UPDATE SET code_hash = excluded.code_hash, at = excluded.at, tries = 0`).run(mobile, codeHash(mobile, code), Date.now());
-    out = await sms.sendSms(mobile, `${code} is your ${await storeName()} code. It works for ${CODE_MINUTES} minutes. Do not share it with anyone.`);
-  }
+  await db.prepare('DELETE FROM phone_codes WHERE at < ?').run(Date.now() - 86400000);
+  await db.prepare(`INSERT INTO phone_codes (phone, code_hash, at, tries) VALUES (?,?,?,0)
+    ON CONFLICT (phone) DO UPDATE SET code_hash = excluded.code_hash, at = excluded.at, tries = 0`).run(key, codeHash(key, code), Date.now());
+  return sms.sendSms(mobile, `${code} is your ${await storeName()} ${text}. It works for ${CODE_MINUTES} minutes. Do not share it with anyone.`);
+}
+async function sendPhoneCode(req, mobile) {
+  if (!(await sec.countTry('sms', clientIp(req), { account: mobile, max: 10, accountMax: 3 }))) throw new HttpError(429, TOO_MANY_CODES);
+  const day = await db.prepare("SELECT COUNT(*) AS n FROM tries WHERE kind = 'sms' AND at > ?").get(Date.now() - 86400000);
+  const out = Number(day.n) <= SMS_A_DAY ? await sendCode(mobile, mobile, 'code') : { sent: false, error: `The limit of ${SMS_A_DAY} codes a day is reached` };
   if (out.sent) return;
   if (await sec.oncePerHour('sms-failed')) await sec.writeLog(req, clientIp(req), { kind: 'users', what: 'A sign-up code could not be sent by SMS', now: out.error, level: 'warn' });
   throw new HttpError(503, 'The code could not be sent. Please try again later or contact the store.');
@@ -712,6 +716,76 @@ async function checkPhoneCode(mobile, code) {
     if (!used.changes) throw bad('This code no longer works. Ask for a new code.');
   };
 }
+
+// ---------- the code at sign in (admins who turned it on in Security -> Protection) ----------
+// Every way in ends here. After the password, Google or an email link, the admin gets a "step" and an SMS code instead of
+// being signed in; the step and the code together sign them in below.
+const STEP_MINUTES = 15;
+const hiddenPhone = (m) => (m ? `0${m.slice(0, 2)} ••• ${m.slice(-4)}` : '');
+const stepKey = (token) => `step:${sec.hash(`step:${token}`)}`;
+const backupHash = (userId, code) => sec.hash(`backup:${userId}:${code}`);
+async function signIn(u, req, how = '') {
+  if (u.role !== 'admin' || !u.two_step_phone) return startSession(u, req, how);
+  const token = crypto.randomBytes(32).toString('hex');
+  await db.prepare('DELETE FROM signin_steps WHERE expires_at < ?').run(Date.now());
+  await db.prepare('INSERT INTO signin_steps (token_hash, user_id, how, expires_at) VALUES (?,?,?,?)').run(stepKey(token), u.id, how, Date.now() + STEP_MINUTES * 60000);
+  return { step: token, phone: hiddenPhone(u.two_step_phone), ...(await sendStepCode(u, req, token)) };
+}
+// The limit for one account does not apply to a device that person has used before, so a stranger can't lock them out.
+async function countCode(kind, u, req, max, accountMax) {
+  const known = await sec.knownDevice(u.id, sec.deviceId(parseCookies(req)[sec.DEVICE_COOKIE]));
+  return sec.countTry(kind, clientIp(req), { account: String(u.id), max, accountMax: known ? 0 : accountMax });
+}
+// Never throws: without the SMS, a backup code still works.
+async function sendStepCode(u, req, token) {
+  if (!(await countCode('step-sms', u, req, 5, 10))) return { sent: false, error: TOO_MANY_CODES };
+  const out = await sendCode(stepKey(token), u.two_step_phone, 'sign-in code');
+  if (out.sent) return { sent: true };
+  if (await sec.oncePerHour(`step-sms:${u.id}`)) await sec.writeLog(req, clientIp(req), { user: u, kind: 'signin', what: 'The sign-in code could not be sent by SMS', now: out.error, level: 'warn' });
+  return { sent: false, error: 'The code could not be sent. Use a backup code, or try again.' };
+}
+async function findStep(token) {
+  const row = await db.prepare('SELECT token_hash, user_id, how FROM signin_steps WHERE token_hash = ? AND expires_at > ?').get(stepKey(String(token || '')), Date.now());
+  const u = row && await db.prepare('SELECT * FROM users WHERE id = ?').get(row.user_id);
+  if (!u || u.status !== 'active' || !u.two_step_phone) throw new HttpError(401, 'Your sign in took too long. Please sign in again.');
+  return { row, u };
+}
+route('POST', '/api/auth/step-code', async ({ body, req }) => {
+  const { u } = await findStep(body.step);
+  return { phone: hiddenPhone(u.two_step_phone), ...(await sendStepCode(u, req, String(body.step))) };
+});
+// { step, code }: the 6 digits from the SMS, or one of the 8-character backup codes.
+route('POST', '/api/auth/step', async ({ body, req }) => {
+  const { row, u } = await findStep(body.step);
+  const code = String(body.code || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (!code) throw bad('Enter the code');
+  const t = await countCode('step', u, req, 10, 20);
+  if (!t) throw new HttpError(429, TOO_MANY);
+  const backup = code.length > 6;
+  let use;
+  try {
+    if (!backup) use = await checkPhoneCode(row.token_hash, code);
+    else if (!(await db.prepare('DELETE FROM backup_codes WHERE user_id = ? AND code_hash = ?').run(u.id, backupHash(u.id, code))).changes) throw bad('That backup code is not right, or it was already used.');
+  } catch (e) {
+    if (!(e instanceof HttpError)) throw e;
+    await sec.writeLog(req, clientIp(req), { user: null, kind: 'signin', what: `Wrong sign-in code for ${u.name}`, level: 'warn' });
+    if (t.account >= 5 && await sec.oncePerHour(`step:${u.id}`)) {
+      await alertAdmins('alert_tries', req, `Many wrong sign-in codes for ${u.name}`, [['Account', `${u.name} (${u.email})`], ['Wrong codes', `${t.account} in 15 minutes`]],
+        'Nobody got in with these codes, but the password was right. If this was not you or your team, change that password now.');
+    }
+    throw e;
+  }
+  if (use) await use();
+  // Only one request can use a step.
+  if (!(await db.prepare('DELETE FROM signin_steps WHERE token_hash = ?').run(row.token_hash)).changes) throw new HttpError(401, 'Your sign in took too long. Please sign in again.');
+  await sec.dropTry(t.id);
+  if (backup) {
+    const left = Number((await db.prepare('SELECT COUNT(*) AS n FROM backup_codes WHERE user_id = ?').get(u.id)).n);
+    await sec.writeLog(req, clientIp(req), { user: u, kind: 'users', what: 'Used a backup code to sign in', now: `${left} left`, level: 'warn' });
+    await alertAdmins('', req, `${u.name} signed in with a backup code`, [['Account', `${u.name} (${u.email})`], ['Backup codes left', left]], 'If this was not you or your team, open Security, sign that device out and change the password.');
+  }
+  return startSession(u, req, `${row.how ? `${row.how} and` : 'with'} a ${backup ? 'backup' : 'phone'} code`);
+});
 
 // "Send code" next to the mobile number on the sign-up form.
 route('POST', '/api/auth/phone-code', async ({ body, req }) => {
@@ -765,13 +839,16 @@ route('GET', '/api/auth/me', async ({ user }) => ({ user: publicUser(user) }));
 // Accounts are created only by the admin (Admin -> Agents -> Add agent). There is no public sign-up.
 
 const signedOut = (n) => (n ? `${n} other device${n === 1 ? '' : 's'} signed out` : '');
-route('PUT', '/api/account/password', { role: 'any' }, async ({ body, user, req, log }) => {
+async function askPassword(req, user, pw) {
   const t = await startTry(req, user.email, user);
-  if (!verifyPassword(String(body.current || ''), user.password_hash)) {
+  if (!verifyPassword(String(pw || ''), user.password_hash)) {
     await wrongPassword(req, user, t);
     throw bad('Current password is incorrect');
   }
   await sec.dropTry(t.id);
+}
+route('PUT', '/api/account/password', { role: 'any' }, async ({ body, user, req, log }) => {
+  await askPassword(req, user, body.current);
   const pw = String(body.password || '');
   if (pw.length < 8) throw bad('New password must be at least 8 characters');
   if (pw.length > 200) throw bad('Password is too long');
@@ -897,7 +974,7 @@ route('POST', '/api/auth/set-password', async ({ body, req }) => {
   if (pw.length > 200) throw bad('Password is too long');
   await tx(() => changePassword(f.u.id, pw));
   await sec.writeLog(req, clientIp(req), { user: f.u, kind: 'users', code: 'password', what: 'Chose a new password from an email link' });
-  return startSession({ ...f.u, must_change_password: 0 }, req, 'with an email link');
+  return signIn({ ...f.u, must_change_password: 0 }, req, 'with an email link');
 });
 
 // ---------------------------------------------------------------- emails: orders
@@ -3329,7 +3406,7 @@ route('GET', '/api/admin/security/overview', { role: 'admin' }, async ({ user })
   ]);
   const many = wrong.filter((w) => w.n >= 5);
   return {
-    password_at: pw ? pw.at : '', mail_on: mail.mailStatus().configured, alerts_on: Object.keys(ALERTS).filter((k) => s[k] !== '0').length, alerts: Object.keys(ALERTS).length,
+    password_at: pw ? pw.at : '', two_step: !!user.two_step_phone, mail_on: mail.mailStatus().configured, alerts_on: Object.keys(ALERTS).filter((k) => s[k] !== '0').length, alerts: Object.keys(ALERTS).length,
     suspended: suspended.n, suspended_signed_in: suspended.signed_in, wrong_today: wrong.reduce((t, w) => t + w.n, 0), worst: many[0] || null, latest, since: first ? first.at : '',
   };
 });
@@ -3349,7 +3426,7 @@ route('GET', '/api/admin/security/users/:id', { role: 'admin' }, async ({ params
   const u = await db.prepare('SELECT * FROM users WHERE id = ?').get(Number(params.id));
   if (!u) throw new HttpError(404, 'User not found');
   const last = await db.prepare("SELECT at, place, device FROM audit_log WHERE user_id = ? AND code = 'signin' ORDER BY id DESC LIMIT 1").get(u.id);
-  return { id: u.id, name: u.name, email: u.email, role: roleOf(u), admin: u.role === 'admin', status: u.status, me: u.id === user.id, last: last || null,
+  return { id: u.id, name: u.name, email: u.email, role: roleOf(u), admin: u.role === 'admin', two_step: !!u.two_step_phone, status: u.status, me: u.id === user.id, last: last || null,
     devices: await liveSessions(req, u.id), log: await db.prepare(`SELECT ${LOG_COLUMNS} FROM audit_log WHERE user_id = ? ORDER BY id DESC LIMIT 8`).all(u.id), mail_on: mail.mailStatus().configured };
 });
 
@@ -3418,6 +3495,69 @@ route('POST', '/api/admin/security/devices/sign-out-others', { role: 'admin' }, 
   const n = (await db.prepare('DELETE FROM sessions WHERE token <> ?').run(parseCookies(req).sid || '')).changes;
   await log({ kind: 'users', what: 'Signed out every other device, of all users', now: `${n} device${n === 1 ? '' : 's'}`, level: 'warn' });
   return { signed_out: n };
+});
+
+// The code at sign in. Turning it on proves first that the SMS reaches the phone, so nobody locks themselves out.
+// Each change needs the password: a signed-in device left open is not enough.
+const BACKUP_CODES = 8;
+async function newBackupCodes(userId) {
+  const letters = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+  const codes = Array.from({ length: BACKUP_CODES }, () => Array.from({ length: 8 }, () => letters[crypto.randomInt(letters.length)]).join(''));
+  await db.prepare('DELETE FROM backup_codes WHERE user_id = ?').run(userId);
+  for (const c of codes) await db.prepare('INSERT INTO backup_codes (user_id, code_hash) VALUES (?,?)').run(userId, backupHash(userId, c));
+  return codes.map((c) => `${c.slice(0, 4)}-${c.slice(4)}`);
+}
+const cleanMobile = (p) => { const m = lkMobile(p); if (!m) throw bad('Please enter a valid mobile number'); return m; };
+route('GET', '/api/admin/security/two-step', { role: 'admin' }, async ({ user }) => ({
+  on: !!user.two_step_phone, phone: hiddenPhone(user.two_step_phone), sms_on: sms.smsStatus().configured,
+  my_phone: lkMobile(user.phone) ? `0${lkMobile(user.phone)}` : '',
+  codes_left: Number((await db.prepare('SELECT COUNT(*) AS n FROM backup_codes WHERE user_id = ?').get(user.id)).n),
+}));
+route('POST', '/api/admin/security/two-step/start', { role: 'admin' }, async ({ body, user, req }) => {
+  if (!sms.smsStatus().configured) throw bad('SMS is not connected, so a code can\'t be sent.');
+  const mobile = cleanMobile(body.phone);
+  await askPassword(req, user, body.password);
+  if (!(await sec.countTry('step-sms', clientIp(req), { account: String(user.id), max: 5 }))) throw new HttpError(429, TOO_MANY_CODES);
+  const out = await sendCode(`on:${user.id}:${mobile}`, mobile, 'code');
+  if (!out.sent) throw new HttpError(503, `${out.error}. Nothing was changed.`);
+  return { phone: `0${mobile}` };
+});
+route('POST', '/api/admin/security/two-step/confirm', { role: 'admin' }, async ({ body, user, req, log }) => {
+  const mobile = cleanMobile(body.phone);
+  const use = await checkPhoneCode(`on:${user.id}:${mobile}`, body.code);
+  const codes = await tx(async () => {
+    await use();
+    await db.prepare('UPDATE users SET two_step_phone = ? WHERE id = ?').run(mobile, user.id);
+    return newBackupCodes(user.id);
+  });
+  const n = await endSessions(user.id, req);
+  const what = user.two_step_phone ? 'Changed the phone for sign-in codes' : 'Turned on the code at sign in';
+  await log({ kind: 'users', what, old: user.two_step_phone ? hiddenPhone(user.two_step_phone) : 'Off', now: hiddenPhone(mobile) });
+  await alertAdmins('', req, `${user.name}: ${what.toLowerCase()}`, [['Account', `${user.name} (${user.email})`], ['Phone', hiddenPhone(mobile)]], 'If this was not you or your team, change the password now.');
+  return { codes, phone: hiddenPhone(mobile), signed_out: n };
+});
+route('POST', '/api/admin/security/two-step/codes', { role: 'admin' }, async ({ body, user, req, log }) => {
+  if (!user.two_step_phone) throw bad('Turn on the code at sign in first.');
+  await askPassword(req, user, body.password);
+  const codes = await tx(() => newBackupCodes(user.id));
+  await log({ kind: 'users', what: 'Made new backup codes', level: 'warn' });
+  return { codes };
+});
+// Your own, or another admin's who lost their phone and backup codes ({ user_id }).
+route('POST', '/api/admin/security/two-step/off', { role: 'admin' }, async ({ body, user, req, log }) => {
+  const u = body.user_id ? await db.prepare("SELECT * FROM users WHERE id = ? AND role = 'admin'").get(Number(body.user_id) || 0) : user;
+  if (!u) throw new HttpError(404, 'User not found');
+  await askPassword(req, user, body.password);
+  if (!u.two_step_phone) return { ok: true };
+  await tx(async () => {
+    await db.prepare("UPDATE users SET two_step_phone = '' WHERE id = ?").run(u.id);
+    await db.prepare('DELETE FROM backup_codes WHERE user_id = ?').run(u.id);
+    await db.prepare('DELETE FROM signin_steps WHERE user_id = ?').run(u.id);
+  });
+  const what = `Turned off the code at sign in${u.id === user.id ? '' : ` for ${u.name}`}`;
+  await log({ kind: 'users', what, old: hiddenPhone(u.two_step_phone), now: 'Off', level: 'warn' });
+  await alertAdmins('', req, `${user.name}: ${what.toLowerCase()}`, [['Account', `${u.name} (${u.email})`]], 'If this was not you or your team, change the password and turn the code on again.');
+  return { ok: true };
 });
 
 route('GET', '/api/admin/security/alerts', { role: 'admin' }, async () => {

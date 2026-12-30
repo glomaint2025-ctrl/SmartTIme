@@ -105,6 +105,8 @@
     const btn = $('#btn'); TN.setBusy(btn, true, 'Saving...');
     try {
       const r = await TN.api('/api/auth/set-password', { method: 'POST', body: { t: token, password: f.password.value } });
+      // An admin with the code at sign in goes on to the code on the sign-in page.
+      if (r.step) { sessionStorage.setItem('step', JSON.stringify(r)); location.replace('/login'); return; }
       TN.toast('Password saved');
       location.replace(r.user.role === 'admin' ? '/admin' : '/agent');
     } catch (ex) { err.textContent = ex.message; err.hidden = false; TN.setBusy(btn, false); }

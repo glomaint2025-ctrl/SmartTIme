@@ -262,6 +262,22 @@ const ADD_PHONE = `CREATE TABLE IF NOT EXISTS phone_codes (
   tries INTEGER NOT NULL DEFAULT 0
 );
 ALTER TABLE phone_codes ENABLE ROW LEVEL SECURITY`;
+// Code at sign in for admins: the phone it goes to ('' = off), codes for when the phone is not there, and sign-ins that
+// passed the password and still wait for the code.
+const ADD_TWO_STEP = `ALTER TABLE users ADD COLUMN IF NOT EXISTS two_step_phone TEXT NOT NULL DEFAULT '';
+CREATE TABLE IF NOT EXISTS backup_codes (
+  id SERIAL PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  code_hash TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS signin_steps (
+  token_hash TEXT PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  how TEXT NOT NULL DEFAULT '',
+  expires_at BIGINT NOT NULL
+);
+ALTER TABLE backup_codes ENABLE ROW LEVEL SECURITY;
+ALTER TABLE signin_steps ENABLE ROW LEVEL SECURITY`;
 // Security: who is signed in (device, place, last use), the audit log, and counted tries (wrong passwords and so on).
 // Row Level Security is switched on here too, so Supabase's public API can never read these tables.
 const ADD_SECURITY = `
@@ -509,6 +525,7 @@ ${ADD_ASSIGNED};
 ${ADD_AGREED};
 ${ADD_CODES};
 ${ADD_PHONE};
+${ADD_TWO_STEP};
 ${ADD_LEDGER};
 ${ADD_SUBS};
 ${ADD_COST};
@@ -638,6 +655,7 @@ function init() {
         try { await query('SELECT was_plan FROM subs LIMIT 1'); } catch (e) { if (e.code !== '42703') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_CHANGE}`); }
         try { await query('SELECT remind_error FROM subs LIMIT 1'); } catch (e) { if (e.code !== '42703') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_REMIND}`); }
         try { await query('SELECT 1 FROM material_done LIMIT 1'); } catch (e) { if (e.code !== '42P01') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_MATERIALS}`); }
+        try { await query('SELECT 1 FROM signin_steps LIMIT 1'); } catch (e) { if (e.code !== '42P01') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_TWO_STEP}`); }
       }
     }
     if (!ready) {

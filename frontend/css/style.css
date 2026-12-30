@@ -2661,3 +2661,10 @@ button.mt-card { cursor: pointer; height: 100%; } button.mt-card:hover { border-
 .mt-top .chips { flex-wrap: wrap; }
 @media (max-width: 560px) { .mt-card > .mt-pic:not(:has(img)) { display: none; } .mt-row { flex-wrap: wrap; } .mt-row > .row { width: 100%; } .mt-top .select { width: 100%; } }
 .stat .v:has(.lv-word) { white-space: normal; } .lv-word { display: block; font-size: 17px; line-height: 1.35; }
+/* The code at sign in: the sign-in page and Security -> Protection. */
+#codeForm:not([hidden]) { display: grid; gap: 14px; } #codeForm p { margin: 0; } #codeBack { justify-self: center; padding: 10px; color: var(--brand); font-weight: 600; }
+.code-input { text-align: center; letter-spacing: .2em; font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.code-more { display: flex; flex-wrap: wrap; gap: 10px; } .code-more .btn { flex: 1 1 150px; height: auto; min-height: 46px; padding-block: 8px; white-space: normal; }
+.sec-form { display: grid; gap: 14px; } .sec-out .sec-acts { display: flex; flex-wrap: wrap; gap: 8px; padding: 4px 0 6px; }
+.sec-codes { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; } .sec-codes code { padding: 12px 6px; border-radius: 10px; background: var(--surface-2); text-align: center; font-size: 16px; font-weight: 700; letter-spacing: .05em; }
+.modal-back:not(.sec-side) > .modal.dashboard-dark { min-height: 0; }
