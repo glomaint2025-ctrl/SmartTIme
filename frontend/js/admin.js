@@ -69,7 +69,9 @@
       { label: 'Orders', icon: 'receipt', tabs: [
         { key: 'orders', label: 'Orders', icon: 'receipt' },
         { key: 'renewals', label: 'Renewals', icon: 'refresh', title: 'Monthly and yearly plans' }] },
-      { key: 'products', label: 'Products', icon: 'tag' },
+      { label: 'Products', icon: 'tag', tabs: [
+        { key: 'products', label: 'Products', icon: 'tag' },
+        { key: 'discounts', label: 'Discounts', icon: 'percent', title: 'Discount codes' }] },
       { label: 'Agents', icon: 'users', tabs: [
         { key: 'agents', label: 'Agents', icon: 'users' },
         { key: 'districts', label: 'Districts', icon: 'pin', title: 'District network' },
@@ -83,7 +85,7 @@
         { key: 'security', label: 'Security', icon: 'shield' },
         { key: 'connections', label: 'Connections', icon: 'link', title: 'Connected products' }] },
     ],
-    onRoute: (key, view) => ({ overview, orders, renewals, products, agents, messages: messagesView, payouts, categories, settings: settingsView, security: (el) => security.view(el), districts: (el) => districts.view(el), reports: (el) => reports.view(el), training: (el) => training.view(el), connections: (el) => connections.view(el) }[key](view)),
+    onRoute: (key, view) => ({ overview, orders, renewals, products, agents, messages: messagesView, payouts, categories, settings: settingsView, security: (el) => security.view(el), districts: (el) => districts.view(el), reports: (el) => reports.view(el), discounts: (el) => discounts.view(el), training: (el) => training.view(el), connections: (el) => connections.view(el) }[key](view)),
   });
 
   async function refreshBadges(range) {
@@ -104,6 +106,8 @@
   const training = TN.training({ shell });
   // The Connections page (products like OnlineXco that send their payments here) is in admin-connections.js.
   const connections = TN.connections({ shell });
+  // The Discounts page (codes for the checkout) is in admin-discounts.js.
+  const discounts = TN.discounts({ shell });
   // The commission limit from Settings: at most pct % of the price less your cost (priceFor() in backend/server.js). No known cost = no limit yet.
   let caps = { first: 0, renew: 0 };
   const loadCaps = async () => { const s = await api('/api/admin/settings'); caps = { first: Number(s.comm_cap_first) || 0, renew: Number(s.comm_cap_renew) || 0 }; };
@@ -578,6 +582,47 @@
       };
     }
 
+    // A discount for this one order, before it is paid. The profit and the commission with it are shown before it is saved.
+    function discountForm(o) {
+      const list = o.asked || o.total;
+      const m = TN.modal({
+        title: `Discount on ${o.order_no}`,
+        body: `<form class="form-grid" id="dForm" novalidate>
+          <div class="sum-row"><span class="muted">Price</span><b>${money(list)}</b></div>
+          <label class="field"><span>Discount in rupees <span class="hint">(0 = no discount)</span></span><input class="input" id="dAmt" type="number" inputmode="numeric" min="0" value="${o.discount || ''}"></label>
+          <div class="chips">${[5, 10, 15, 20].map((p) => `<button type="button" class="chip" data-p="${p}">${p}%</button>`).join('')}</div>
+          <label class="field"><span>Reason <span class="hint">(optional, only admins see it)</span></span><input class="input" id="dWhy" maxlength="200" value="${esc(o.discount_note)}"></label>
+          ${o.discount_code ? `<p class="small muted" style="margin:0">This takes the place of the code ${esc(o.discount_code)}.</p>` : ''}
+          <div class="calc" id="dSee"></div><div class="form-error" id="dErr" role="alert" hidden></div></form>`,
+        foot: `<button class="btn ghost" data-close>Close</button><button class="btn primary" type="submit" form="dForm" id="dGo">${icon('check', 'sm')}Save discount</button>`,
+      });
+      const amt = $('#dAmt', m.el); const err = $('#dErr', m.el);
+      let turn = 0;
+      const see = async () => {
+        const n = Number(amt.value || 0); const mine = ++turn;
+        if (!Number.isInteger(n) || n < 0 || n >= list) { $('#dSee', m.el).innerHTML = `<span class="muted">Type an amount less than ${money(list)}.</span>`; return; }
+        try {
+          const c = await api(`/api/admin/orders/${o.id}/commission?discount=${n}`);
+          if (mine !== turn) return;
+          $('#dSee', m.el).innerHTML = `<div class="sum-row"><span>Customer pays</span><b>${money(list - n)}</b></div>
+            ${o.agent_name ? `<div class="sum-row"><span class="muted">Agent commission</span><span>${c.commission !== c.full ? `<s class="muted">${money(c.full)}</s> ` : ''}${money(c.commission)}</span></div>` : ''}
+            <div class="sum-row total"><span>Your profit</span><span style="color:var(--${c.profit < 0 ? 'bad' : 'ok'})">${money(c.profit)}</span></div>`;
+        } catch (ex) { if (mine === turn) $('#dSee', m.el).textContent = ex.message; }
+      };
+      const soon = TN.debounce(see, 250);
+      amt.oninput = soon; see();
+      $('.chips', m.el).onclick = (e) => { const c = e.target.closest('[data-p]'); if (c) { amt.value = Math.round(list * c.dataset.p / 100); see(); } };
+      $('#dForm', m.el).onsubmit = async (e) => {
+        e.preventDefault(); err.hidden = true;
+        const b = $('#dGo', m.el); TN.setBusy(b, true);
+        try {
+          await api(`/api/admin/orders/${o.id}/discount`, { method: 'PUT', body: { amount: amt.value || 0, note: $('#dWhy', m.el).value } });
+          data = await api('/api/admin/orders');
+          m.close(); toast('Saved. The order page shows the new total'); render();
+          openOrder(data.orders.find((x) => x.id === o.id));
+        } catch (ex) { err.textContent = ex.message; err.hidden = false; TN.setBusy(b, false); }
+      };
+    }
     // The money that came in. Less than the price: wait for the rest, or accept it and pay commission only for what came.
     // When the customer already has this plan, it also asks if this is its next payment: the commission is different.
     function payForm(o, allAuto) {
@@ -672,8 +717,9 @@
             <div class="row wrap-row">${TN.statusPill(o.status)}${o.sub_id ? `<span class="badge info">${o.sub_change ? 'Plan change' : 'Renewal'}</span>` : ''}<span class="muted small">${TN.fmtDate(o.created_at, true)}</span></div>
             <div style="margin-top:6px">${itemsHtml}</div>
             <div class="calc" style="margin-top:14px">
-              ${o.asked ? `<div class="sum-row"><span class="muted">Price</span><s class="muted">${money(o.asked)}</s></div>` : ''}
-              <div class="sum-row"><span>${o.status === 'awaiting_payment' || o.status === 'cancelled' ? 'Total to pay' : o.asked ? 'Accepted as full payment' : 'Total paid by customer'}</span><b>${money(o.total)}</b></div>
+              ${o.asked ? `<div class="sum-row"><span class="muted">Price</span><span class="muted">${money(o.asked)}</span></div>` : ''}
+              ${o.discount ? `<div class="sum-row"><span class="muted">&minus; Discount${o.discount_code ? ` (${esc(o.discount_code)})` : ''}${o.discount_note ? `<br><small>${esc(o.discount_note)}</small>` : ''}</span><span>${money(o.discount)}</span></div>` : ''}
+              <div class="sum-row"><span>${o.status === 'awaiting_payment' || o.status === 'cancelled' ? 'Total to pay' : o.asked - o.discount > o.total ? 'Accepted as full payment' : 'Total paid by customer'}</span><b>${money(o.total)}</b></div>
               ${o.status === 'awaiting_payment' && o.received ? `<div class="sum-row"><span class="muted">Received up to now</span><span style="color:var(--ok)">${money(o.received)}</span></div><div class="sum-row"><span>Still to pay</span><b style="color:var(--warn)">${money(o.total - o.received)}</b></div>` : ''}
               ${o.received > o.total ? `<div class="sum-row"><span class="muted">Received more than the price</span><span>${money(o.received - o.total)}</span></div>` : ''}
               ${o.refunded ? `<div class="sum-row"><span class="muted">&minus; Given back</span><span style="color:var(--bad)">${money(o.refunded)}</span></div>` : ''}
@@ -681,6 +727,7 @@
               <div class="sum-row"><span class="muted">&minus; Agent commission</span><span>${money(o.total_commission - o.comm_back)}</span></div>
               <div class="sum-row total"><span>Your profit</span><span style="color:var(--${o.profit < 0 ? 'bad' : 'ok'})">${money(o.profit)}</span></div>
             </div>
+            ${o.status === 'awaiting_payment' ? `<button type="button" class="btn sm ghost" data-discount style="margin-top:10px">${icon('percent', 'sm')}${o.discount ? 'Change the discount' : 'Give a discount'}</button>` : ''}
             ${o.status === 'cancelled' && o.received && !o.paid_at ? `<div class="notice warn" style="margin-top:14px">${icon('alert')}<div>${money(o.received)} came for this order before it was cancelled. Give it back to the customer.</div></div>` : ''}
             ${o.payments.length ? `<div class="card" style="padding:16px;margin-top:14px"><h3>Money received</h3><div class="list-rows small">${o.payments.map((x) => `<div><div style="flex:1;min-width:0"><b>${TN.fmtDate(x.created_at, true)}</b>
               <div class="muted">${[x.who && esc(x.who), x.ref && `ref ${esc(x.ref)}`, x.slip && `<a href="${esc(x.slip)}" target="_blank" rel="noopener">Slip</a>`].filter(Boolean).join(' &middot; ')}</div></div><b class="tnum">${money(x.amount)}</b></div>`).join('')}</div></div>` : ''}
@@ -724,6 +771,7 @@
         s.disabled = false;
       };
       $('[data-copy-link]', m.el).onclick = () => TN.copyText(fullLink);
+      if (o.status === 'awaiting_payment') $('[data-discount]', m.el).onclick = () => { m.close(); discountForm(o); };
       if (canRefund) $('[data-refund]', m.el).onclick = () => { m.close(); refundForm(o); };
       $$('[data-act]', m.el).forEach((b) => b.addEventListener('click', async () => {
         const a = b.dataset.act;
@@ -744,9 +792,9 @@
     $('#fsum').addEventListener('click', (e) => {
       if (!e.target.closest('#csv')) return;
       downloadCsv(`orders-${ymd(new Date())}.csv`,
-        ['Order', 'Date', 'Status', 'Customer', 'Phone', 'Email', 'Agent', 'Agent code', "Agent's district", 'Assigned to', 'Items', 'Total', 'Given back', 'Cost', 'Commission', 'Profit'],
+        ['Order', 'Date', 'Status', 'Customer', 'Phone', 'Email', 'Agent', 'Agent code', "Agent's district", 'Assigned to', 'Items', 'Discount', 'Discount code', 'Total', 'Given back', 'Cost', 'Commission', 'Profit'],
         shown.map((o) => [o.order_no, o.created_at, TN.STATUS_LABEL[o.status] || o.status, o.customer_name, o.phone, o.email, o.agent_name || 'Direct', o.agent_code || '', o.agent_district || '', o.assigned_name || '',
-          o.items.map((i) => `${i.product_name} (${i.plan_name}) x${i.qty}`).join('; '), o.total, o.refunded, o.cost, o.total_commission - o.comm_back, o.status === 'cancelled' ? 0 : o.profit]));
+          o.items.map((i) => `${i.product_name} (${i.plan_name}) x${i.qty}`).join('; '), o.discount, o.discount_code, o.total, o.refunded, o.cost, o.total_commission - o.comm_back, o.status === 'cancelled' ? 0 : o.profit]));
     });
     // Coming from the top search or the dashboard: show all orders matching it, and open it if it is one order.
     const fromSearch = takeQuery();

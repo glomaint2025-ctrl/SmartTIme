@@ -103,7 +103,8 @@
       ${payCard()}
       ${o.delivery_note ? `<div class="card" style="margin-top:14px"><h3>${icon('sparkle', 'sm')} Message from us</h3><p style="white-space:pre-line;margin:0">${linkify(o.delivery_note)}</p></div>` : ''}
       <div class="card" style="margin-top:14px"><h3>Items</h3>${o.items.map(itemHtml).join('')}
-        ${o.asked ? `<div class="sum-row"><span>Price reduced</span><span class="tnum">&minus; ${money(o.asked - o.total)}</span></div>` : ''}
+        ${o.discount ? `<div class="sum-row"><span>Discount</span><span class="tnum">&minus; ${money(o.discount)}</span></div>` : ''}
+        ${o.asked - o.discount > o.total ? `<div class="sum-row"><span>Price reduced</span><span class="tnum">&minus; ${money(o.asked - o.discount - o.total)}</span></div>` : ''}
         <div class="sum-row total"><span>Total</span><span class="tnum">${money(o.total)}</span></div>
         ${o.refunded ? `<div class="sum-row"><span>Given back to you</span><span class="tnum">${money(o.refunded)}</span></div>` : ''}</div>`;
 

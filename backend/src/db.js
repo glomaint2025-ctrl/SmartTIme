@@ -366,6 +366,27 @@ CREATE TABLE IF NOT EXISTS order_payments (
 );
 CREATE INDEX IF NOT EXISTS idx_order_payments_order ON order_payments (order_id);
 ALTER TABLE order_payments ENABLE ROW LEVEL SECURITY`;
+// Discounts. orders.discount is a part of orders.asked, so asked - discount - total is what was accepted less later. price_before (JSON) = the
+// commission for the full price, so a changed discount is always counted from there. A code is used by every order that has it, except cancelled ones.
+const ADD_DISCOUNTS = `ALTER TABLE orders ADD COLUMN IF NOT EXISTS discount INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS discount_code TEXT NOT NULL DEFAULT '';
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS discount_note TEXT NOT NULL DEFAULT '';
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS price_before TEXT NOT NULL DEFAULT '';
+CREATE TABLE IF NOT EXISTS discounts (
+  id SERIAL PRIMARY KEY,
+  code TEXT NOT NULL UNIQUE,
+  kind TEXT NOT NULL CHECK (kind IN ('percent','fixed')),
+  value INTEGER NOT NULL CHECK (value > 0),
+  product_id INTEGER REFERENCES products(id) ON DELETE CASCADE,
+  last_day TEXT NOT NULL DEFAULT '',
+  max_uses INTEGER NOT NULL DEFAULT 0,
+  once INTEGER NOT NULL DEFAULT 1,
+  active INTEGER NOT NULL DEFAULT 1,
+  note TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT (${T})
+);
+CREATE INDEX IF NOT EXISTS idx_orders_discount ON orders (discount_code) WHERE discount_code <> '';
+ALTER TABLE discounts ENABLE ROW LEVEL SECURITY`;
 // Security: who is signed in (device, place, last use), the audit log, and counted tries (wrong passwords and so on).
 // Row Level Security is switched on here too, so Supabase's public API can never read these tables.
 const ADD_SECURITY = `
@@ -622,6 +643,7 @@ ${ADD_REMIND};
 ${ADD_MATERIALS};
 ${ADD_EVENTS};
 ${ADD_RECEIVED};
+${ADD_DISCOUNTS};
 ${ADD_WISH};
 ${ADD_SECURITY}`;
 const TABLES = ['users', 'sessions', 'categories', 'products', 'plans', 'agent_overrides', 'orders', 'order_items', 'license_keys', 'payouts', 'settings', 'order_commissions', 'files', 'password_tokens', 'conversations', 'messages', 'message_reads', 'tries', 'audit_log', 'phone_codes', 'refunds', 'ledger', 'subs', 'materials', 'material_done'];
@@ -748,6 +770,7 @@ function init() {
         try { await query('SELECT 1 FROM signin_steps LIMIT 1'); } catch (e) { if (e.code !== '42P01') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_TWO_STEP}`); }
         try { await query('SELECT 1 FROM ext_events LIMIT 1'); } catch (e) { if (e.code !== '42P01') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_EVENTS}`); }
         try { await query('SELECT 1 FROM order_payments LIMIT 1'); } catch (e) { if (e.code !== '42P01') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_RECEIVED}`); }
+        try { await query('SELECT 1 FROM discounts LIMIT 1'); } catch (e) { if (e.code !== '42P01') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_DISCOUNTS}`); }
       }
     }
     if (!ready) {

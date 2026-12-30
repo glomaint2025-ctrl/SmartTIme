@@ -31,6 +31,7 @@
   const ref = TN.getRef();
   const questions = settings.questions || [];
   let slipData = '';
+  let disc = null; // { code, off } when a discount code is used
 
   function emptyView() {
     $('#checkoutRoot').innerHTML = `<div class="empty card"><div class="ei">${icon('bag', 'lg')}</div><b>No product chosen yet</b>Choose a product and press Buy now.<br><br><a href="/products" class="btn primary">Browse products</a></div>`;
@@ -99,6 +100,9 @@
       <div class="step-card">
         <h3 style="margin-bottom:14px">Order summary</h3>
         <div class="mini-items" id="miniItems"></div>
+        ${settings.codes ? `<div class="dc-box"><label class="field"><span>Discount code <span class="hint">(optional)</span></span>
+          <span class="row" style="gap:8px"><input class="input" id="dcCode" maxlength="20" autocomplete="off" style="text-transform:uppercase;flex:1;min-width:0"><button type="button" class="btn ghost" id="dcGo">Use</button></span></label>
+          <div id="dcMsg" class="small" role="status"></div></div>` : ''}
         <div class="stack" id="sums" style="margin-top:14px"></div>
         <div style="margin-top:16px">${TN.agreeBox()}</div>
         ${isAgent ? '' : `<label class="check" style="margin-top:14px"><input type="checkbox" id="remember" ${saved.name ? 'checked' : ''}> Remember my details on this device</label>`}
@@ -116,8 +120,32 @@
     const t = TN.orderTotals(lines);
     $('#miniItems').innerHTML = lines.map(({ p, plan, qty }) => `<div class="mini-item"><div style="position:relative">${TN.media(p)}<span class="qb">${qty}</span></div>
       <span class="name">${esc(p.name)}<br><span class="small muted" style="font-weight:500">${esc(plan.name)}</span>${['month', 'year'].includes(plan.billing) ? `<br><span class="small muted" style="font-weight:500">1 ${plan.billing}</span>` : ''}</span><b class="tnum small">${money(plan.price * qty)}</b></div>`).join('');
-    $('#sums').innerHTML = `<div class="sum-row total" style="border:0;padding:0"><span>Total to pay</span><span class="tnum">${money(t.total)}</span></div>`;
-    $('#placeBtn').textContent = `Place order · ${money(t.total)}`;
+    const pay = t.total - (disc ? disc.off : 0);
+    $('#sums').innerHTML = `${disc ? `<div class="sum-row"><span>Discount</span><span class="tnum">&minus; ${money(disc.off)}</span></div>` : ''}<div class="sum-row total" style="border:0;padding:0"><span>Total to pay</span><span class="tnum">${money(pay)}</span></div>`;
+    $('#placeBtn').textContent = `Place order · ${money(pay)}`;
+  }
+  // The discount code: checked by the server here, and once more when the order is placed.
+  async function useCode() {
+    const box = $('#dcCode');
+    if (!box) return;
+    const code = box.value.trim(); const msg = $('#dcMsg'); const b = $('#dcGo');
+    disc = null; msg.innerHTML = ''; box.classList.remove('invalid');
+    if (code) {
+      TN.setBusy(b, true);
+      try {
+        const r = $('#refInput');
+        disc = await TN.api('/api/orders/discount', { method: 'POST', body: { code, items: TN.Buying.items(), ref: r ? r.value.trim() : '', phone: $('#form').phone.value } });
+        box.value = disc.code;
+        msg.innerHTML = `<span class="badge ok">${icon('check', 'sm')}Discount added</span>`;
+      } catch (ex) { box.classList.add('invalid'); msg.innerHTML = '<span class="badge bad"></span>'; msg.firstChild.textContent = ex.message; }
+      TN.setBusy(b, false);
+    }
+    renderSummary();
+  }
+  if ($('#dcGo')) {
+    $('#dcGo').onclick = useCode;
+    $('#dcCode').onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); useCode(); } };
+    $('#dcCode').oninput = () => { if (disc) { disc = null; $('#dcMsg').innerHTML = ''; renderSummary(); } };
   }
   renderSummary();
   const robot = user ? { token: () => '', reset() {} } : await TN.robot($('#robot'));
@@ -168,7 +196,7 @@
         const a = await TN.api(`/api/ref/${encodeURIComponent(code)}`);
         nameBox.value = a.name;
         TN.store.set('ref', { code: a.code, name: a.name, at: Date.now() });
-        await TN.loadProducts(true); renderSummary();
+        await TN.loadProducts(true); renderSummary(); if (disc) await useCode(); // the price can be another one with this agent
       } catch { st.innerHTML = '<span class="badge bad">Agent code not found</span>'; }
     });
   }
@@ -186,6 +214,8 @@
     if (c.phone.replace(/\D/g, '').length < 9) mark(form.phone, 'Enter a valid WhatsApp number');
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(c.email)) mark(form.email, 'Enter a valid email');
     const answers = $$('[data-ask]', form).map((ask) => { const x = answerOf(ask); if (!x.a && questions[ask.dataset.ask].must) mark($('input', ask), 'Please answer every question that is not optional'); return x; });
+    const typed = $('#dcCode');
+    if (typed && typed.value.trim() && !disc) mark(typed, 'Press Use to check your discount code, or clear it');
     const reqs = {};
     $$('[data-req]', form).forEach((t) => { reqs[t.dataset.req] = t.value.trim(); if (t.value.trim().length < 5) mark(t, 'Tell us about your project'); });
     if (refInput && !refInput.value.trim()) mark(refInput, 'Enter the code of your agent');
@@ -204,7 +234,7 @@
     TN.setBusy(btn, true, 'Placing order...');
     try {
       const items = TN.Buying.items().map((i) => ({ ...i, requirements: reqs[i.plan_id] || '' }));
-      const res = await TN.api('/api/orders', { method: 'POST', body: { customer: c, answers, items, agree: true, robot: robot.token(), slip: slipData || undefined, ref: refInput ? refInput.value.trim() : '', office_id: form.office ? Number(form.office.value) || null : null } });
+      const res = await TN.api('/api/orders', { method: 'POST', body: { customer: c, answers, items, agree: true, robot: robot.token(), code: disc ? disc.code : '', slip: slipData || undefined, ref: refInput ? refInput.value.trim() : '', office_id: form.office ? Number(form.office.value) || null : null } });
       TN.rememberOrder(res.order_no, res.token, res.total);
       TN.Buying.clear();
       location.href = `/order?no=${encodeURIComponent(res.order_no)}&t=${encodeURIComponent(res.token)}&new=1`;

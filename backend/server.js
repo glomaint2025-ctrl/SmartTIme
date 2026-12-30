@@ -425,7 +425,7 @@ route('GET', '/api/settings', async () => {
     store_name: s.store_name, tagline: s.tagline, currency: s.currency,
     whatsapp: s.whatsapp, hotline: s.hotline, bank_details: s.bank_details,
     palette: PALETTES.includes(s.palette) ? s.palette : 'forest', phone_code: sms.smsStatus().configured, questions: pj(s.questions, []),
-    company: s.company, address: s.address, contact_phone: s.contact_phone, robot_key: robot.siteKey(),
+    company: s.company, address: s.address, contact_phone: s.contact_phone, robot_key: robot.siteKey(), codes: await anyCodes(),
   };
 });
 
@@ -481,6 +481,85 @@ async function newOrderNo() {
   }
 }
 
+// ---------------------------------------------------------------- discount codes
+const codeOf = (v) => String(v || '').toUpperCase().replace(/\s+/g, '').slice(0, 20);
+const USED = "FROM orders u WHERE u.discount_code = d.code AND u.status <> 'cancelled'";
+// lines = [{ product_id, amount }]. Returns what the code takes off, or says why it can't be used.
+async function discountOff(code, lines, phone) {
+  const d = await db.prepare(`SELECT d.*, (SELECT COUNT(*) ${USED}) AS used FROM discounts d WHERE d.code = ? AND d.active = 1`).get(code);
+  if (!d) throw bad('This discount code is not valid');
+  if (d.last_day && d.last_day < localNow().slice(0, 10)) throw bad('This discount code has ended');
+  if (d.max_uses && d.used >= d.max_uses) throw bad('This discount code is used up');
+  const on = lines.filter((x) => !d.product_id || x.product_id === d.product_id).reduce((t, x) => t + x.amount, 0);
+  if (!on) throw bad('This discount code is not for this product');
+  const nine = normPhone(phone || '').slice(-9);
+  if (d.once && nine.length === 9 && await db.prepare(`SELECT 1 ${USED.replace('d.code', '?')} AND ${PHONE9('u.phone')} = ? LIMIT 1`).get(code, nine)) throw bad('You have already used this discount code');
+  const all = lines.reduce((t, x) => t + x.amount, 0);
+  return Math.min(all - 1, on, d.kind === 'percent' ? Math.round(on * d.value / 100) : d.value);
+}
+// Codes can't be guessed: wrong ones are limited for each address.
+async function limitedCode(req, fn) {
+  const t = await sec.countTry('discount', clientIp(req), { max: 20 });
+  if (!t) throw new HttpError(429, 'Too many wrong codes. Wait 15 minutes and try again.');
+  const out = await fn();
+  await sec.dropTry(t.id);
+  return out;
+}
+const anyCodes = async () => !!(await db.prepare("SELECT 1 FROM discounts WHERE active = 1 AND (last_day = '' OR last_day >= ?) LIMIT 1").get(localNow().slice(0, 10)));
+// The checkout: what a code takes off, before the order is placed.
+route('POST', '/api/orders/discount', {}, async ({ body, user, req }) => {
+  const agent = user && user.role === 'agent' && user.status === 'active' ? user : body.ref ? await getAgentByCode(String(body.ref).slice(0, 40)) : null;
+  const ovs = await overridesFor(agent && agent.id);
+  const lines = [];
+  for (const it of (Array.isArray(body.items) ? body.items : []).slice(0, 30)) {
+    const pl = await db.prepare('SELECT pl.*, p.type FROM plans pl JOIN products p ON p.id = pl.product_id WHERE pl.id = ? AND pl.active = 1 AND p.active = 1').get(int(it && it.plan_id, { min: 1, name: 'Plan' }));
+    if (pl) lines.push({ product_id: pl.product_id, amount: priceFor(pl, agent, ovs.get(pl.id)).price * (pl.type === 'website' ? 1 : int(it.qty, { min: 1, max: 10, name: 'Quantity' })) });
+  }
+  const code = codeOf(body.code);
+  if (!code) throw bad('Type the discount code');
+  return { code, off: await limitedCode(req, () => discountOff(code, lines, typeof body.phone === 'string' ? body.phone.slice(0, 20) : '')) };
+});
+
+const readDiscount = async (body) => {
+  const kind = body.kind === 'fixed' ? 'fixed' : 'percent';
+  const last = str(body.last_day, { max: 10, name: 'Last day' });
+  if (last && !isDay(last)) throw bad('Choose the last day from the calendar');
+  const product = int(body.product_id, { min: 1, name: 'Product', allowNull: true });
+  if (product && !await db.prepare('SELECT 1 FROM products WHERE id = ?').get(product)) throw bad('Product not found');
+  return [kind, int(body.value, { min: 1, max: kind === 'percent' ? 99 : 1e8, name: kind === 'percent' ? 'Percent' : 'Amount' }), product, last,
+    int(body.max_uses || 0, { min: 0, max: 1e6, name: 'How many times' }), body.once === false ? 0 : 1, body.active === false ? 0 : 1, str(body.note, { max: 200, name: 'Note' })];
+};
+const discountText = async (d) => `${d.kind === 'percent' ? `${d.value}%` : await rupees(d.value)}${d.active ? '' : ', off'}${d.last_day ? `, until ${d.last_day}` : ''}${d.max_uses ? `, ${d.max_uses} times` : ''}`;
+const discountRow = async (id) => { const d = await db.prepare(`SELECT d.*, (SELECT COUNT(*) FROM orders u WHERE u.discount_code = d.code)::int AS ever FROM discounts d WHERE d.id = ?`).get(Number(id)); if (!d) throw new HttpError(404, 'Discount code not found'); return d; };
+route('GET', '/api/admin/discounts', { role: 'admin' }, async () => ({ today: localNow().slice(0, 10),
+  products: await db.prepare('SELECT id, name FROM products WHERE active = 1 ORDER BY name').all(),
+  list: await db.prepare(`SELECT d.*, p.name AS product, COALESCE(x.used, 0) AS used, COALESCE(x.off, 0) AS off, COALESCE(x.sales, 0) AS sales, COALESCE(x.ever, 0) AS ever FROM discounts d LEFT JOIN products p ON p.id = d.product_id
+    LEFT JOIN (SELECT o.discount_code, COUNT(*)::int AS ever, COUNT(*) FILTER (WHERE o.status <> 'cancelled')::int AS used, SUM(o.discount) FILTER (WHERE ${PAID})::int AS off, SUM(${REV}) FILTER (WHERE ${PAID})::int AS sales
+      FROM orders o WHERE o.discount_code <> '' GROUP BY o.discount_code) x ON x.discount_code = d.code ORDER BY d.active DESC, d.id DESC`).all() }));
+route('POST', '/api/admin/discounts', { role: 'admin' }, async ({ body, log }) => {
+  const code = codeOf(body.code);
+  if (!/^[A-Z0-9-]{3,20}$/.test(code)) throw bad('A code has 3 to 20 letters and numbers, like NEWYEAR10');
+  const v = await readDiscount(body);
+  const made = await db.prepare('INSERT INTO discounts (code, kind, value, product_id, last_day, max_uses, once, active, note) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT (code) DO NOTHING').run(code, ...v);
+  if (!made.changes) throw bad(`The code ${code} already exists`);
+  await log({ kind: 'products', what: `Added the discount code ${code}`, now: await discountText(await db.prepare('SELECT * FROM discounts WHERE code = ?').get(code)) });
+  return { ok: true };
+});
+route('PUT', '/api/admin/discounts/:id', { role: 'admin' }, async ({ params, body, log }) => {
+  const old = await discountRow(params.id);
+  await db.prepare('UPDATE discounts SET kind = ?, value = ?, product_id = ?, last_day = ?, max_uses = ?, once = ?, active = ?, note = ? WHERE id = ?').run(...await readDiscount(body), old.id);
+  const [was, now] = [await discountText(old), await discountText(await discountRow(old.id))];
+  await log({ kind: 'products', what: `Changed the discount code ${old.code}`, old: was, now });
+  return { ok: true };
+});
+route('DELETE', '/api/admin/discounts/:id', { role: 'admin' }, async ({ params, log }) => {
+  const d = await discountRow(params.id);
+  if (d.ever) throw bad('Orders have this code, so it stays in the list. Turn it off instead.');
+  await db.prepare('DELETE FROM discounts WHERE id = ?').run(d.id);
+  await log({ kind: 'products', what: `Deleted the discount code ${d.code}`, now: 'Deleted' });
+  return { ok: true };
+});
+
 route('POST', '/api/orders', { bodyLimit: 8 * 1024 * 1024 }, async ({ body, user, req }) => {
   const c = body.customer || {};
   const customer = {
@@ -526,6 +605,9 @@ route('POST', '/api/orders', { bodyLimit: 8 * 1024 * 1024 }, async ({ body, user
   if (officeId && !office) throw bad('That person is not at our office any more. Please choose again.');
   if (!user) await notRobot(req, body);
   const ovs = await overridesFor(agent && agent.id);
+  const code = codeOf(body.code);
+  // Checked before the photo is saved, and again below when the order is made.
+  if (code) await limitedCode(req, async () => { if (!await db.prepare('SELECT 1 FROM discounts WHERE code = ? AND active = 1').get(code)) throw bad('This discount code is not valid'); });
   const slip = body.slip ? await saveImage(body.slip) : '';
   const ts = await teamSettings();
   const cap = await firstCap();
@@ -570,7 +652,13 @@ route('POST', '/api/orders', { bodyLimit: 8 * 1024 * 1024 }, async ({ body, user
     }
     const insC = db.prepare('INSERT INTO order_commissions (order_id, agent_id, role, amount) VALUES (?,?,?,?)');
     for (const x of split) await insC.run(orderId, x.agent_id, x.role, x.amount);
-    return { id: orderId, order_no: orderNo, token, total: subtotal };
+    if (code) await db.prepare('SELECT id FROM discounts WHERE code = ? FOR UPDATE').get(code); // the last use of a code is given once
+    const off = code ? await discountOff(code, lines.map((x) => ({ product_id: x.p.id, amount: x.pr.price * x.q })), customer.phone) : 0;
+    if (off) {
+      await setPrice(orderId, subtotal - off);
+      await db.prepare('UPDATE orders SET discount = ?, discount_code = ? WHERE id = ?').run(off, code, orderId);
+    }
+    return { id: orderId, order_no: orderNo, token, total: subtotal - off };
   });
   // After the order is saved: email the customer their order link, and the person at the office (a failed email does not affect the order).
   const [em] = await Promise.all([orderEmail(placed.id, 'placed'),
@@ -584,7 +672,7 @@ async function orderForCustomer(o) {
   const show = !['cancelled', 'refunded'].includes(o.status);
   return {
     order_no: o.order_no, status: o.status, customer_name: o.customer_name, phone: o.phone, email: o.email,
-    total: o.total, asked: o.asked, received: o.status === 'awaiting_payment' ? o.received || 0 : 0, refunded: o.refunded, slip: o.slip ? true : false, slip_url: o.slip, created_at: o.created_at, paid_at: o.paid_at, delivered_at: o.delivered_at,
+    total: o.total, asked: o.asked, discount: o.discount, discount_code: o.discount_code, received: o.status === 'awaiting_payment' ? o.received || 0 : 0, refunded: o.refunded, slip: o.slip ? true : false, slip_url: o.slip, created_at: o.created_at, paid_at: o.paid_at, delivered_at: o.delivered_at,
     delivery_note: show && (o.status === 'delivered' || o.status === 'in_progress') ? o.delivery_note : '',
     items: items.map((i) => ({ ...i, delivered: show ? i.delivered : '' })),
   };
@@ -995,9 +1083,9 @@ async function orderEmail(orderId, kind, back = 0, nextDay = '') {
     const list = `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;margin:6px 0 14px;font-size:14px">
       ${items.map((i) => `<tr><td style="padding:8px 0;border-bottom:1px solid #e5e7eb">${mail.esc(i.product_name)}${i.plan_name ? ` <span style="color:#6b7280">(${mail.esc(i.plan_name)})</span>` : ''}${i.qty > 1 ? ` &times; ${i.qty}` : ''}</td>
         <td align="right" style="padding:8px 0;border-bottom:1px solid #e5e7eb;white-space:nowrap">${mail.esc(money(i.unit_price * i.qty))}</td></tr>`).join('')}
-      ${o.asked ? `<tr><td style="padding:8px 0">Price reduced</td><td align="right" style="padding:8px 0;white-space:nowrap">- ${mail.esc(money(o.asked - o.total))}</td></tr>` : ''}
+      ${[['Discount', o.discount], ['Price reduced', o.asked ? o.asked - o.discount - o.total : 0]].filter((x) => x[1] > 0).map(([k, v]) => `<tr><td style="padding:8px 0">${k}</td><td align="right" style="padding:8px 0;white-space:nowrap">- ${mail.esc(money(v))}</td></tr>`).join('')}
       <tr><td style="padding:10px 0;font-weight:bold">Total</td><td align="right" style="padding:10px 0;font-weight:bold">${mail.esc(money(o.total))}</td></tr></table>`;
-    const textItems = items.map((i) => `- ${i.product_name}${i.plan_name ? ` (${i.plan_name})` : ''}${i.qty > 1 ? ` x${i.qty}` : ''}: ${money(i.unit_price * i.qty)}`).join('\n');
+    const textItems = [...items.map((i) => `- ${i.product_name}${i.plan_name ? ` (${i.plan_name})` : ''}${i.qty > 1 ? ` x${i.qty}` : ''}: ${money(i.unit_price * i.qty)}`), ...(o.discount ? [`Discount: - ${money(o.discount)}`] : [])].join('\n');
     const T = {
       placed: {
         subject: `Order ${o.order_no} received`, title: 'Thank you for your order!',
@@ -1226,7 +1314,7 @@ route('GET', '/api/agent/products', { role: 'agent' }, async ({ user }) => {
 
 route('GET', '/api/agent/orders', { role: 'agent' }, async ({ user }) => {
   // Own sales and team sales the agent gets a share of. The customer is shown only for their own sales.
-  const orders = await db.prepare(`SELECT o.id, o.order_no, o.customer_name, o.phone, o.status, o.sub_id IS NOT NULL AS renewal, o.sub_change = 1 AS plan_change, ${REV} AS subtotal, o.total, o.refunded, CASE WHEN o.status = 'cancelled' THEN o.total_commission ELSE ${COMM} END AS total_commission, o.created_at, COALESCE(oc.ok, false) AS approved,
+  const orders = await db.prepare(`SELECT o.id, o.order_no, o.customer_name, o.phone, o.status, o.sub_id IS NOT NULL AS renewal, o.sub_change = 1 AS plan_change, ${REV} AS subtotal, o.total, o.discount, o.refunded, CASE WHEN o.status = 'cancelled' THEN o.total_commission ELSE ${COMM} END AS total_commission, o.created_at, COALESCE(oc.ok, false) AS approved,
       COALESCE(CASE WHEN o.status = 'cancelled' THEN oc.gross ELSE oc.amount END, 0) AS my_share, COALESCE(oc.role, 'seller') AS role, s.name AS seller_name
      FROM orders o LEFT JOIN ${OC} oc ON oc.order_id = o.id AND oc.agent_id = ? LEFT JOIN users s ON s.id = o.agent_id
      WHERE o.agent_id = ? OR oc.id IS NOT NULL ORDER BY o.id DESC LIMIT 500`).all(user.id, user.id);
@@ -2120,12 +2208,13 @@ async function planPaid(sub, n, orderId, price, fromToday, day = localNow().slic
 // An order from the shop that is the next payment of a plan the customer already has. Nothing was earned for it yet, so its commission is written anew.
 async function orderIsRenewal(o, sub) {
   sub.qty = sub.for_qty;
-  const split = await renewalSplit(sub, o.total, 1);
+  const list = o.asked || o.total; // a discount is for this payment only, the plan keeps its price
+  const split = await renewalSplit(sub, list, 1);
   await db.prepare('DELETE FROM order_commissions WHERE order_id = ?').run(o.id);
   const total = await saveSplit(o.id, split);
-  await db.prepare('UPDATE orders SET sub_id=?, sub_cycle=?, agent_id=?, total_commission=? WHERE id=?').run(sub.id, sub.cycles + 1, sub.seller_id, total, o.id);
+  await db.prepare('UPDATE orders SET sub_id=?, sub_cycle=?, agent_id=?, total_commission=?, price_before=\'\' WHERE id=?').run(sub.id, sub.cycles + 1, sub.seller_id, total, o.id);
   await db.prepare('UPDATE order_items SET unit_commission=? WHERE id=?').run(Math.round(total / sub.for_qty), sub.for_item);
-  await planPaid(sub, 1, o.id, o.total);
+  await planPaid(sub, 1, o.id, list);
 }
 
 // ---------------------------------------------------------------- reminders before the next payment (rules in backend/src/remind.js)
@@ -2597,51 +2686,83 @@ route('POST', '/api/admin/orders/:id/refund', { role: 'admin' }, async ({ body, 
   return { ...out, emailed: em.sent, email_error: !em.sent && mail.mailStatus().configured ? em.error : undefined };
 });
 
-// The commission of an order when "got" was paid instead of its total: the same part of it, and never over the limit after your cost.
-// old = { commission, split } for the full price. A leader's share is rounded, the seller has the rest, like in splitCommission().
-function commissionFor(items, total, got, old, cap) {
-  if (got >= total || !old.commission) return old;
+// The commission of an order that is paid with "got" instead of its full price "list": the same part of it, and never over the limit after your cost.
+// old = { commission, split } and the lines' unit_commission are for the full price. A leader's share is rounded, the seller has the rest, like in splitCommission().
+function commissionFor(items, list, got, old, cap) {
+  if (got >= list || !old.commission) return old;
   let full = 0, now = 0;
   for (const i of items) {
     const comm = i.qty * i.unit_commission;
-    const part = comm * got / total;
+    const part = comm * got / list;
     full += comm;
-    now += cap && (i.unit_cost > 0 || i.cost_free) ? Math.max(0, Math.min(part, Math.floor((i.qty * i.unit_price * got / total - i.qty * i.unit_cost) * cap / 100))) : part;
+    now += cap && (i.unit_cost > 0 || i.cost_free) ? Math.max(0, Math.min(part, Math.floor((i.qty * i.unit_price * got / list - i.qty * i.unit_cost) * cap / 100))) : part;
   }
-  const commission = Math.min(old.commission, Math.round(full ? old.commission * now / full : old.commission * got / total));
+  const commission = Math.min(old.commission, Math.round(full ? old.commission * now / full : old.commission * got / list));
   const split = old.split.map((x) => ({ ...x, amount: Math.round(x.amount * commission / old.commission) }));
   const seller = split.find((x) => x.role === 'seller') || split[0];
   if (seller) seller.amount += commission - split.reduce((t, x) => t + x.amount, 0);
   return { commission, split };
 }
-// The order was accepted for less: what was paid is its price from now on, so commission, reports and refunds count with it. Call inside tx().
-async function acceptLess(orderId, got) {
-  const o = await db.prepare('SELECT * FROM orders WHERE id = ?').get(orderId);
+// An order with its full price: the lines and the commission as they were before a discount.
+async function fullPrice(o) {
   const items = await db.prepare('SELECT * FROM order_items WHERE order_id = ? ORDER BY id').all(o.id);
   const split = await db.prepare('SELECT * FROM order_commissions WHERE order_id = ? ORDER BY id').all(o.id);
-  const cap = capPct(await getSettings(), o.sub_id ? 'comm_cap_renew' : 'comm_cap_first');
-  const next = commissionFor(items, o.total, got, { commission: o.total_commission, split }, cap);
+  const was = pj(o.price_before || 'null', null);
+  if (was) {
+    for (const i of items) i.unit_commission = was.items[i.id] ?? i.unit_commission;
+    for (const x of split) x.amount = was.split[x.id] ?? x.amount;
+  }
+  return { list: o.asked || o.total, items, old: { commission: was ? was.commission : o.total_commission, split } };
+}
+// This is the price of the order from now on (a discount, or less was accepted), so commission, reports and refunds count with it. Call inside tx(), before anything is earned.
+async function setPrice(orderId, price) {
+  const o = await db.prepare('SELECT * FROM orders WHERE id = ?').get(orderId);
+  const { list, items, old } = await fullPrice(o);
+  const next = commissionFor(items, list, price, old, capPct(await getSettings(), o.sub_id ? 'comm_cap_renew' : 'comm_cap_first'));
+  const before = price < list ? JSON.stringify({ commission: old.commission, items: Object.fromEntries(items.map((i) => [i.id, i.unit_commission])), split: Object.fromEntries(old.split.map((x) => [x.id, x.amount])) }) : '';
   for (const x of next.split) await db.prepare('UPDATE order_commissions SET amount = ? WHERE id = ?').run(x.amount, x.id);
-  if (o.total_commission) for (const i of items) await db.prepare('UPDATE order_items SET unit_commission = ? WHERE id = ?').run(next.commission && i.unit_commission ? Math.max(1, Math.round(i.unit_commission * next.commission / o.total_commission)) : 0, i.id);
-  await db.prepare('UPDATE orders SET asked = total, subtotal = ?, total = ?, total_commission = ? WHERE id = ?').run(got, got, next.commission, o.id);
+  for (const i of items) await db.prepare('UPDATE order_items SET unit_commission = ? WHERE id = ?').run(next.commission && i.unit_commission ? Math.max(1, Math.round(i.unit_commission * next.commission / old.commission)) : 0, i.id);
+  await db.prepare('UPDATE orders SET asked = ?, subtotal = ?, total = ?, total_commission = ?, price_before = ? WHERE id = ?').run(price < list ? list : 0, price, price, next.commission, before, o.id);
+  return next;
 }
 // What each agent gets when this amount comes in, to see before it is saved. Nothing is written.
 route('GET', '/api/admin/orders/:id/commission', { role: 'admin' }, async ({ params, query }) => {
   const o = await db.prepare('SELECT * FROM orders WHERE id = ?').get(Number(params.id));
   if (!o || o.status !== 'awaiting_payment') throw bad('Payment is already confirmed for this order');
-  const got = (o.received || 0) + int(query.get('amount'), { min: 0, name: 'Amount' });
-  const items = await db.prepare('SELECT * FROM order_items WHERE order_id = ? ORDER BY id').all(o.id);
-  let old = { commission: o.total_commission, split: await db.prepare('SELECT * FROM order_commissions WHERE order_id = ? ORDER BY id').all(o.id) };
+  let { list, items, old } = await fullPrice(o);
+  // For the discount window: the price with this discount. Otherwise the money that came in, which never earns more than the price.
+  const got = query.has('discount') ? list - int(query.get('discount'), { min: 0, max: list, name: 'Discount' }) : Math.min(o.total, (o.received || 0) + int(query.get('amount'), { min: 0, name: 'Amount' }));
   const sub = query.get('renew') ? (await sameplan([o.id])).find((x) => x.id === Number(query.get('renew'))) : null;
   if (sub) {
     sub.qty = sub.for_qty;
-    const split = await renewalSplit(sub, o.total, 1);
+    const split = await renewalSplit(sub, list, 1);
     old = { split, commission: split.reduce((t, x) => t + x.amount, 0) };
     items[0].unit_commission = Math.round(old.commission / items[0].qty);
   }
-  const { commission, split } = commissionFor(items, o.total, got, old, capPct(await getSettings(), sub ? 'comm_cap_renew' : 'comm_cap_first'));
+  const cap = capPct(await getSettings(), sub ? 'comm_cap_renew' : 'comm_cap_first');
+  const { commission, split } = commissionFor(items, list, got, old, cap);
   const names = new Map((await db.prepare('SELECT id, name FROM users WHERE id = ANY(?)').all(split.map((x) => x.agent_id))).map((x) => [x.id, x.name]));
-  return { commission, full: old.commission, split: split.map((x) => ({ name: names.get(x.agent_id) || '', role: x.role, amount: x.amount })) };
+  const full = query.has('discount') ? old.commission : commissionFor(items, list, o.total, old, cap).commission;
+  return { commission, full, profit: got - o.total_cost - commission, split: split.map((x) => ({ name: names.get(x.agent_id) || '', role: x.role, amount: x.amount })) };
+});
+
+// A discount for one order that is not paid yet, from an admin. It takes the place of the one it had; 0 = no discount.
+route('PUT', '/api/admin/orders/:id/discount', { role: 'admin' }, async ({ params, body, log }) => {
+  const amount = int(body.amount, { min: 0, name: 'Discount' });
+  const note = str(body.note, { max: 200, name: 'Reason' });
+  const out = await tx(async () => {
+    const o = await db.prepare('SELECT * FROM orders WHERE id = ?').get(Number(params.id));
+    if (!o) throw new HttpError(404, 'Order not found');
+    if (o.status !== 'awaiting_payment') throw bad('A discount can only be given before the payment is confirmed');
+    const list = o.asked || o.total;
+    if (amount >= list) throw bad(`The discount must be less than ${await rupees(list)}`);
+    if (o.received && list - amount <= o.received) throw bad(`${await rupees(o.received)} already came in. Use Payment received and accept it as the full payment.`);
+    await setPrice(o.id, list - amount);
+    await db.prepare(`UPDATE orders SET discount = ?, discount_code = '', discount_note = ?, updated_at = ${NOW} WHERE id = ?`).run(amount, amount ? note : '', o.id);
+    return { ok: true, order_no: o.order_no, was: o.discount, total: list - amount };
+  });
+  if (amount !== out.was) await log({ kind: 'orders', what: `${amount ? 'Gave a discount on' : 'Took the discount off'} order ${out.order_no}`, old: await rupees(out.was), now: `${await rupees(amount)}${note ? `, ${note}` : ''}`, level: 'warn' });
+  return out;
 });
 
 route('PUT', '/api/admin/orders/:id', { role: 'admin' }, async ({ body, params, user, log }) => {
@@ -2676,7 +2797,8 @@ route('PUT', '/api/admin/orders/:id', { role: 'admin' }, async ({ body, params, 
       const sub = body.renew ? again.find((x) => x.id === Number(body.renew)) : null;
       if (body.renew && !sub) throw bad('That plan was changed a moment ago. Open the order again.');
       if (sub) await orderIsRenewal(o, sub);
-      if (less) await acceptLess(o.id, got);
+      const price = less ? got : o.total;
+      if (less || (sub && price < (o.asked || o.total))) await setPrice(o.id, price);
       await assignKeys(o.id);
       if (hasManual) await set('in_progress', `, paid_at=${NOW}`);
       else await set('delivered', `, paid_at=${NOW}, delivered_at=${NOW}`);

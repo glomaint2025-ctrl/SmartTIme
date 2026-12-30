@@ -90,6 +90,12 @@ uploads/                Photos, videos and payment slips (when Supabase Storage 
 "Payment received" asks for the amount in your bank. Less than the price: wait for the rest (nothing is delivered and nothing is earned yet), or
 accept it, and commission, reports and refunds count with what was paid. More than the price pays no extra commission. Each transfer is a line in `order_payments`.
 
+### Discounts
+
+Products -> Discounts has the codes customers type at the checkout (percent or rupees, one product or all, last day, how many orders, once for each phone).
+A discount for one order is given in the order's window, before the payment. Commission is counted from the lower price, and never over the limit after the cost.
+A monthly plan keeps its price, so the next payment is without the discount. The code box shows at the checkout only while a code is on.
+
 ## Payments from other products (OnlineXco)
 
 A product that bills its own customers can send its payments to SmartTime. Each payment becomes an order with its commission.

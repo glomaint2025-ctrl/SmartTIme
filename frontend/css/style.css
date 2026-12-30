@@ -2674,3 +2674,9 @@ button.mt-card { cursor: pointer; height: 100%; } button.mt-card:hover { border-
 .cx-ev { width: 100%; border: 0; border-top: 1px solid var(--line); background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; } .chips + .cx-ev { border-top: 0; } .cx-ev:hover b { color: var(--brand); } .cx-ev:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; border-radius: 8px; } .cx-ev .badge { flex: none; }
 .cx-body { margin: 0; padding: 14px; border-radius: 12px; background: var(--surface-2); font-size: 13px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
 .cx-steps { margin: 0; padding-left: 20px; display: grid; gap: 8px; line-height: 1.55; } .cx-steps code { font-weight: 600; }
+
+/* Discount codes: the box at the checkout, and the list in the admin panel. */
+.dc-box { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line); } .dc-box #dcMsg:not(:empty) { margin-top: 8px; } .dc-box .badge { white-space: normal; }
+.list-rows > .dc-row { display: flex; align-items: center; gap: 12px; padding: 14px 0; border-bottom: 1px solid var(--line); width: 100%; border-left: 0; border-right: 0; border-top: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; justify-content: space-between; }
+.dc-row > div { min-width: 0; } .dc-row small { display: block; color: var(--muted); margin-top: 3px; overflow-wrap: anywhere; } .dc-row:hover .dc-code { color: var(--brand); } .dc-row:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; border-radius: 8px; }
+.list-rows > .dc-row:last-child { border-bottom: 0; } .dc-code { letter-spacing: .04em; } .dc-row > .dc-end { flex: none; text-align: right; max-width: 45%; }
