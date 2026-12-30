@@ -15,6 +15,7 @@ const remind = require('./src/remind');
 const reports = require('./src/reports');
 const backup = require('./src/backup');
 const problems = require('./src/problems');
+const balance = require('./src/balance');
 const testSite = require('./src/test-site');
 const mail = require('./src/mail');
 const sms = require('./src/sms');
@@ -2585,6 +2586,11 @@ async function backupState() {
 }
 route('GET', '/api/cron/backup', async ({ req, log }) => {
   if (!remind.allowed(req)) throw new HttpError(401, 'Not allowed');
+  // Once a night the agents' balances are checked too. A difference shows in Errors, which emails the admins.
+  try {
+    const b = await balance.check(syncLedger);
+    if (!b.ok) await problems.note('job', { what: "The agents' balances are not the same as the orders and payouts", where: 'Balance check (Payouts, Balance check)', detail: `${b.problems.length} problems, ${b.agents.filter((x) => x.diff).length} agents` });
+  } catch (e) { await problems.note('job', { error: e, where: 'Balance check' }); }
   if (!backup.ready()) return { off: true };
   const r = await makeBackup({ how: 'daily', who: 'SmartTime, by itself' });
   if (r.error) {
@@ -3888,6 +3894,8 @@ route('GET', '/api/admin/payouts/agents', { role: 'admin', finance: true }, asyn
   const stats = await agentStatsMany(agents.map((a) => a.id));
   return agents.map((a) => ({ ...a, stats: stats.get(a.id) }));
 });
+// Every agent's balance next to what the orders and payouts say (backend/src/balance.js).
+route('GET', '/api/admin/payouts/check', { role: 'admin', finance: true }, async () => ({ at: localNow(), ...await balance.check(syncLedger) }));
 route('GET', '/api/admin/payouts', { role: 'admin', finance: true }, async () =>
   await db.prepare(`SELECT p.*, u.name AS agent_name, u.agent_code FROM payouts p JOIN users u ON u.id = p.agent_id ORDER BY p.id DESC LIMIT 500`).all());
 

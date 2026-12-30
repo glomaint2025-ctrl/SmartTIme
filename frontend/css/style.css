@@ -2742,3 +2742,9 @@ html[data-test-site]:not(:has(.test-strip)) body::before { content: 'Test site, 
 .pl-setup { padding-top: 10px; border-top: 1px dashed var(--line-2); }
 .setup-line { display: block; margin-top: 2px; color: var(--ink-3); font-size: 12px; font-weight: 600; }
 .pdp-price .per.setup { flex-basis: 100%; color: var(--ink-2); }
+/* Payouts: the balance check */
+.bal-top { display: flex; align-items: center; gap: 14px; margin-bottom: 12px; } .bal-top .grow { flex: 1; min-width: 0; } .bal-top h3 { margin: 0 0 2px; } .bal-top p { margin: 0; }
+.bal-ic { flex: none; display: grid; place-items: center; width: 44px; height: 44px; border-radius: 50%; color: #fff; background: var(--ok); } .bal-top.bad .bal-ic { background: var(--bad); }
+.bal-store { margin-top: 14px; } .bal-store p { margin: 2px 0 0; }
+.bal-store dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 12px; margin: 14px 0 0; } .bal-store dt { color: var(--ink-3); font-size: 13px; } .bal-store dd { margin: 2px 0 0; font-size: 18px; font-weight: 700; }
+@media (max-width: 640px) { .bal-top { flex-wrap: wrap; } .bal-top .btn { width: 100%; } }

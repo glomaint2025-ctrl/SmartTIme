@@ -2937,7 +2937,7 @@
   let payTab = 'pay';
   async function payouts(view) {
     shell.actions(`<button class="btn sm brand" id="newPay">${icon('plus', 'sm')}<span class="desktop-only">Record payout</span></button>`);
-    const [list, agentsList, wait, book, costs, reviews] = await Promise.all([api('/api/admin/payouts'), api('/api/admin/payouts/agents'), api('/api/admin/commissions'), api('/api/admin/ledger'),
+    const [list, agentsList, wait, book, bal, costs, reviews] = await Promise.all([api('/api/admin/payouts'), api('/api/admin/payouts/agents'), api('/api/admin/commissions'), api('/api/admin/ledger'), api('/api/admin/payouts/check'),
       finance ? [] : api('/api/admin/costs'), finance ? { open: [], done: [] } : api('/api/admin/commissions/checks')]);
     const byIdP = new Map(agentsList.map((a) => [a.id, a]));
     const total = (f, l = agentsList) => l.reduce((t, a) => t + f(a.stats), 0);
@@ -2953,7 +2953,7 @@
     const methods = [...new Set(list.map((p) => p.method).filter(Boolean))].sort();
     const distsP = [...new Set(agentsList.map((a) => a.district).filter(Boolean))];
     const back = -total((w) => Math.min(0, w.balance));
-    const TABS = [['pay', 'Pay agents', toPay.length + owing.length], ['wait', 'Waiting', wait.orders.length], ['check', 'To review', reviews.open.length], ['cost', 'Missing costs', costs.length], ['hist', 'Payments', list.length], ['book', 'Ledger', book.rows.length]].filter(([k]) => !finance || !['check', 'cost'].includes(k));
+    const TABS = [['pay', 'Pay agents', toPay.length + owing.length], ['wait', 'Waiting', wait.orders.length], ['check', 'To review', reviews.open.length], ['cost', 'Missing costs', costs.length], ['hist', 'Payments', list.length], ['book', 'Ledger', book.rows.length], ['bal', 'Balance check', bal.problems.length || bal.agents.filter((a) => a.diff).length]].filter(([k]) => !finance || !['check', 'cost'].includes(k));
     view.innerHTML = `<div id="payWrap"><div class="stats">
         ${TN.statCard({ label: 'Ready to pay', value: money(total((w) => Math.max(0, w.available))), sub: back ? `${money(back)} to get back` : 'Approved and available', ic: 'wallet', hl: true })}
         ${TN.statCard({ label: 'Approved for later', value: money(total((w) => w.soon)), sub: wait.payday ? `Next payout day ${niceDay(wait.payday)}` : 'No fixed payout days', ic: 'calendar', tone: 'info' })}
@@ -2962,6 +2962,7 @@
       </div>
       ${held.length && !finance ? `<div class="notice warn cost-note">${icon('alert')}<div><b>Commission of ${held.length} order${held.length === 1 ? '' : 's'} waits for your cost.</b> ${money(held.reduce((t, o) => t + o.amount, 0))} is not paid to agents until you add what the product costs you.</div><button type="button" class="btn sm primary" data-tab="cost">Add costs</button></div>` : ''}
       ${reviews.open.length ? `<div class="notice warn cost-note">${icon('briefcase')}<div><b>${reviews.open.length === 1 ? '1 order is' : `${reviews.open.length} orders are`} for the lead of another agent.</b> The commission waits until you decide who gets it.</div><button type="button" class="btn sm primary" data-tab="check">Review</button></div>` : ''}
+      ${bal.ok ? '' : `<div class="notice warn cost-note">${icon('alert')}<div><b>Some balances are not right.</b> The ledger does not say the same as the orders and payouts. Look before you pay anyone.</div><button type="button" class="btn sm primary" data-tab="bal">Look</button></div>`}
       <div class="chips" id="payTabs" role="tablist" style="margin:16px 0 14px"></div>
       <div id="pfbox"></div><div id="pfsum"></div><div id="payList"></div></div>`;
     const agentOk = (id) => {
@@ -3052,6 +3053,30 @@
           <p class="small muted" style="margin:12px 2px 0">${rows.length > LIMIT ? `The newest ${LIMIT} of ${rows.length} are shown. Export CSV has them all. ` : ''}${book.limited ? 'Only the newest 2,000 lines are loaded. ' : ''}A line is never changed or deleted. A mistake is put right with a new line.</p>`
           : empty('receipt', 'No lines here', book.rows.length ? 'Try removing a filter.' : 'Every change of commission shows here.');
       },
+      bal() {
+        const rows = bal.agents.filter((a) => agentOk(a.id)).sort((a, b) => !!b.diff - !!a.diff || b.has - a.has);
+        shown = rows;
+        const m = (n) => (n < 0 ? `&minus; ${money(-n)}` : money(n));
+        const tag = (a) => (a.diff ? `<span class="badge bad">${m(Math.abs(a.diff))} too ${a.diff > 0 ? 'much' : 'little'}</span>` : '<span class="badge ok">Right</span>');
+        const what = (p) => ({ order: `Order ${esc(p.order_no)}: commission`, agent: `Order ${esc(p.order_no)}: the ledger line is on another agent`, total: `Order ${esc(p.order_no)}: commission of the whole order`,
+          payout: `Payout of ${TN.fmtDate(p.at)}`, payout_agent: `Payout of ${TN.fmtDate(p.at)}: the ledger line is on another agent`,
+          stray: `Ledger line of ${TN.fmtDate(p.at)}: it belongs to no order or payout` })[p.kind];
+        const wrong = bal.problems.filter((p) => agentOk(p.agent_id));
+        const s = bal.store;
+        return `<div class="card bal-top ${bal.ok ? 'ok' : 'bad'}"><span class="bal-ic">${icon(bal.ok ? 'check' : 'alert')}</span><div class="grow"><h3>${bal.ok ? 'Every balance is right' : 'Some balances are not right'}</h3>
+            <p class="muted">${bal.ok ? 'The ledger says the same as the orders, refunds and payouts.' : 'Do not pay these agents yet. Export the list and send it to your developer. Nothing is changed by itself.'}
+              Checked ${TN.fmtDate(bal.at, true)}: ${bal.lines} commission line${bal.lines === 1 ? '' : 's'}, ${bal.payouts} payout${bal.payouts === 1 ? '' : 's'}.</p></div>
+            <button type="button" class="btn sm ghost" id="balAgain">${icon('refresh', 'sm')}Check again</button></div>
+          ${wrong.length ? `<div class="card" style="margin-bottom:12px"><div class="card-title"><h3>What does not match</h3></div><div class="list-rows">${wrong.slice(0, 100).map((p) => `<div><div style="flex:1;min-width:0"><b>${what(p)}</b>
+            <div class="small muted">${esc((byIdP.get(p.agent_id) || {}).name || '')}</div></div><div class="small" style="text-align:right">Should be <b class="tnum">${m(p.should)}</b><br>The ledger has <b class="tnum">${m(p.has)}</b></div></div>`).join('')}</div>${wrong.length > 100 ? `<p class="small muted">The first 100 of ${wrong.length} are shown.</p>` : ''}</div>` : ''}
+          ${rows.length ? `<div class="table-wrap d-only"><table class="t"><thead><tr><th>Agent</th><th class="num">Commission of orders</th><th class="num">Paid out</th><th class="num">Settled</th><th class="num">Should be</th><th class="num">Wallet has</th><th></th></tr></thead><tbody>
+              ${rows.map((a) => `<tr><td>${who(a)}</td><td class="num">${m(a.commission)}</td><td class="num">${a.paid ? m(-a.paid) : '<span class="muted">-</span>'}</td><td class="num">${a.settled ? m(a.settled) : '<span class="muted">-</span>'}</td><td class="num"><b>${m(a.should)}</b></td><td class="num"><b>${m(a.has)}</b></td><td class="num">${tag(a)}</td></tr>`).join('')}</tbody></table></div>
+            <div class="m-list m-only">${rows.map((a) => `<div class="m-item"><div class="grow"><b>${esc(a.name)}</b><small>Orders ${m(a.commission)}${a.paid ? `, paid ${money(a.paid)}` : ''}${a.settled ? `, settled ${money(a.settled)}` : ''}<br>Should be ${m(a.should)}</small></div><div class="end"><b class="tnum">${m(a.has)}</b><div style="margin-top:6px">${tag(a)}</div></div></div>`).join('')}</div>`
+            : empty('wallet', 'No agent here', bal.agents.length ? 'Try removing a filter.' : 'Agents with commission show here.')}
+          <p class="small muted" style="margin:12px 2px 0">The wallet has pending and approved commission together, less what was paid. ${finance ? '' : 'This is also checked every night. A difference then shows in Errors.'}</p>
+          <div class="card bal-store"><div><b>In the shop now</b><p class="muted small">Write these down before a big change of the data, and compare them after it.</p></div>
+            <dl>${[['Agents', s.agents], ['With a leader', s.links], ['Orders', s.orders], ['Running plans', s.plans], ['All wallets', m(s.balance)]].map(([k, v]) => `<div><dt>${k}</dt><dd class="tnum">${v}</dd></div>`).join('')}</dl></div>`;
+      },
     };
     const csv = {
       pay: ['agents-to-pay', ['Agent', 'Code', 'District', 'Ready to pay', 'Approved for later', 'Payout day', 'Pending', 'Paid so far', 'Bank details'], (a) => [a.name, a.agent_code, a.district, a.stats.available, a.stats.soon, a.stats.soon_at, a.stats.pending, a.stats.paid, a.bank_details]],
@@ -3060,13 +3085,15 @@
       cost: ['missing-costs', ['Product', 'Plan', 'Price', 'Orders without cost', 'Orders waiting'], (c) => [c.product_name, c.plan_name, c.price, c.orders, c.waiting]],
       hist: ['payouts', ['Date', 'Agent', 'Code', 'Amount', 'Method', 'Reference', 'Note', 'Recorded by', 'Undone', 'Why undone'], (p) => [p.created_at, p.agent_name, p.agent_code, p.amount, p.method, p.ref, p.note, p.who, p.undone_at, p.undone_note]],
       book: ['commission-ledger', ['Line', 'Date', 'Agent', 'Code', 'What happened', 'Amount', 'Approved amount', 'Order', 'Part', 'Payout day', 'Reference', 'Note', 'By'], (x) => [x.id, x.at, x.agent_name, x.agent_code, LINE[x.kind][0], x.amount, x.kind === 'approve' ? x.base : '', x.order_no, x.role ? ROLE[x.role] : '', x.ready_at, x.ref, x.note, x.who]],
+      bal: ['balance-check', ['Checked', 'Agent', 'Code', 'Commission of orders', 'Paid out', 'Settled', 'Should be', 'Wallet has', 'Difference', 'What does not match'], (a) => [bal.at, a.name, a.agent_code, a.commission, a.paid, a.settled, a.should, a.has, a.diff,
+        bal.problems.filter((p) => p.agent_id === a.id).map((p) => `${p.order_no ? `Order ${p.order_no}` : `${p.kind === 'stray' ? 'Ledger line' : 'Payout'} ${p.at}`}: should be ${p.should}, ledger has ${p.has}`).join('; ')]],
     };
     const renderPay = () => {
       $('#payTabs').innerHTML = TABS.map(([k, l, n]) => `<button type="button" role="tab" aria-selected="${payTab === k}" class="chip ${payTab === k ? 'active' : ''}" data-tab="${k}">${l} <span class="count">${n}</span></button>`).join('');
       $('#payList').innerHTML = draw[payTab](dateSpan(pf.date, pf.date_from, pf.date_to));
       const sum = payTab === 'hist' ? `<span>Total <b>${money(shown.reduce((t, p) => t + (p.undone_at ? 0 : p.amount), 0))}</b></span>` : payTab === 'wait' ? `<span>Commission <b>${money(shown.reduce((t, o) => t + o.amount, 0))}</b></span>`
         : payTab === 'pay' ? `<span>Ready to pay <b>${money(total((w) => Math.max(0, w.available), shown))}</b></span>` : '';
-      $('#pfsum').innerHTML = shown.length ? `<div class="fsum"><span><b>${shown.length}</b> ${{ pay: 'agent', wait: 'order', check: 'order', cost: 'product', hist: 'payment', book: 'line' }[payTab]}${shown.length === 1 ? '' : 's'}</span>${sum}<span class="spacer"></span><button type="button" class="btn sm ghost" id="pcsv">${icon('download', 'sm')}Export CSV</button></div>` : '';
+      $('#pfsum').innerHTML = shown.length ? `<div class="fsum"><span><b>${shown.length}</b> ${{ pay: 'agent', wait: 'order', check: 'order', cost: 'product', hist: 'payment', book: 'line', bal: 'agent' }[payTab]}${shown.length === 1 ? '' : 's'}</span>${sum}<span class="spacer"></span><button type="button" class="btn sm ghost" id="pcsv">${icon('download', 'sm')}Export CSV</button></div>` : '';
     };
     const filters = () => {
       const dated = payTab === 'hist' || payTab === 'book';
@@ -3107,6 +3134,7 @@
     $('#payWrap').addEventListener('click', async (e) => {
       const hit = (k) => e.target.closest(`[data-${k}]`);
       if (hit('tab')) { payTab = hit('tab').dataset.tab; filters(); renderPay(); return; }
+      if (e.target.closest('#balAgain')) { TN.setBusy($('#balAgain'), true); shell.refresh(); return; }
       if (e.target.closest('#pcsv')) { const [name, head, row] = csv[payTab]; downloadCsv(`${name}-${ymd(new Date())}.csv`, head, shown.map(row)); return; }
       if (hit('review')) {
         const x = reviews.open.find((y) => y.order_id === Number(hit('review').dataset.review));
