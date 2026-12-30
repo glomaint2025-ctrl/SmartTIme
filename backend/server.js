@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { once } = require('node:events');
-const { db, tx, init, sqlTime, hashPassword, verifyPassword, newAgentCode, getSettings, ALL_TABLES, ROOT } = require('./src/db');
+const { db, tx, markSale, init, sqlTime, hashPassword, verifyPassword, newAgentCode, getSettings, ALL_TABLES, ROOT } = require('./src/db');
 const { listFiles, saveFile, removeFile, FILE_BASE, fileInfo, fileChunk, UPLOAD_DIR, storageWhere } = require('./src/storage');
 const { DISTRICTS, cleanDistrict, districtFromCity } = require('./src/districts');
 const gloma = require('./src/gloma');
@@ -586,6 +586,10 @@ route('POST', '/api/orders', { bodyLimit: 8 * 1024 * 1024 }, async ({ body, user
   };
   if (normPhone(customer.phone).length < 9) throw bad('Please enter a valid phone number');
   if (!isEmail(customer.email)) throw bad('Please enter a valid email. We send your order there.');
+  // 'none' = outside Sri Lanka. An order without a district is counted as Unknown in the reports.
+  const wants = str(c.district, { max: 40, name: 'District' });
+  const custDistrict = cleanDistrict(wants);
+  if (wants && wants !== 'none' && !custDistrict) throw bad('Please choose the district');
 
   agreed(body);
   // The answers to the checkout questions are kept with the order as lines of "question: answer".
@@ -668,6 +672,7 @@ route('POST', '/api/orders', { bodyLimit: 8 * 1024 * 1024 }, async ({ body, user
     }
     const insC = db.prepare('INSERT INTO order_commissions (order_id, agent_id, role, amount) VALUES (?,?,?,?)');
     for (const x of split) await insC.run(orderId, x.agent_id, x.role, x.amount);
+    await markSale(orderId, { district: custDistrict });
     if (code) await db.prepare('SELECT id FROM discounts WHERE code = ? FOR UPDATE').get(code); // the last use of a code is given once
     const off = code ? await discountOff(code, lines.map((x) => ({ product_id: x.p.id, amount: x.pr.price * x.q })), customer.phone) : 0;
     if (off) {
@@ -1585,7 +1590,7 @@ route('GET', '/api/admin/overview', { role: 'admin' }, async ({ query }) => {
   // Money (revenue, profit, sales charts) counts only orders whose payment is confirmed; the order count includes unpaid ones.
   const kpiSql = (cond) => (cond ? one(`SELECT COALESCE(SUM(CASE WHEN ${MONEY} THEN ${REV} END),0) rev,
       COALESCE(SUM(CASE WHEN ${MONEY} THEN ${PROFIT} END),0) profit,
-      COUNT(*) n, COALESCE(SUM(CASE WHEN ${MONEY} THEN ${COMM} END),0) comm FROM orders o WHERE o.status != 'cancelled' AND ${cond}`) : null);
+      COUNT(*) n, COUNT(*) FILTER (WHERE ${PAID}) won, COALESCE(SUM(CASE WHEN ${MONEY} THEN ${COMM} END),0) comm FROM orders o WHERE o.status != 'cancelled' AND ${cond}`) : null);
   // Daily points for the sparklines (monthly for "all time").
   const bucket = range === 'all' ? 'substr(o.created_at, 1, 7)' : 'substr(o.created_at, 1, 10)';
 
@@ -1651,6 +1656,9 @@ route('GET', '/api/admin/overview', { role: 'admin' }, async ({ query }) => {
     one(TO_APPROVE),
   ]);
 
+  // The network: districts with active people, active people of each level, and leads whose protected days are over.
+  const net = await db.prepare(`SELECT COUNT(DISTINCT NULLIF(district, '')) districts, COUNT(*) FILTER (WHERE level = 1) managers, COUNT(*) FILTER (WHERE level = 2) leaders, COUNT(*) FILTER (WHERE level = 3) partners,
+    (SELECT COUNT(*) FROM leads WHERE status = 'open' AND protected_until <= ?) late_leads FROM users WHERE role = 'agent' AND status = 'active'`).get(localNow());
   const lowKeys = keysRunningOut(autoPlans, counts);
   const byStatus = {};
   for (const r of statusRows) byStatus[r.status] = r.n;
@@ -1670,7 +1678,7 @@ route('GET', '/api/admin/overview', { role: 'admin' }, async ({ query }) => {
   }
   const pct = (a, b) => (b == null ? null : b === 0 ? (a > 0 ? 100 : 0) : Math.round(((a - b) / b) * 100));
   const dash = {
-    range, label: R.label, days: R.days,
+    range, label: R.label, days: R.days, network: { ...net, sales: cur.won },
     kpis: {
       revenue: { value: cur.rev, change: prev && pct(cur.rev, prev.rev) },
       profit: { value: cur.profit, change: prev && pct(cur.profit, prev.profit) },
@@ -1700,7 +1708,8 @@ route('GET', '/api/admin/reports', { role: 'admin' }, async ({ query }) => {
   if (from && to && from > to) [from, to] = [to, from];
   await tx(() => startPlans());
   await syncLedger();
-  return await reports.build({ from, to, today: localNow().slice(0, 10), money: MONEY, cost: COST });
+  const ts = await teamSettings();
+  return await reports.build({ from, to, today: localNow().slice(0, 10), money: MONEY, cost: COST, cap: { leaders: ts.l1, partners: ts.l1 * ts.l2 } });
 });
 
 // ---------------------------------------------------------------- admin: products
@@ -2603,6 +2612,7 @@ async function renewalOrder(sub, n, amount, { note = '', at = localNow(), fromTo
   await db.prepare(`INSERT INTO order_items (order_id, product_id, plan_id, product_name, plan_name, image, icon, type, delivery_mode, qty, unit_price, unit_cost, cost_free, cost_units, unit_commission, billing)
     VALUES (?,?,?,?,?,?,?,?,'manual',1,?,?,?,?,?,?)`).run(id, sub.product_id, sub.plan_id, sub.product_name, subs.planLabel(sub, n), item.image, item.icon, item.type, amount, cost, free, sub.qty * n, total, sub.billing);
   await saveSplit(id, split);
+  await markSale(id, { from: sub });
   const next = await planPaid(sub, n, id, Math.round(amount / n), fromToday, at.slice(0, 10));
   return { id, order_no: no, commission: total, next };
 }
@@ -2669,6 +2679,7 @@ async function changeOrder(sub, p, { now, amount, note = '', at = localNow() }) 
     await db.prepare(`INSERT INTO order_items (order_id, product_id, plan_id, product_name, plan_name, image, icon, type, delivery_mode, qty, unit_price, unit_cost, cost_free, unit_commission, billing)
       VALUES (?,?,?,?,?,?,?,?,'manual',1,?,?,?,?,?)`).run(id, sub.product_id, p.known ? p.id : null, sub.product_name, `${oldName} → ${newName}`, item.image, item.icon, item.type, amount, p.cost, p.known && !p.cost ? 1 : 0, total, sub.billing);
     await saveSplit(id, split);
+    await markSale(id, { from: sub });
     await syncLedger(id);
     order = { id, order_no: no, commission: total };
   }
@@ -2898,6 +2909,20 @@ route('PUT', '/api/admin/orders/:id/assign', { role: 'admin' }, async ({ params,
   await log({ kind: 'orders', what: `${to ? 'Assigned' : 'Unassigned'} order ${o.order_no}`, old: o.assigned_name || 'Nobody', now: to ? to.name : 'Nobody' });
   const sent = to && to.id !== user.id ? await assignedEmail(o, to, user.name) : { sent: false };
   return { ok: true, assigned_name: to ? to.name : '', emailed: sent.sent, email_error: sent.error || '' };
+});
+// Correct the district of the customer. Renewals of the same order that came after it are corrected too; the ones before stay.
+route('PUT', '/api/admin/orders/:id/district', { role: 'admin' }, async ({ params, body, log }) => {
+  const to = cleanDistrict(body.district);
+  if (body.district && !to) throw bad('Please choose the district');
+  const { o, more } = await tx(async () => {
+    const row = await db.prepare('SELECT o.id, o.order_no, o.customer_district, COALESCE(s.order_id, o.id) AS root FROM orders o LEFT JOIN subs s ON s.id = o.sub_id WHERE o.id = ?').get(Number(params.id));
+    if (!row) throw new HttpError(404, 'Order not found');
+    if (row.customer_district === to) return { o: row, more: 0 };
+    const n = (await db.prepare('UPDATE orders SET customer_district = ? WHERE id = ? OR (id > ? AND sub_id IN (SELECT id FROM subs WHERE order_id = ?))').run(to, row.id, row.id, row.root)).changes;
+    return { o: row, more: n - 1 };
+  });
+  if (o.customer_district !== to) await log({ kind: 'orders', what: `Changed the customer's district of ${o.order_no}${more ? ` and ${more} ${more === 1 ? 'renewal' : 'renewals'}` : ''}`, old: o.customer_district || 'Unknown', now: to || 'Unknown' });
+  return { ok: true, district: to, renewals: more };
 });
 // Give money back to the customer: all of it or a part. The commission goes back by the same part. If an agent was already paid,
 // their balance goes below zero and their next commission fills it up. The admin sends the money at the bank; this records it.
@@ -3465,35 +3490,50 @@ route('PUT', '/api/admin/agents/:id', { role: 'admin' }, async ({ body, params, 
 // What the map shows, by the active people who live there: many = 51 or more, more = 21 to 50, few = 1 to 20,
 // pending = nobody yet but applications wait, vacant = nobody. A district is never full: it can always take one more.
 const districtState = (d) => (d.active > 50 ? 'many' : d.active > 20 ? 'more' : d.active ? 'few' : d.pending ? 'pending' : 'vacant');
-// Sales are paid orders of agents in that district, in the chosen dates. Commission to pay is everything earned and not paid yet.
+// buy_orders and buy_sales are the paid orders of customers in that district (saved with the order), whoever sold them and wherever the seller lives.
+// meetings are the ones at a place in that district. team = only that manager's team, product = only sales and plans of that product.
+// orders and sales are paid orders of agents who live in that district, in the chosen dates. Commission to pay is everything earned and not paid yet.
 // Plans are the monthly and yearly plans that run now, whatever the dates; monthly = what they bring in a month (a yearly plan counts as one twelfth, as in Reports).
 async function districtData(query) {
   const [from, to] = ['from', 'to'].map((k) => (isDay(query.get(k)) ? query.get(k) : ''));
+  const [team, product] = ['team', 'product'].map((k) => (/^\d{1,9}$/.test(query.get(k) || '') ? Number(query.get(k)) : 0));
   await tx(() => startPlans());
-  const [people, ts, sales, running] = await Promise.all([
+  const DAY = 'substr(COALESCE(o.paid_at, o.created_at), 1, 10)';
+  // The part of one product in an order goes by the price of its lines, as in Reports.
+  const part = product ? `ROUND(${REV} * COALESCE((SELECT SUM(i.qty * i.unit_price) FILTER (WHERE i.product_id = ${product})::float8 / NULLIF(SUM(i.qty * i.unit_price), 0) FROM order_items i WHERE i.order_id = o.id), 0))::int` : REV;
+  let [everyone, ts, sold, running, meets, products] = await Promise.all([
     db.prepare(`SELECT u.id, u.name, u.agent_code, u.level, u.status, u.district, u.created_at, u.parent_id, u.want_level, u.work_districts, p.name parent, p.district parent_district
       FROM users u LEFT JOIN users p ON p.id = u.parent_id WHERE u.role = 'agent' ORDER BY u.level, u.name`).all(),
     teamSettings(),
-    db.prepare(`SELECT o.agent_id id, COUNT(*) n, SUM(${REV}) s FROM orders o WHERE ${PAID} AND o.agent_id IS NOT NULL
-      AND (? = '' OR substr(o.created_at, 1, 10) >= ?) AND (? = '' OR substr(o.created_at, 1, 10) <= ?) GROUP BY o.agent_id`).all(from, from, to, to),
+    db.prepare(`SELECT o.agent_id, o.customer_district AS district, o.team, ${part} AS s FROM orders o WHERE ${PAID} AND (? = '' OR ${DAY} >= ?) AND (? = '' OR ${DAY} <= ?)
+      ${product ? `AND EXISTS (SELECT 1 FROM order_items i WHERE i.order_id = o.id AND i.product_id = ${product})` : ''}`).all(from, from, to, to),
     db.prepare(`SELECT seller_id id, COUNT(*) n, COUNT(*) FILTER (WHERE next_at < ?) late, SUM(price / (CASE billing WHEN 'year' THEN 12.0 ELSE 1.0 END))::float8 m
-      FROM subs WHERE status = 'active' GROUP BY seller_id`).all(localNow().slice(0, 10)),
+      FROM subs WHERE status = 'active' ${product ? `AND product_id = ${product}` : ''} GROUP BY seller_id`).all(localNow().slice(0, 10)),
+    db.prepare(`SELECT m.id, m.district, m.at, m.status, l.business, l.product_name AS product, l.owner_id, u.name AS owner FROM meetings m JOIN leads l ON l.id = m.lead_id JOIN users u ON u.id = l.owner_id
+      WHERE m.online = 0 AND m.status <> 'cancelled' AND (? = '' OR substr(m.at, 1, 10) >= ?) AND (? = '' OR substr(m.at, 1, 10) <= ?) ${product ? `AND l.product_id = ${product}` : ''} ORDER BY m.at DESC`).all(from, from, to, to),
+    db.prepare('SELECT id, name FROM products ORDER BY active DESC, name').all(),
   ]);
-  const money = await agentStatsMany(people.map((x) => x.id));
-  const S = new Map(sales.map((x) => [x.id, x]));
+  const money = await agentStatsMany(everyone.map((x) => x.id));
+  const topOf = (o) => (pj(o.team, []).at(-1) || {}).id || 0; // the manager on the day of the sale
+  if (team) sold = sold.filter((o) => topOf(o) === team);
+  const S = new Map();
+  const buys = new Map();
+  for (const o of sold) for (const [map, k] of [[S, o.agent_id], [buys, o.district]]) { const x = map.get(k) || { n: 0, s: 0 }; x.n++; x.s += o.s; map.set(k, x); }
   const R = new Map(running.map((x) => [x.id, x]));
   const cap = { agents: ts.l1, partners: ts.l1 * ts.l2 }; // of one manager's team
   // Each person's team = the manager at the top of it. Its people can live in any district.
-  const P = new Map(people.map((x) => [x.id, x]));
+  const P = new Map(everyone.map((x) => [x.id, x]));
   const up = (x) => P.get(x.parent_id);
-  for (const x of people) { x.team = 0; x.kids = 0; }
-  for (const x of people) {
+  for (const x of everyone) { x.team = 0; x.kids = 0; }
+  for (const x of everyone) {
     let t = x;
     while (up(t)) { t = up(t); if (x.status === 'active') t.team++; }
     x.top = t.id;
     x.top_name = t.name;
     if (up(x) && x.status !== 'suspended') up(x).kids++;
   }
+  const people = team ? everyone.filter((x) => x.top === team) : everyone;
+  if (team) meets = meets.filter((m) => P.get(m.owner_id)?.top === team);
   // Suspended leaders who still have people under them: nobody new can join there until somebody takes their place.
   const leaderless = people.filter((x) => x.status === 'suspended' && x.kids).map((x) => ({ id: x.id, name: x.name, level: x.level, district: x.district, team: x.team, waiting: x.kids }));
   for (const x of people) Object.assign(x, { orders: S.get(x.id)?.n || 0, sales: S.get(x.id)?.s || 0, owed: Math.max(0, money.get(x.id)?.balance || 0),
@@ -3504,21 +3544,23 @@ async function districtData(query) {
     const sum = (k) => all.reduce((t, x) => t + x[k], 0);
     const managers = all.filter((x) => x.level === 1 && x.status === 'active').map((x) => ({ id: x.id, name: x.name, code: x.agent_code }));
     const d = { name, managers: managers.length, manager: managers, agents: on(2), partners: on(3), pending: all.filter((x) => x.status === 'pending').length,
-      active: all.filter((x) => x.status === 'active').length, suspended: all.filter((x) => x.status === 'suspended').length, orders: sum('orders'), sales: sum('sales'), owed: sum('owed'), plans: sum('plans'), late: sum('late'), monthly: Math.round(sum('monthly')) };
+      active: all.filter((x) => x.status === 'active').length, suspended: all.filter((x) => x.status === 'suspended').length, orders: sum('orders'), sales: sum('sales'), owed: sum('owed'), plans: sum('plans'), late: sum('late'), monthly: Math.round(sum('monthly')),
+      buy_orders: buys.get(name)?.n || 0, buy_sales: buys.get(name)?.s || 0, meetings: meets.filter((m) => m.district === name).length };
     return { ...d, state: name ? districtState(d) : '' };
   });
   for (const x of people) x.monthly = Math.round(x.monthly);
-  return { people, cap, districts, leaderless, direct: R.get(null)?.n || 0 }; // direct = running plans that no agent sold
+  return { people, cap, districts, leaderless, meets, products, teams: everyone.filter((x) => x.level === 1 && (x.status !== 'pending')).map((x) => ({ id: x.id, name: x.name, code: x.agent_code })),
+    direct: team ? 0 : R.get(null)?.n || 0 }; // direct = running plans that no agent sold
 }
 route('GET', '/api/admin/districts', { role: 'admin' }, async ({ query }) => {
-  const { cap, districts, direct, leaderless } = await districtData(query);
-  return { cap, direct, leaderless, districts: districts.filter((d) => d.name), unknown: districts.find((d) => !d.name) };
+  const { cap, districts, direct, leaderless, products, teams } = await districtData(query);
+  return { cap, direct, leaderless, products, teams, districts: districts.filter((d) => d.name), unknown: districts.find((d) => !d.name) };
 });
 route('GET', '/api/admin/districts/:name', { role: 'admin' }, async ({ params, query }) => {
   const name = params.name === 'none' ? '' : cleanDistrict(decodeURIComponent(params.name));
   if (!name && params.name !== 'none') throw new HttpError(404, 'District not found');
-  const { people, cap, districts } = await districtData(query);
-  return { cap, ...districts.find((d) => d.name === name), people: people.filter((x) => (x.district || '') === name),
+  const { people, cap, districts, meets } = await districtData(query);
+  return { cap, ...districts.find((d) => d.name === name), meets: meets.filter((m) => m.district === name).slice(0, 20), people: people.filter((x) => (x.district || '') === name),
     // Active people of other districts who also work here. They are not in the count.
     also: !name ? [] : people.filter((x) => x.status === 'active' && x.district !== name && pj(x.work_districts, []).includes(name)).map((x) => ({ id: x.id, name: x.name, agent_code: x.agent_code, level: x.level, district: x.district })) };
 });

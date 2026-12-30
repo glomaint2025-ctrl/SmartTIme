@@ -420,6 +420,14 @@ CREATE TABLE IF NOT EXISTS agent_notes (
 );
 CREATE INDEX IF NOT EXISTS idx_agent_notes ON agent_notes (user_id, id);
 ALTER TABLE agent_notes ENABLE ROW LEVEL SECURITY`;
+// Where the customer of an order is ('' = not known), and who sold it with their leaders on that day: [{id, name, level}, ...], the seller first.
+// Both stay as they were on the day of the sale, also when somebody moves later. Orders from before get the team of the day this was added.
+const SALE_TEAM = `UPDATE orders o SET team = (SELECT json_agg(json_build_object('id', x.id, 'name', x.name, 'level', x.level) ORDER BY x.n)::text
+    FROM (VALUES (1, a.id, a.name, a.level), (2, p.id, p.name, p.level), (3, g.id, g.name, g.level)) x (n, id, name, level) WHERE x.id IS NOT NULL)
+  FROM users a LEFT JOIN users p ON p.id = a.parent_id LEFT JOIN users g ON g.id = p.parent_id WHERE a.id = o.agent_id AND o.team = ''`;
+const ADD_PLACE = `ALTER TABLE orders ADD COLUMN IF NOT EXISTS customer_district TEXT NOT NULL DEFAULT '';
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS team TEXT NOT NULL DEFAULT '';
+${SALE_TEAM}`;
 // Customer leads (backend/src/leads.js): a business somebody talks to about one product. status is open, review (looks like another one), won or lost.
 // biz_key and phone_key are the name and the number in one form. Only one open lead for the same business, number and product.
 const ADD_LEADS = `CREATE TABLE IF NOT EXISTS leads (
@@ -772,6 +780,7 @@ ${ADD_PROBLEMS};
 ${ADD_WISH};
 ${ADD_APPLICANTS};
 ${ADD_LEADS};
+${ADD_PLACE};
 ${ADD_SECURITY}`;
 const TABLES = ['users', 'sessions', 'categories', 'products', 'plans', 'agent_overrides', 'orders', 'order_items', 'license_keys', 'payouts', 'settings', 'order_commissions', 'files', 'password_tokens', 'conversations', 'messages', 'message_reads', 'tries', 'audit_log', 'phone_codes', 'refunds', 'ledger', 'subs', 'materials', 'material_done'];
 // Every table of the shop, in the order they are made. Read from the schema itself, so a backup can't forget a new one.
@@ -906,6 +915,7 @@ function init() {
         try { await query('SELECT 1 FROM problems LIMIT 1'); } catch (e) { if (e.code !== '42P01') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_PROBLEMS}`); }
         try { await query('SELECT 1 FROM agent_notes LIMIT 1'); } catch (e) { if (e.code !== '42P01') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_APPLICANTS}`); }
         try { await query('SELECT 1 FROM meetings LIMIT 1'); } catch (e) { if (e.code !== '42P01') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_LEADS}`); }
+        try { await query('SELECT customer_district, team FROM orders LIMIT 1'); } catch (e) { if (e.code !== '42703') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_PLACE}`); }
       }
     }
     if (!ready) {
@@ -1070,4 +1080,13 @@ async function seed() {
   console.log(`\n  First run: the admin login was written to ${file}\n`);
 }
 
-module.exports = { db, tx, init, close, query, sqlTime, TABLES, SCHEMA, ALL_TABLES, ownClient, LEDGER_FILL, hashPassword, verifyPassword, newAgentCode, getSettings, defaultSettings, ROOT, DATA_DIR };
+// Save the place and the team with a new order. from = an order of the same plan: a renewal belongs to the same team, and to the place the customer has now.
+async function markSale(id, { district = '', from = null } = {}) {
+  if (from) {
+    await db.prepare(`UPDATE orders SET team = f.team, customer_district = f.customer_district FROM (SELECT (SELECT team FROM orders WHERE id = ?) AS team,
+      (SELECT customer_district FROM orders WHERE id = ? OR (sub_id = ? AND id <> ?) ORDER BY id DESC LIMIT 1) AS customer_district) f WHERE orders.id = ?`).run(from.order_id, from.order_id, from.id, id, id);
+  } else await db.prepare('UPDATE orders SET customer_district = ? WHERE id = ?').run(district, id);
+  await db.prepare(`${SALE_TEAM} AND o.id = ?`).run(id);
+}
+
+module.exports = { markSale, db, tx, init, close, query, sqlTime, TABLES, SCHEMA, ALL_TABLES, ownClient, LEDGER_FILL, hashPassword, verifyPassword, newAgentCode, getSettings, defaultSettings, ROOT, DATA_DIR };

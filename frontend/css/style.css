@@ -2713,3 +2713,8 @@ html[data-test-site]:not(:has(.test-strip)) body::before { content: 'Test site, 
 .ld-meet { display: flex; align-items: flex-start; gap: 12px; padding: 12px 0; border-top: 1px solid var(--line); } .ld-meet:first-child { border-top: 0; padding-top: 0; } .ld-meet .grow { flex: 1; min-width: 0; overflow-wrap: anywhere; } .ld-meet p { margin: 4px 0 0; white-space: pre-wrap; } .ld-meet .btn { flex: none; }
 .ld-note { max-width: 70ch; } .ld-cards { max-width: 820px; } .ld-cards .m-item .end { flex: none; } .ld-cards p { margin: 4px 0 0; }
 @media (max-width: 480px) { #ld .pl-actions .grow { display: none; } #ld #ldSave, #ld .pl-actions [data-do=accept], #ld .pl-actions [data-do=extend] { flex: 1 0 100%; } .ld-meet { flex-wrap: wrap; } }
+/* Dashboard: the network in one row. Map: customers and people apart. */
+.ov-net { margin-top: 14px; } .ov-net dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 16px 20px; margin: 0; } .ov-net dt { color: var(--ink-3); font-size: 13px; line-height: 1.35; } .ov-net dd { margin: 4px 0 0; font-size: 20px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.ov-net dl > div { display: flex; flex-direction: column; justify-content: space-between; } .ov-net dd small { color: var(--ink-3); font-weight: 500; font-size: 14px; } .ov-net dd a { color: inherit; } .ov-net .hot { color: var(--warn); }
+#dsSide .ds-facts { margin: 8px 0 0; } #dsSide .ds-facts + h4 { margin-top: 26px; }
+@media (max-width: 480px) { .modal-foot { flex-wrap: wrap; } } /* three buttons do not fit in one row of a phone */

@@ -420,6 +420,10 @@
         ${kpi('Customers', String(o.total_customers), null, 'users', 'accent', [], 'var(--chart-2)', '', 'all time', '')}
         ${kpi('Active agents', String(o.active_agents), null, 'users', 'brand', [], 'var(--brand)', '', 'currently active', '')}
       </div>
+      <section class="panel ov-net"><div class="panel-head"><h3>Your network</h3><a href="#districts" class="link-arrow">Open the map ${icon('arrowRight', 'sm')}</a></div>
+        <dl>${[['Districts with people', `${d.network.districts} <small>/ 25</small>`], ['Managers', d.network.managers], ['Team Leaders', d.network.leaders], ['Sales Partners', d.network.partners],
+          ['Leads past their days', d.network.late_leads, '#leads', d.network.late_leads], [`Paid orders, ${esc(d.label)}`, d.network.sales], ['Commission to pay', money(o.commission_owed), '#payouts']]
+          .map(([k, v, href, hot]) => `<div><dt>${k}</dt><dd${hot ? ' class="hot"' : ''}>${href ? `<a href="${href}">${v}</a>` : v}</dd></div>`).join('')}</dl></section>
       <div class="ov-grid g-dashboard">
         <section class="panel"><div class="panel-head"><h3>Sales overview</h3><div class="legend"><span><i style="background:var(--brand)"></i>Revenue</span><span><i style="background:var(--chart-2)"></i>Profit</span></div></div>${lineHtml}</section>
         <section class="panel"><div class="panel-head"><h3>Top products</h3><a href="#products" class="link-arrow">View all ${icon('arrowRight', 'sm')}</a></div>${topProductsHtml}</section>
@@ -495,7 +499,7 @@
     // Everything except the status tabs (so the tab counts show what each tab would hold).
     const passes = (o) => {
       const s = q.trim().toLowerCase();
-      if (s && !`${o.order_no} ${o.customer_name} ${o.phone} ${o.email} ${o.agent_name || ''} ${o.agent_code || ''} ${o.assigned_name || ''}`.toLowerCase().includes(s)) return false;
+      if (s && !`${o.order_no} ${o.customer_name} ${o.phone} ${o.email} ${o.customer_district} ${o.agent_name || ''} ${o.agent_code || ''} ${o.assigned_name || ''}`.toLowerCase().includes(s)) return false;
       if (!inSpan(o.created_at, span)) return false;
       if (fs.to && (fs.to === 'none' ? o.assigned_to || o.status === 'cancelled' : String(o.assigned_to) !== fs.to)) return false;
       if (fs.pay && (fs.pay === 'renewal') !== !!o.sub_id) return false;
@@ -770,6 +774,8 @@
               <div class="stack small"><div><b>${esc(o.customer_name)}</b></div>
               <div>${icon('phoneCall', 'sm')} <a href="tel:${esc(o.phone)}">${esc(o.phone)}</a></div>
               <div>${icon('receipt', 'sm')} <a href="mailto:${esc(o.email)}">${esc(o.email)}</a></div></div>
+              <label class="field" style="margin-top:12px"><span>District</span><select class="select" id="cdi"><option value="">Unknown</option>${TN.DISTRICTS.map((d) => `<option ${d === o.customer_district ? 'selected' : ''}>${esc(d)}</option>`).join('')}</select></label>
+              <p class="small muted" style="margin:6px 0 0">For the reports. The agent and the commission do not change.</p>
               <div class="row wrap-row" style="margin-top:12px">
                 <a class="btn sm brand" target="_blank" rel="noopener" href="https://wa.me/${waPhone(o.phone)}?text=${encodeURIComponent(waText)}">${icon('whatsapp', 'sm')}WhatsApp order link</a>
                 <button class="btn sm ghost" data-copy-link>${icon('link', 'sm')}Copy order link</button></div></div>
@@ -790,6 +796,16 @@
           else toast(r.assigned_name ? `Assigned to ${r.assigned_name}${r.emailed ? '. They were emailed' : ''}` : 'Nobody is assigned now');
           render();
         } catch (ex) { s.value = o.assigned_to || ''; toast(ex.message, 'error'); }
+        s.disabled = false;
+      };
+      $('#cdi', m.el).onchange = async (e) => {
+        const s = e.currentTarget;
+        s.disabled = true;
+        try {
+          const r = await api(`/api/admin/orders/${o.id}/district`, { method: 'PUT', body: { district: s.value } });
+          o.customer_district = r.district;
+          toast(r.renewals ? `Saved, also for ${r.renewals} later ${r.renewals === 1 ? 'renewal' : 'renewals'}` : 'District saved');
+        } catch (ex) { s.value = o.customer_district; toast(ex.message, 'error'); }
         s.disabled = false;
       };
       $('[data-copy-link]', m.el).onclick = () => TN.copyText(fullLink);
@@ -814,8 +830,8 @@
     $('#fsum').addEventListener('click', (e) => {
       if (!e.target.closest('#csv')) return;
       downloadCsv(`orders-${ymd(new Date())}.csv`,
-        ['Order', 'Date', 'Status', 'Customer', 'Phone', 'Email', 'Agent', 'Agent code', "Agent's district", 'Assigned to', 'Items', 'Discount', 'Discount code', 'Total', 'Given back', 'Cost', 'Commission', 'Profit'],
-        shown.map((o) => [o.order_no, o.created_at, TN.STATUS_LABEL[o.status] || o.status, o.customer_name, o.phone, o.email, o.agent_name || 'Direct', o.agent_code || '', o.agent_district || '', o.assigned_name || '',
+        ['Order', 'Date', 'Status', 'Customer', 'Phone', 'Email', "Customer's district", 'Agent', 'Agent code', "Agent's district", 'Assigned to', 'Items', 'Discount', 'Discount code', 'Total', 'Given back', 'Cost', 'Commission', 'Profit'],
+        shown.map((o) => [o.order_no, o.created_at, TN.STATUS_LABEL[o.status] || o.status, o.customer_name, o.phone, o.email, o.customer_district || 'Unknown', o.agent_name || 'Direct', o.agent_code || '', o.agent_district || '', o.assigned_name || '',
           o.items.map((i) => `${i.product_name} (${i.plan_name}) x${i.qty}`).join('; '), o.discount, o.discount_code, o.total, o.refunded, o.cost, o.total_commission - o.comm_back, o.status === 'cancelled' ? 0 : o.profit]));
     });
     // Coming from the top search or the dashboard: show all orders matching it, and open it if it is one order.

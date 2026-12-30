@@ -1,6 +1,7 @@
 /* Admin -> Districts: the map of the 25 districts, and the team of each one.
    admin.js calls TN.districts({ shell, dateSpan, datePresets, openAgent, approve }) once and gets { view }.
    The colours are worked out by the server from the agents in the database (districtState in server.js).
+   Sales to customers count where the customer is, whoever sold them. Meetings count where they were.
    A person counts in the district where they live. Their team can have people of other districts. */
 (function () {
   'use strict';
@@ -19,20 +20,24 @@
       let open = '';
       let state = '';
       let when = '';
+      let product = '';
+      let team = '';
       let data = null;
       let turn = 0;
       el.innerHTML = `<div class="ds-stats" id="dsStats"></div>
         <div class="ds-filters">
           <label><span class="sr-only">District</span><select class="select" id="dsName"><option value="">All districts</option>${TN.DISTRICTS.map((d) => `<option>${esc(d)}</option>`).join('')}</select></label>
           <label><span class="sr-only">Status</span><select class="select" id="dsState"><option value="">Any status</option>${Object.entries(STATE).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select></label>
-          <label><span class="sr-only">Sales dates</span><select class="select" id="dsWhen">${datePresets().filter(([k]) => k !== 'custom').map(([k, v]) => `<option value="${k}">${k ? `Sales: ${v.toLowerCase()}` : 'Sales: all time'}</option>`).join('')}</select></label></div>
+          <label><span class="sr-only">Sales dates</span><select class="select" id="dsWhen">${datePresets().filter(([k]) => k !== 'custom').map(([k, v]) => `<option value="${k}">${k ? `Sales: ${v.toLowerCase()}` : 'Sales: all time'}</option>`).join('')}</select></label>
+          <label><span class="sr-only">Product</span><select class="select" id="dsProduct"><option value="">All products</option></select></label>
+          <label><span class="sr-only">Team</span><select class="select" id="dsTeam"><option value="">All teams</option></select></label></div>
         <div class="ds-grid"><section class="card ds-map" aria-label="Map of districts"><div id="dsMap"></div>
             <p class="small muted" style="margin:12px 0 0">Active people who live in each district</p>
             <div class="ds-key">${Object.keys(STATE).map(pill).join('')}</div>
             <p class="small muted" style="margin:10px 0 0">Map: Survey Department of Sri Lanka / OCHA, CC BY-IGO, simplified.</p></section>
           <section class="card" id="dsSide" aria-live="polite"><div class="skel" style="height:320px;border-radius:14px"></div></section></div>`;
 
-      const span = () => { const s = dateSpan(when); return s ? `?from=${s.from || ''}&to=${s.to || ''}` : ''; };
+      const span = () => { const s = dateSpan(when) || {}; return `?from=${s.from || ''}&to=${s.to || ''}&product=${product}&team=${team}`; };
       const M = TN.DISTRICT_MAP;
       $('#dsMap').innerHTML = `<svg viewBox="${M.box}" role="group" aria-label="Sri Lanka, 25 districts">${TN.DISTRICTS.map((d) => `<path d="${M.paths[d]}" data-d="${esc(d)}" tabindex="0" role="button"><title>${esc(d)}</title></path>`).join('')}<path class="ds-ring" id="dsRing" d=""/>
         ${TN.DISTRICTS.map((d) => `<text x="${M.at[d][0]}" y="${M.at[d][1]}" data-t="${esc(d)}">${d.split(' ').map((w, i) => `<tspan x="${M.at[d][0]}" dy="${i ? 13 : 0}">${esc(w)}</tspan>`).join('')}<tspan class="ds-count" x="${M.at[d][0]}" dy="13"></tspan></text>`).join('')}</svg>`;
@@ -70,9 +75,10 @@
           ${data.leaderless.map((x) => `<div class="ds-warn">${icon('users', 'sm')}<span><b>${esc(x.name)}</b> (${esc(ROLE[x.level])}) is suspended. ${plural(x.waiting, 'person', 'people')} under them ${x.waiting === 1 ? 'has' : 'have'} no active leader, and nobody new can join there.
             <button type="button" class="btn sm" data-next="${x.id}">Choose who takes the place</button></span></div>`).join('')}
           ${lost ? `<button type="button" class="ds-warn" data-open="none">${icon('pin', 'sm')}<span>${plural(lost, 'agent has', 'agents have')} no district, so the map does not count them.</span></button>` : ''}
+          ${data.unknown.buy_orders ? `<p class="small muted" style="margin:0 0 10px">${plural(data.unknown.buy_orders, 'paid order has', 'paid orders have')} no customer district: ${money(data.unknown.buy_sales)}. You can choose it in the order.</p>` : ''}
           ${rows.length ? `<div class="ds-list">${rows.map((d) => `<button type="button" class="ds-row" data-open="${esc(d.name)}"><span class="ds-who"><b>${esc(d.name)}</b><small>${d.managers > 1 ? `${d.managers} managers` : d.managers ? `Manager: ${esc(d.manager[0].name)}` : 'No manager lives here'}${d.pending ? ` · ${d.pending} waiting` : ''}</small>${d.plans ? `<small>${running(d)}</small>` : ''}</span>
             <span class="ds-num"><b>${d.agents}</b><small>leaders</small></span><span class="ds-num"><b>${d.partners}</b><small>partners</small></span>
-            <span class="ds-num wide"><b>${money(d.sales)}</b><small>sales</small></span>${pill(d.state)}</button>`).join('')}</div>` : '<p class="muted">No district has this status.</p>'}`;
+            <span class="ds-num wide"><b>${money(d.buy_sales)}</b><small>bought here</small></span>${pill(d.state)}</button>`).join('')}</div>` : '<p class="muted">No district has this status.</p>'}`;
       }
       async function drawOne(name) {
         const me = ++turn;
@@ -99,12 +105,16 @@
         $('#dsSide').innerHTML = `<button type="button" class="btn sm ghost" data-open="" style="margin-bottom:14px">${icon('arrowLeft', 'sm')}All districts</button>
           <div class="card-title"><h3>${name === 'none' ? 'No district' : esc(name)}</h3>${d.state ? `<span class="ds-pill"><i class="ds-${d.state}"></i>${plural(d.active, 'active person', 'active people')}</span>` : ''}</div>
           ${name === 'none' ? '<p class="muted">Open each person and choose their district.</p>' : ''}
+          <h4>Customers here</h4>
+          <dl class="ds-facts"><div><dt>${name === 'none' ? 'Sales, district unknown' : 'Sales to customers here'}</dt><dd>${money(d.buy_sales)}</dd></div><div><dt>Paid orders</dt><dd>${d.buy_orders}</dd></div>${name === 'none' ? '' : `<div><dt>Meetings here</dt><dd>${d.meetings}</dd></div>`}</dl>
+          <h4>People who live here</h4>
           <dl class="ds-facts"><div><dt>Managers</dt><dd>${d.managers}</dd></div><div><dt>Team Leaders</dt><dd>${d.agents}</dd></div><div><dt>Sales Partners</dt><dd>${d.partners}</dd></div></dl>
-          <dl class="ds-facts"><div><dt>Sales</dt><dd>${money(d.sales)}</dd></div><div><dt>Paid orders</dt><dd>${d.orders}</dd></div><div><dt>Commission to pay</dt><dd>${money(d.owed)}</dd></div>
+          <dl class="ds-facts"><div><dt>What they sold</dt><dd>${money(d.sales)}</dd></div><div><dt>Their paid orders</dt><dd>${d.orders}</dd></div><div><dt>Commission to pay</dt><dd>${money(d.owed)}</dd></div>
             <div><dt>Running plans</dt><dd>${d.plans}${d.late ? ` <small class="ds-late">${d.late} overdue</small>` : ''}</dd></div><div><dt>Income every month</dt><dd>${money(d.monthly)}</dd></div></dl>
           ${waiting.length ? `<h4>Applications <span class="count">${waiting.length}</span></h4>${waiting.map((p) => `<div class="ds-person"><span class="avatar lv-${p.level}">${esc(TN.initials(p.name))}</span>
             <span class="ds-who"><b>${esc(p.name)}</b><small>${p.parent ? `Asked by ${esc(p.parent)}` : p.want_level ? `Wants to be a ${ROLE[p.want_level]}` : 'Applied on the site'} · ${TN.timeAgo(p.created_at)}</small></span><button type="button" class="btn sm primary" data-approve="${p.id}">Approve</button></div>`).join('')}` : ''}
           ${teams.length ? teams.map((t) => `<h4>Team of ${esc(t.name)} <span class="count">${t.people.length}</span></h4>${t.people.map(person).join('')}`).join('') : '<p class="muted">Nobody here yet.</p>'}
+          ${d.meets.length ? `<h4>Meetings here <span class="count">${d.meetings}</span></h4>${d.meets.map((m) => `<div class="ds-person"><span class="ds-who"><b>${esc(m.business)}</b><small>${esc(m.product)} · ${esc(m.owner)}</small></span><span class="ds-num wide"><b>${TN.fmtDate(`${m.at}:00`, true)}</b><small>${m.status === 'done' ? 'Done' : 'Planned'}</small></span></div>`).join('')}` : ''}
           ${d.also && d.also.length ? `<h4>Also work here <span class="count">${d.also.length}</span></h4><p class="small muted" style="margin:0 0 6px">They live in another district, so they are not in the count.</p>${d.also.map((p) => `<div class="ds-person"><button type="button" class="ds-link" data-code="${esc(p.agent_code)}"><span class="avatar lv-${p.level}">${esc(TN.initials(p.name))}</span><span class="ds-who"><b>${esc(p.name)}</b><small>${ROLE[p.level]} · lives in ${esc(p.district || 'no district')}</small></span></button></div>`).join('')}` : ''}`;
       }
       const side = () => (open ? drawOne(open) : (turn++, drawList()));
@@ -113,6 +123,11 @@
         const fresh = await api(`/api/admin/districts${span()}`);
         if (me !== turn || !$('#dsMap')) return;
         data = fresh;
+        for (const [id, list, now] of [['#dsProduct', data.products, product], ['#dsTeam', data.teams.map((t) => ({ id: t.id, name: `Team of ${t.name}` })), team]]) {
+          while ($(id).options.length > 1) $(id).remove(1);
+          $(id).insertAdjacentHTML('beforeend', list.map((x) => `<option value="${x.id}">${esc(x.name)}</option>`).join(''));
+          $(id).value = now;
+        }
         drawStats(); drawMap(); await side();
       }
       const fail = (ex) => toast(ex.message, 'error');
@@ -130,6 +145,8 @@
       $('#dsName').addEventListener('change', (e) => { if (data) choose(e.target.value).catch(fail); });
       $('#dsState').addEventListener('change', (e) => { state = e.target.value; if (data) choose('').catch(fail); });
       $('#dsWhen').addEventListener('change', (e) => { when = e.target.value; load().catch(fail); });
+      $('#dsProduct').addEventListener('change', (e) => { product = e.target.value; load().catch(fail); });
+      $('#dsTeam').addEventListener('change', (e) => { team = e.target.value; load().catch(fail); });
       $('#dsSide').addEventListener('click', async (e) => {
         const b = e.target.closest('button');
         if (!b) return;

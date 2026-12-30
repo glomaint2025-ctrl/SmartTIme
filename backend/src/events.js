@@ -8,7 +8,7 @@
 // Never paid twice: one line per payment ID and per refund ID in ext_money, one row per event ID in ext_events, and tx() lets one in at a time.
 // Out of order: an event that needs another one first (a refund before its payment) is kept as "waiting" and tried again after each new event.
 const crypto = require('node:crypto');
-const { db, tx } = require('./db');
+const { db, tx, markSale } = require('./db');
 const subs = require('./subs');
 
 const EVENTS = ['subscription.created', 'payment.success', 'payment.failed', 'subscription.renewed', 'subscription.cancelled', 'subscription.expired',
@@ -191,6 +191,7 @@ module.exports = (kit) => {
     await db.prepare(`INSERT INTO order_items (order_id, product_id, plan_id, product_name, plan_name, image, icon, type, delivery_mode, qty, unit_price, unit_cost, cost_free, unit_commission, billing, renew_type, renew_value)
       VALUES (?,?,?,?,?,?,?,?,'manual',1,?,?,?,?,?,?,?)`).run(orderId, p.id, plan.id, p.name, kit.paidPlanName(plan), image, p.category_icon || 'box', p.type, e.amount, plan.cost_price, plan.cost_free, total, plan.billing, ...deal.renew);
     for (const s of split) await db.prepare('INSERT INTO order_commissions (order_id, agent_id, role, amount) VALUES (?,?,?,?)').run(orderId, s.agent_id, s.role, s.amount);
+    await markSale(orderId); // OnlineXco does not send the district of the customer
     return { id: orderId, order_no: no, commission: total };
   }
 

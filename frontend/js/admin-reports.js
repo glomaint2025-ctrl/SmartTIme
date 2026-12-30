@@ -1,4 +1,5 @@
 /* Admin -> Reports: sales, monthly income, plans, commission, refunds and payouts, with a CSV file of each table.
+   A district is where the customer was, a team is the manager's team that made the sale. Both are saved with the order.
    admin.js calls TN.reports({ shell, dateSpan, datePresets, downloadCsv }) once and gets { view }.
    The numbers come from backend/src/reports.js. */
 (function () {
@@ -19,15 +20,19 @@
     products: { tab: 'Products', cols: [T('name', 'Product'), N('units', 'Sold'), ...SALES.slice(1)], none: 'No sales in these dates.' },
     agents: { tab: 'Agents', cols: [T('name', 'Agent', { sub: (x) => [x.code, x.district].filter(Boolean).join(', ') }), ...SALES], extra: [T('code', 'Agent code'), T('district', 'District')], none: 'No sales in these dates.',
       note: 'What each agent sold. The commission is for the whole sale, with the part of their leaders.' },
-    districts: { tab: 'Districts', cols: [T('name', 'District'), ...SALES], none: 'No sales in these dates.', note: 'A sale counts for the district the agent has now.' },
+    districts: { tab: 'Districts', cols: [T('name', 'District'), ...SALES], none: 'No sales in these dates.', note: 'A sale counts where the customer was on that day, whoever sold it. Unknown: the order has no district. You can choose it in the order.' },
     plans: { tab: 'Plans', cols: [T('name', 'Plan', { show: (x) => `${x.name}, ${x.plan}`, sub: (x) => (x.billing === 'year' ? 'Paid every year' : 'Paid every month') }), N('active', 'Active'), N('overdue', 'Overdue'), N('started', 'New'), N('stopped', 'Stopped'), M('monthly', 'Income a month', { strong: true })],
       none: 'No monthly or yearly plans yet.', note: 'Active, overdue and income are as of today. New and stopped are in the dates above. A yearly plan counts as one twelfth a month.' },
+    teams: { tab: 'Teams', cols: [T('name', 'Manager', { sub: (x) => x.code }), T('leaders', 'Team Leaders', { show: (x) => (x.id ? `${x.leaders} / ${cap.leaders}` : '') }), T('partners', 'Sales Partners', { show: (x) => (x.id ? `${x.partners} / ${cap.partners}` : '') }),
+      N('follow', 'Follow-ups'), N('demos', 'Demos'), N('orders', 'Orders'), M('sales', 'Sales'), M('renewals', 'From renewals'), M('refunds', 'Refunds'), M('commission', 'Commission'), M('profit', 'Profit', { strong: true })],
+      extra: [T('code', 'Manager code')], none: 'No teams yet.', note: 'A sale stays with the team that made it, also when somebody moves later. People, follow-ups and demos are of the team as it is now.' },
     commission: { tab: 'Commission', cols: [T('name', 'Agent', { sub: (x) => x.code }), M('earned', 'Earned'), M('paid', 'Paid to them'), M('pending', 'Pending'), M('soon', 'For later'), M('available', 'Ready to pay', { strong: true }), M('back', 'To get back')], extra: [T('code', 'Agent code')],
       none: 'No commission in these dates.', note: 'Earned and paid are in the dates above. The rest is what you owe as of today.' },
     refunds: { tab: 'Refunds', cols: [T('day', 'Date', { show: (x) => day(x.day) }), T('order_no', 'Order', { sub: (x) => x.customer }), T('agent', 'Agent'), M('amount', 'Given back', { strong: true }), M('commission', 'Commission back'), T('reason', 'Reason', { sub: (x) => x.ref })],
       extra: [T('customer', 'Customer'), T('ref', 'Bank reference'), T('who', 'Done by')], none: 'No refunds in these dates.' },
     payouts: { tab: 'Payouts', cols: [T('day', 'Date', { show: (x) => day(x.day) }), T('agent', 'Agent', { sub: (x) => x.code }), M('amount', 'Paid', { strong: true }), T('method', 'Method'), T('ref', 'Bank reference'), T('who', 'Done by')], extra: [T('code', 'Agent code')], none: 'No payouts in these dates.' },
   };
+  let cap = { leaders: 0, partners: 0 }; // the places in one team
   const val = (c, x) => (c.kind === 'm' ? money(x[c.key]) : c.kind === 'n' ? String(x[c.key]) : esc(c.show ? c.show(x) : x[c.key] || '-'));
   const cell = (c, x) => `${c.strong ? `<b>${val(c, x)}</b>` : val(c, x)}${c.sub && c.sub(x) ? `<div class="small muted">${esc(c.sub(x))}</div>` : ''}`;
   const cls = (c, x) => `${c.kind === 't' ? '' : 'num'}${c.kind === 'm' && x[c.key] < 0 ? ' rp-minus' : c.kind !== 't' && !x[c.key] ? ' rp-zero' : ''}`;
@@ -87,6 +92,7 @@
         const d = await api(`/api/admin/reports?from=${s.from || ''}&to=${s.to || ''}`);
         if (me !== turn || !$('#rpBody')) return; // other dates were chosen meanwhile, or the page was left
         data = d;
+        cap = d.cap;
         $('#rpBody').removeAttribute('aria-busy');
         drawTop(); drawTab();
       }
