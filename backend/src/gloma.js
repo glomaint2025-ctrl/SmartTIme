@@ -39,9 +39,17 @@ const GLOMA = [
         features: ['3D படங்கள், அசைவுகள்', 'உங்கள் வணிகத்திற்காக வடிவமைக்கப்பட்டது', 'போன், கணினியில் வேலை செய்யும்'] },
     },
     plans: [['3D website', '3D', 'once', 59900, 'percent', 10, 1]] },
-  // Hidden: the specification does not say what OnlineXco does, so the admin writes that first. The Premium price is only an example there, so that plan is off.
-  { code: 'ONLINEXCO', name: 'OnlineXco', type: 'software', cat: 'business', featured: 0, delivery: MANUAL, hidden: 'Write its description first',
-    tagline: '', description: '', features: [], words: {},
+  // Hidden until an admin has read the texts: they only say what the owner told us (it makes an online shop). The Premium price is only an example in the specification, so that plan is off.
+  { code: 'ONLINEXCO', name: 'OnlineXco', type: 'software', cat: 'business', featured: 0, delivery: MANUAL, hidden: 'Check its description first',
+    tagline: 'Your own online shop for your business.',
+    description: 'OnlineXco is software that gives your business its own online shop. You pay for it every month.',
+    features: ['An online shop of your own', 'You pay month by month'],
+    words: {
+      si: { tagline: 'ඔබේ ව්‍යාපාරයට ඔබේම online shop එකක්.', description: 'OnlineXco කියන්නේ ඔබේ ව්‍යාපාරයට තමන්ගේම online shop එකක් ලබා දෙන මෘදුකාංගයක්. ගෙවන්නේ මාසෙන් මාසෙට.',
+        features: ['ඔබේම online shop එකක්', 'මාසෙන් මාසෙට ගෙවීම'] },
+      ta: { tagline: 'உங்கள் வணிகத்திற்கு உங்களுக்கே சொந்தமான ஆன்லைன் கடை.', description: 'OnlineXco என்பது உங்கள் வணிகத்திற்குச் சொந்தமாக ஓர் ஆன்லைன் கடையைத் தரும் மென்பொருள். மாதந்தோறும் கட்டணம் செலுத்துவீர்கள்.',
+        features: ['உங்களுக்கே சொந்தமான ஆன்லைன் கடை', 'மாதந்தோறும் கட்டணம்'] },
+    },
     plans: [['Basic', 'BASIC', 'month', 2999, 'percent', 20, 1], ['Standard', 'STANDARD', 'month', 4999, 'percent', 20, 1], ['Premium', 'PREMIUM', 'month', 14999, 'percent', 20, 0]] },
   { code: 'GLOMA-MIND', name: 'GlomaMind AI', type: 'software', cat: 'ai', featured: 1, delivery: MANUAL,
     tagline: 'AI customer support for WhatsApp and Telegram.',
@@ -70,12 +78,14 @@ const CATEGORIES = { business: ['Business Software', 'briefcase'], ai: ['AI Tool
 const WEB = ['manual', '5–7 working days after payment'];
 const WEB_ASK = { requirements_prompt: 'Your business name, what you sell or do, colours you like, a link to your logo, and the domain name you want (if any).' };
 
-// What the button would do for each product: add it, fix its texts (Gloma Loan was typed in with another product's texts), or nothing.
+// What the button would do for each product: add it, fix its texts (Gloma Loan was typed in with another product's texts, OnlineXco was added with none), or nothing.
 async function plan(db) {
-  const rows = await db.prepare('SELECT id, name, code FROM products').all();
+  const rows = await db.prepare('SELECT id, name, code, tagline, description, features FROM products').all();
+  // Only when nothing is written yet: texts an admin typed are never replaced.
+  const empty = (p) => !p.tagline && !p.description && p.features === '[]';
   return GLOMA.map((g) => {
     const old = rows.find((r) => r.code === g.code) || rows.find((r) => r.name.trim().toLowerCase() === g.name.toLowerCase());
-    return { g, id: old ? old.id : null, todo: !old ? 'add' : g.code === 'GLOMA-LOAN' && !old.code ? 'fix' : '' };
+    return { g, id: old ? old.id : null, todo: !old ? 'add' : (g.code === 'GLOMA-LOAN' && !old.code) || (g.code === 'ONLINEXCO' && empty(old)) ? 'fix' : '' };
   });
 }
 

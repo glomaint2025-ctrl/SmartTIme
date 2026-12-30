@@ -1626,11 +1626,12 @@ route('GET', '/api/admin/products/gloma', { role: 'admin' }, async () => (await 
 })));
 route('POST', '/api/admin/products/gloma', { role: 'admin' }, async ({ log }) => {
   const { before, done } = await tx(async () => {
-    const fix = (await gloma.plan(db)).find((x) => x.todo === 'fix');
-    return { before: fix && await productSnapshot(fix.id), done: await gloma.apply(db, NOW) };
+    const before = new Map();
+    for (const x of await gloma.plan(db)) if (x.todo === 'fix') before.set(x.id, await productSnapshot(x.id));
+    return { before, done: await gloma.apply(db, NOW) };
   });
   for (const d of done) {
-    if (d.todo === 'fix') await logProduct(log, before, await productSnapshot(d.id));
+    if (d.todo === 'fix') await logProduct(log, before.get(d.id), await productSnapshot(d.id));
     else await log({ kind: 'products', what: `Added the product ${d.name}`, now: 'From the Gloma list' });
   }
   return { count: done.length };

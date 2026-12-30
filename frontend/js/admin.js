@@ -984,11 +984,11 @@
       title: 'Gloma products', wide: true,
       body: `<div class="form-grid"><p style="margin:0">Check the prices and commission, then add them. You can change everything later in Edit product.</p>
         <div class="gl-list">${rows.map((r) => `<div class="gl-row"><div class="gl-name"><b>${esc(r.name)}</b>${r.todo === 'add' ? `<span class="badge ${r.hidden ? 'warn' : 'ok'}">${r.hidden ? 'New, hidden' : 'New'}</span>` : r.todo === 'fix' ? '<span class="badge warn">Fix the texts</span>' : '<span class="badge">In the store</span>'}</div>
-          ${r.hidden && r.todo ? `<small class="muted">${esc(r.hidden)}, then show it on the site.</small>` : ''}
-          ${r.todo === 'fix' ? '<small class="muted">Its description is replaced. The price stays as it is.</small>' : ''}
+          ${r.hidden && r.todo === 'add' ? `<small class="muted">${esc(r.hidden)}, then show it on the site.</small>` : ''}
+          ${r.todo === 'fix' ? '<small class="muted">Its texts are filled in. The price stays as it is.</small>' : ''}
           ${r.todo ? r.plans.map((pl) => `<div class="gl-plan"><span>${esc(pl.name)}${pl.active ? '' : ' <span class="badge">Off</span>'}</span><span>${pl.billing === 'ask' ? TN.ASK_PRICE : `<b>${money(pl.price)}</b>${every[pl.billing] || ''}`}</span><span class="muted">${pl.billing === 'ask' ? '' : `Commission ${comm(pl)}`}</span></div>`).join('') : ''}</div>`).join('')}</div>
         <p class="small muted" style="margin:0">Your cost is empty for these. Add it in Edit product, so the profit shown is right.</p><div class="form-error" id="glErr" hidden></div></div>`,
-      foot: '<button type="button" class="btn ghost" data-close>Cancel</button><button type="button" class="btn primary" id="glOk">Add to the store</button>',
+      foot: `<button type="button" class="btn ghost" data-close>Cancel</button><button type="button" class="btn primary" id="glOk">${rows.some((r) => r.todo === 'add') ? 'Add to the store' : 'Fill in the texts'}</button>`,
     });
     $('#glOk', m.el).onclick = async (ev) => {
       const btn = ev.currentTarget; TN.setBusy(btn, true, 'Adding');
