@@ -278,6 +278,79 @@ CREATE TABLE IF NOT EXISTS signin_steps (
 );
 ALTER TABLE backup_codes ENABLE ROW LEVEL SECURITY;
 ALTER TABLE signin_steps ENABLE ROW LEVEL SECURITY`;
+// Other Gloma products that send their payments here (backend/src/events.js): the connection of a product, its subscriptions,
+// the events, one line for each payment and refund (so none is counted twice), and the daily comparison.
+// subs.ext = the subscription ID in that product ('' = a plan paid to the store); ext_state = 'failed' after a payment that failed.
+const ADD_EVENTS = `ALTER TABLE subs ADD COLUMN IF NOT EXISTS ext TEXT NOT NULL DEFAULT '';
+ALTER TABLE subs ADD COLUMN IF NOT EXISTS ext_state TEXT NOT NULL DEFAULT '';
+CREATE TABLE IF NOT EXISTS ext_links (
+  product_id INTEGER PRIMARY KEY REFERENCES products(id) ON DELETE RESTRICT,
+  secret TEXT NOT NULL,
+  secret_at TEXT NOT NULL DEFAULT (${T}),
+  mode TEXT NOT NULL DEFAULT 'test' CHECK (mode IN ('test','live','off')),
+  signup_url TEXT NOT NULL DEFAULT '',
+  last_at TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT (${T})
+);
+CREATE TABLE IF NOT EXISTS ext_subs (
+  id SERIAL PRIMARY KEY,
+  product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE RESTRICT,
+  subscription_id TEXT NOT NULL,
+  customer_id TEXT NOT NULL,
+  referral_id TEXT NOT NULL DEFAULT '',
+  agent_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  plan_id INTEGER REFERENCES plans(id) ON DELETE SET NULL,
+  sub_id INTEGER REFERENCES subs(id) ON DELETE SET NULL,
+  status TEXT NOT NULL DEFAULT 'new',
+  state_ms BIGINT NOT NULL DEFAULT 0,
+  customer_name TEXT NOT NULL,
+  phone TEXT NOT NULL DEFAULT '',
+  email TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT (${T}),
+  UNIQUE (product_id, subscription_id)
+);
+CREATE TABLE IF NOT EXISTS ext_money (
+  product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE RESTRICT,
+  kind TEXT NOT NULL CHECK (kind IN ('payment','refund')),
+  ref_id TEXT NOT NULL,
+  order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+  amount INTEGER NOT NULL,
+  day TEXT NOT NULL,
+  PRIMARY KEY (product_id, kind, ref_id)
+);
+CREATE TABLE IF NOT EXISTS ext_checks (
+  product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+  day TEXT NOT NULL,
+  sent INTEGER NOT NULL,
+  missing TEXT NOT NULL DEFAULT '[]',
+  different TEXT NOT NULL DEFAULT '[]',
+  extra TEXT NOT NULL DEFAULT '[]',
+  at TEXT NOT NULL,
+  PRIMARY KEY (product_id, day)
+);
+CREATE TABLE IF NOT EXISTS ext_events (
+  id SERIAL PRIMARY KEY,
+  product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+  test INTEGER NOT NULL DEFAULT 0,
+  event_id TEXT NOT NULL,
+  event TEXT NOT NULL,
+  subscription_id TEXT NOT NULL DEFAULT '',
+  ms BIGINT NOT NULL DEFAULT 0,
+  body TEXT NOT NULL,
+  status TEXT NOT NULL,
+  result TEXT NOT NULL DEFAULT '',
+  order_id INTEGER REFERENCES orders(id) ON DELETE SET NULL,
+  tries INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (${T}),
+  updated_at TEXT NOT NULL DEFAULT (${T}),
+  UNIQUE (product_id, test, event_id)
+);
+CREATE INDEX IF NOT EXISTS idx_ext_events_open ON ext_events (product_id, status) WHERE status IN ('waiting','failed');
+ALTER TABLE ext_links ENABLE ROW LEVEL SECURITY;
+ALTER TABLE ext_subs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE ext_money ENABLE ROW LEVEL SECURITY;
+ALTER TABLE ext_checks ENABLE ROW LEVEL SECURITY;
+ALTER TABLE ext_events ENABLE ROW LEVEL SECURITY`;
 // Security: who is signed in (device, place, last use), the audit log, and counted tries (wrong passwords and so on).
 // Row Level Security is switched on here too, so Supabase's public API can never read these tables.
 const ADD_SECURITY = `
@@ -532,6 +605,7 @@ ${ADD_COST};
 ${ADD_CHANGE};
 ${ADD_REMIND};
 ${ADD_MATERIALS};
+${ADD_EVENTS};
 ${ADD_WISH};
 ${ADD_SECURITY}`;
 const TABLES = ['users', 'sessions', 'categories', 'products', 'plans', 'agent_overrides', 'orders', 'order_items', 'license_keys', 'payouts', 'settings', 'order_commissions', 'files', 'password_tokens', 'conversations', 'messages', 'message_reads', 'tries', 'audit_log', 'phone_codes', 'refunds', 'ledger', 'subs', 'materials', 'material_done'];
@@ -656,6 +730,7 @@ function init() {
         try { await query('SELECT remind_error FROM subs LIMIT 1'); } catch (e) { if (e.code !== '42703') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_REMIND}`); }
         try { await query('SELECT 1 FROM material_done LIMIT 1'); } catch (e) { if (e.code !== '42P01') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_MATERIALS}`); }
         try { await query('SELECT 1 FROM signin_steps LIMIT 1'); } catch (e) { if (e.code !== '42P01') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_TWO_STEP}`); }
+        try { await query('SELECT 1 FROM ext_events LIMIT 1'); } catch (e) { if (e.code !== '42P01') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_EVENTS}`); }
       }
     }
     if (!ready) {

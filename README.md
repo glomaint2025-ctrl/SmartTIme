@@ -85,6 +85,13 @@ data/pg/                Built-in database (when there is no DATABASE_URL)
 uploads/                Photos, videos and payment slips (when Supabase Storage is not set up)
 ```
 
+## Payments from other products (OnlineXco)
+
+A product that bills its own customers can send its payments to SmartTime. Each payment becomes an order with its commission.
+- **Admin → Settings → Connections**: connect the product (it needs a product code, and codes on its monthly or yearly plans), give the secret key to its developer, test, then **Go live**.
+- The developer's guide is the page `/integration` (`frontend/integration.html`). The code is `backend/src/events.js`.
+- Events that wait for another one are tried again after each new event and once a day with the reminders (`CRON_SECRET`).
+
 ## Before going live
 
 - **Change the admin password** (Admin → Settings), or add an admin with your real email and remove the default one.

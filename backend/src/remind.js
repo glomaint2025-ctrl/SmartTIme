@@ -17,12 +17,12 @@ function dueKey(sub, today, times) {
   const t = sub.status === 'active' && left >= 0 ? times.find((n) => n >= left) : undefined;
   return t === undefined ? '' : `${sub.next_at}:${t}`;
 }
-const isDue = (sub, today, times) => { const k = dueKey(sub, today, times); return !!k && k !== sub.remind_for && !String(sub.remind_at).startsWith(today); };
+const isDue = (sub, today, times) => { const k = dueKey(sub, today, times); return !!k && !sub.ext && k !== sub.remind_for && !String(sub.remind_at).startsWith(today); };
 
 async function due(today, times) {
   if (!times.length) return [];
   const last = new Date(Date.parse(today) + Math.max(...times) * 864e5).toISOString().slice(0, 10);
-  const rows = await db.prepare("SELECT * FROM subs WHERE status = 'active' AND next_at >= ? AND next_at <= ? ORDER BY next_at, id").all(today, last);
+  const rows = await db.prepare("SELECT * FROM subs WHERE status = 'active' AND ext = '' AND next_at >= ? AND next_at <= ? ORDER BY next_at, id").all(today, last);
   return rows.filter((x) => isDue(x, today, times));
 }
 

@@ -308,8 +308,8 @@
           : state.sort === 'price' ? a.price - b.price : a.name.localeCompare(b.name));
       if (!rows.length) { $('#list').innerHTML = `<div class="empty card">${icon('search', 'lg')}<b>No products match</b></div>`; return; }
       const actions = (p) => `<div class="row" style="gap:6px;justify-content:flex-end">
-        <button class="btn icon-btn sm ghost" data-copy="${esc(refLink(p.product_id))}" title="Copy product link" aria-label="Copy link">${icon('link', 'sm')}</button>
-        <a class="btn icon-btn sm ghost" target="_blank" rel="noopener" title="Share on WhatsApp" aria-label="Share on WhatsApp" href="${esc(waLink(`${p.name} (${p.plan_name}) - ${cost(p)}${p.video ? '\nWatch the video and order here:' : ''}\n${refLink(p.product_id)}`))}">${icon('whatsapp', 'sm')}</a>
+        <button class="btn icon-btn sm ghost" data-copy="${esc(p.signup || refLink(p.product_id))}" title="Copy product link" aria-label="Copy link">${icon('link', 'sm')}</button>
+        <a class="btn icon-btn sm ghost" target="_blank" rel="noopener" title="Share on WhatsApp" aria-label="Share on WhatsApp" href="${esc(waLink(`${p.name} (${p.plan_name}) - ${cost(p)}${p.video ? '\nWatch the video and order here:' : ''}\n${p.signup || refLink(p.product_id)}`))}">${icon('whatsapp', 'sm')}</a>
         <a class="btn sm primary" href="/product?id=${p.product_id}">Sell</a></div>`;
       const stock = (p) => (p.available === null ? '<span class="badge">Made to order</span>' : p.available <= 0 ? '<span class="badge bad">Sold out</span>'
         : p.available <= 3 ? `<span class="badge warn">${p.available} left</span>` : `<span class="badge ok">In stock</span>`);

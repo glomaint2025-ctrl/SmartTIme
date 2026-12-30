@@ -80,15 +80,16 @@
         { key: 'reports', label: 'Reports', icon: 'chart' }] },
       { label: 'Settings', icon: 'settings', tabs: [
         { key: 'settings', label: 'Settings', icon: 'settings', title: 'Store settings' },
-        { key: 'security', label: 'Security', icon: 'shield' }] },
+        { key: 'security', label: 'Security', icon: 'shield' },
+        { key: 'connections', label: 'Connections', icon: 'link', title: 'Connected products' }] },
     ],
-    onRoute: (key, view) => ({ overview, orders, renewals, products, agents, messages: messagesView, payouts, categories, settings: settingsView, security: (el) => security.view(el), districts: (el) => districts.view(el), reports: (el) => reports.view(el), training: (el) => training.view(el) }[key](view)),
+    onRoute: (key, view) => ({ overview, orders, renewals, products, agents, messages: messagesView, payouts, categories, settings: settingsView, security: (el) => security.view(el), districts: (el) => districts.view(el), reports: (el) => reports.view(el), training: (el) => training.view(el), connections: (el) => connections.view(el) }[key](view)),
   });
 
   async function refreshBadges(range) {
     try {
       const o = await api(`/api/admin/overview${range ? `?range=${encodeURIComponent(range)}` : ''}`);
-      security.badge();
+      security.badge(); connections.badge();
       shell.refreshBell();
       return o;
     } catch { return null; }
@@ -101,6 +102,8 @@
   const reports = TN.reports({ dateSpan: (...a) => dateSpan(...a), datePresets: () => DATE_PRESETS, downloadCsv: (...a) => downloadCsv(...a), shell });
   // The Training page (lessons and marketing files for the agents) is in admin-training.js.
   const training = TN.training({ shell });
+  // The Connections page (products like OnlineXco that send their payments here) is in admin-connections.js.
+  const connections = TN.connections({ shell });
   // The commission limit from Settings: at most pct % of the price less your cost (priceFor() in backend/server.js). No known cost = no limit yet.
   let caps = { first: 0, renew: 0 };
   const loadCaps = async () => { const s = await api('/api/admin/settings'); caps = { first: Number(s.comm_cap_first) || 0, renew: Number(s.comm_cap_renew) || 0 }; };
@@ -734,7 +737,7 @@
       ${remind.when && (remind.mail || remind.sms) && remind.due ? `<button type="button" class="btn sm primary" id="rmAll">Send ${remind.due} now</button>` : off ? '<a class="btn sm ghost" href="#settings">Settings</a>' : ''}</div>`;
     const canRemind = remind.mail || remind.sms;
     const told = (x) => (x.state === 'stopped' ? '' : `<div class="small">${x.remind_at === today ? '<span class="muted">Reminded today</span>'
-      : `${x.remind_at ? `<span class="muted">Reminded ${niceDay(x.remind_at)}</span> ` : ''}${canRemind && (x.state === 'soon' || x.state === 'overdue') ? `<button type="button" class="linkish" data-remind="${x.id}">${x.remind_at ? 'Again' : 'Send reminder'}</button>` : ''}`}</div>${x.remind_error ? `<div class="small" style="color:var(--bad)">${esc(x.remind_error)}</div>` : ''}`);
+      : `${x.remind_at ? `<span class="muted">Reminded ${niceDay(x.remind_at)}</span> ` : ''}${canRemind && !x.ext && (x.state === 'soon' || x.state === 'overdue') ? `<button type="button" class="linkish" data-remind="${x.id}">${x.remind_at ? 'Again' : 'Send reminder'}</button>` : ''}`}</div>${x.remind_error ? `<div class="small" style="color:var(--bad)">${esc(x.remind_error)}</div>` : ''}`);
     view.innerHTML = `<div id="subWrap"><div class="stats">
         ${TN.statCard({ label: 'Every month', value: money(live.reduce((t, x) => t + x.price / (x.billing === 'year' ? 12 : 1), 0)), sub: `${live.length} running plan${live.length === 1 ? '' : 's'}`, ic: 'refresh', hl: true })}
         ${TN.statCard({ label: 'Overdue', value: money(late.reduce((t, x) => t + x.price, 0)), sub: `${late.length} plan${late.length === 1 ? '' : 's'}`, ic: 'alert', tone: 'bad' })}
@@ -748,7 +751,7 @@
     let shown = [];
     const state = (x) => `<span class="badge ${PLAN_STATE[x.state][1]}">${PLAN_STATE[x.state][0]}</span>`;
     const next = (x) => (x.state === 'stopped' ? `<span class="muted">${niceDay(x.ended_at)}</span><div class="small muted">${esc(x.end_note)}</div>` : `${niceDay(x.next_at)}<div class="small muted">Paid ${x.cycles} ${every(x)}${x.cycles === 1 ? '' : 's'}</div>${told(x)}`);
-    const acts = (x) => `<div class="row" style="gap:6px;justify-content:flex-end"><button class="btn sm ${x.state === 'overdue' || x.state === 'soon' ? 'primary' : 'ghost'}" data-pay="${x.id}">${x.state === 'stopped' ? 'Start again' : 'Record payment'}</button>${x.state === 'stopped' ? '' : `<button class="btn sm ghost" data-change="${x.id}">Change plan</button><button class="btn sm ghost" data-stop="${x.id}">Stop</button>`}</div>`;
+    const acts = (x) => (x.ext ? `<span class="small muted">Payments come from ${esc(x.product_name)}</span>` : `<div class="row" style="gap:6px;justify-content:flex-end"><button class="btn sm ${x.state === 'overdue' || x.state === 'soon' ? 'primary' : 'ghost'}" data-pay="${x.id}">${x.state === 'stopped' ? 'Start again' : 'Record payment'}</button>${x.state === 'stopped' ? '' : `<button class="btn sm ghost" data-change="${x.id}">Change plan</button><button class="btn sm ghost" data-stop="${x.id}">Stop</button>`}</div>`);
     const seller = (x) => (x.seller ? `${esc(x.seller)}<div class="small muted">${esc(x.agent_code)}${x.seller_off ? ', suspended' : ''}</div>` : '<span class="muted">-</span>');
     const until = (x) => (x.was_plan && x.state !== 'stopped' ? `<div class="small" style="color:var(--warn)">${esc(x.was_plan)} until the next payment</div>` : '');
     const plan = (x) => `${esc(x.product_name)}<div class="small muted">${esc(x.plan_name.replace(/, 1 (month|year)$/, ''))}${x.qty > 1 ? ` &times; ${x.qty}` : ''}</div>${until(x)}`;

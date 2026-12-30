@@ -2668,3 +2668,8 @@ button.mt-card { cursor: pointer; height: 100%; } button.mt-card:hover { border-
 .sec-form { display: grid; gap: 14px; } .sec-out .sec-acts { display: flex; flex-wrap: wrap; gap: 8px; padding: 4px 0 6px; }
 .sec-codes { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; } .sec-codes code { padding: 12px 6px; border-radius: 10px; background: var(--surface-2); text-align: center; font-size: 16px; font-weight: 700; letter-spacing: .05em; }
 .modal-back:not(.sec-side) > .modal.dashboard-dark { min-height: 0; }
+/* Admin -> Connections. */
+.cx { display: grid; gap: 18px; } .cx-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); gap: 18px; } .cx small { display: block; font-size: 13.5px; color: var(--ink-2); overflow-wrap: anywhere; }
+.cx-lines { display: grid; gap: 10px; margin: 12px 0 16px; padding: 14px; border-radius: 14px; background: var(--surface-2); } .cx-lines small { display: block; margin-bottom: 2px; font-size: 13px; color: var(--ink-2); } .cx-lines code { overflow-wrap: anywhere; font-size: 14px; font-weight: 600; }
+.cx-ev { width: 100%; border: 0; border-top: 1px solid var(--line); background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; } .chips + .cx-ev { border-top: 0; } .cx-ev:hover b { color: var(--brand); } .cx-ev:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; border-radius: 8px; } .cx-ev .badge { flex: none; }
+.cx-body { margin: 0; padding: 14px; border-radius: 12px; background: var(--surface-2); font-size: 13px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }

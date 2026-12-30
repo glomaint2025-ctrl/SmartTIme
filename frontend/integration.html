@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Payment events guide | SmartTime</title>
+  <link rel="icon" href="/img/smarttime-icon.png" type="image/png">
+  <link rel="apple-touch-icon" href="/img/smarttime-icon.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700;800&family=Montserrat:wght@500;600;700&family=Bricolage+Grotesque:opsz,wght@12..96,600..800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/css/style.css">
+  <meta name="robots" content="noindex">
+  <script>try{var t=JSON.parse(localStorage.getItem('theme'));document.documentElement.setAttribute('data-theme',t||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'))}catch(e){}try{var pl=JSON.parse(localStorage.getItem('palette'));if(pl)document.documentElement.setAttribute('data-palette',pl)}catch(e){}</script>
+  <style>
+    .guide { max-width: 860px; padding-bottom: 80px; } .guide h1 { margin: 40px 0 8px; } .guide h2 { margin: 40px 0 10px; } .guide h3 { margin: 24px 0 8px; } .guide p, .guide li { line-height: 1.65; } .guide li { margin: 6px 0; }
+    .guide pre { margin: 12px 0; padding: 16px; border-radius: 14px; background: var(--surface-2); border: 1px solid var(--line); overflow-x: auto; font-size: 13.5px; line-height: 1.55; } .guide code { font-size: .92em; overflow-wrap: anywhere; } .guide pre code { font-size: inherit; overflow-wrap: normal; }
+    .guide .tw { overflow-x: auto; } .guide table { width: 100%; border-collapse: collapse; font-size: 15px; } .guide th, .guide td { padding: 10px 12px 10px 0; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; } .guide td:first-child { white-space: nowrap; }
+  </style>
+</head>
+<body class="store-page">
+<main class="wrap guide">
+<h1>Payment events guide</h1>
+<p>For the developer of a product that is sold through SmartTime agents. Your product tells SmartTime about each payment, and SmartTime works out the agent's commission. The examples use OnlineXco. Every other product works the same way with its own product code and key.</p>
+
+<h2>What you get from SmartTime</h2>
+<ul><li>A <b>product code</b>, like <code>ONLINEXCO</code>, and the <b>plan codes</b>, like <code>BASIC</code> and <code>STANDARD</code>.</li>
+<li>A <b>secret key</b> that starts with <code>st_</code>. Keep it on your server in an environment variable. Never put it in your source code, an app or a web page.</li></ul>
+
+<h2>1. Save the agent's code at sign-up</h2>
+<p>Agents share your sign-up page with their code on it: <code>https://your-site/signup?ref=YE7G3T</code>. Keep <code>ref</code> while the visitor signs up, and save it with the new customer for good. Send it as <code>referral_id</code>. SmartTime takes it from the first event of a subscription, and later changes to it are not used.</p>
+
+<h2>2. Send events</h2>
+<pre><code>POST https://smarttime.lk/api/v1/integrations/events</code></pre>
+<pre><code>Content-Type: application/json
+X-SmartTime-Timestamp: 1798779600
+X-SmartTime-Signature: sha256=&lt;signature&gt;</code></pre>
+<pre><code>{
+  "event_id": "EVT-001",
+  "event": "payment.success",
+  "product_code": "ONLINEXCO",
+  "plan_code": "BASIC",
+  "customer_id": "CUS-001",
+  "customer_name": "Nimal Perera",
+  "referral_id": "YE7G3T",
+  "subscription_id": "SUB-1001",
+  "payment_id": "PAY-2001",
+  "amount": 2999,
+  "currency": "LKR",
+  "billing_cycle": 1,
+  "occurred_at": "2027-01-01T10:00:00+05:30"
+}</code></pre>
+<div class="tw"><table><thead><tr><th>Field</th><th>Meaning</th></tr></thead><tbody><tr><td><code>event_id</code></td><td>Your own ID for this event. Never use it again for another event.</td></tr><tr><td><code>event</code></td><td>One of the events in the table below.</td></tr><tr><td><code>product_code</code>, <code>plan_code</code></td><td>The codes from SmartTime.</td></tr><tr><td><code>customer_id</code>, <code>subscription_id</code></td><td>Your IDs. They stay the same for the whole subscription.</td></tr><tr><td><code>payment_id</code></td><td>Your ID for the payment. One payment has one ID, in every event that is about it.</td></tr><tr><td><code>amount</code>, <code>currency</code></td><td>What the customer paid, in whole rupees (not cents), and <code>LKR</code>.</td></tr><tr><td><code>billing_cycle</code></td><td>1 for the first payment, 2 for the next one, and so on. No gaps.</td></tr><tr><td><code>occurred_at</code></td><td>When it happened, with the time zone. Up to 90 days ago.</td></tr><tr><td><code>referral_id</code></td><td>The agent's code. Leave it out when the customer came without an agent.</td></tr><tr><td><code>customer_name</code>, <code>customer_phone</code>, <code>customer_email</code></td><td>Not required. The agent who sold it sees the name and phone. Send them only if your privacy policy allows it.</td></tr></tbody></table></div>
+
+<h2>3. Sign every request</h2>
+<p>The signature is HMAC-SHA256 with your secret key, in hex, over the timestamp, a dot, and the exact body you send. The timestamp is the time now in seconds. SmartTime accepts it for 5 minutes, so sign again for each new try.</p>
+<h3>Node.js</h3>
+<pre><code>const crypto = require('node:crypto');
+
+async function sendEvent(event) {
+  const body = JSON.stringify(event);
+  const time = String(Math.floor(Date.now() / 1000));
+  const signature = crypto.createHmac('sha256', process.env.SMARTTIME_SECRET).update(time + '.' + body).digest('hex');
+  const res = await fetch('https://smarttime.lk/api/v1/integrations/events', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-SmartTime-Timestamp': time, 'X-SmartTime-Signature': 'sha256=' + signature },
+    body,
+  });
+  return { status: res.status, ...(await res.json()) };
+}</code></pre>
+<h3>PHP</h3>
+<pre><code>function send_event(array $event): array {
+  $body = json_encode($event, JSON_UNESCAPED_UNICODE);
+  $time = (string) time();
+  $signature = hash_hmac('sha256', $time . '.' . $body, getenv('SMARTTIME_SECRET'));
+  $ch = curl_init('https://smarttime.lk/api/v1/integrations/events');
+  curl_setopt_array($ch, [CURLOPT_POST =&gt; true, CURLOPT_POSTFIELDS =&gt; $body, CURLOPT_RETURNTRANSFER =&gt; true, CURLOPT_TIMEOUT =&gt; 20,
+    CURLOPT_HTTPHEADER =&gt; ['Content-Type: application/json', "X-SmartTime-Timestamp: $time", "X-SmartTime-Signature: sha256=$signature"]]);
+  $answer = curl_exec($ch);
+  return ['status' =&gt; curl_getinfo($ch, CURLINFO_HTTP_CODE)] + (json_decode((string) $answer, true) ?: []);
+}</code></pre>
+<h3>Check your code</h3>
+<p>With this key, time and body, the signature must be:</p>
+<pre><code>key        st_test_secret
+time       1798779600
+body       {"event":"test.ping","product_code":"ONLINEXCO"}
+signature  45786f4901fd43cae096c252181ec2a47ed7d0ce9604134d5eacab60054f2dc3</code></pre>
+
+<h2>The events</h2>
+<div class="tw"><table><thead><tr><th>Event</th><th>When</th><th>What SmartTime does</th></tr></thead><tbody><tr><td><code>subscription.created</code></td><td>Somebody signed up. No payment yet.</td><td>Saves the agent. No commission.</td></tr><tr><td><code>payment.success</code></td><td>A payment arrived: the first one or a later one.</td><td>Makes one order and one commission for this <code>payment_id</code>.</td></tr><tr><td><code>subscription.renewed</code></td><td>A new month or year started.</td><td>With payment fields it counts as that payment. If you also send <code>payment.success</code> with the same <code>payment_id</code>, it is counted once.</td></tr><tr><td><code>payment.failed</code></td><td>A payment did not go through.</td><td>Shows the plan as not paid. No commission.</td></tr><tr><td><code>subscription.cancelled</code><br><code>subscription.expired</code></td><td>The subscription ended.</td><td>Stops it. Earlier commission stays.</td></tr><tr><td><code>subscription.reactivated</code></td><td>It started again.</td><td>Runs again. Commission comes with the next payment.</td></tr><tr><td><code>subscription.upgraded</code></td><td>The plan changed, up or down, with the new <code>plan_code</code>.</td><td>Changes the plan at once. If the customer paid the difference now, add <code>payment_id</code>, <code>amount</code> and <code>currency</code>. Do not send <code>payment.success</code> for that payment.</td></tr><tr><td><code>payment.refunded</code></td><td>Money went back to the customer.</td><td>Takes back the same part of the commission.</td></tr></tbody></table></div>
+<p>Every event needs <code>event_id</code>, <code>event</code>, <code>product_code</code>, <code>customer_id</code>, <code>subscription_id</code> and <code>occurred_at</code>. <code>payment.success</code> also needs <code>plan_code</code>, <code>payment_id</code>, <code>amount</code>, <code>currency</code> and <code>billing_cycle</code>. A change between monthly and yearly is a new subscription: cancel the old one and use a new <code>subscription_id</code>.</p>
+<p>A refund needs the original payment, its own ID and the amount that went back:</p>
+<pre><code>{
+  "event_id": "EVT-090",
+  "event": "payment.refunded",
+  "product_code": "ONLINEXCO",
+  "customer_id": "CUS-001",
+  "subscription_id": "SUB-1001",
+  "payment_id": "PAY-2001",
+  "refund_id": "REF-1",
+  "refund_amount": 2999,
+  "currency": "LKR",
+  "occurred_at": "2027-01-05T10:00:00+05:30"
+}</code></pre>
+
+<h2>The answers</h2>
+<div class="tw"><table><thead><tr><th>Status</th><th>Meaning</th><th>What to do</th></tr></thead><tbody><tr><td>200</td><td>Done, or it was already counted.</td><td>Nothing.</td></tr><tr><td>202</td><td>Kept. It waits for another event that must come first, like payment 1 before payment 2.</td><td>Send the missing event if you have not sent it.</td></tr><tr><td>400, 422</td><td>Something in the event is wrong. <code>error</code> says what.</td><td>Do not send it again as it is. Correct it and send it with the same <code>event_id</code>.</td></tr><tr><td>401</td><td>Wrong signature, key or timestamp.</td><td>Check your signing code and your server's clock.</td></tr><tr><td>403</td><td>The connection is turned off.</td><td>Ask SmartTime. Keep the event and send it later.</td></tr><tr><td>409</td><td>This <code>event_id</code> was used for another event.</td><td>Use a new <code>event_id</code>.</td></tr><tr><td>429</td><td>Too many wrong signatures.</td><td>Wait 15 minutes.</td></tr><tr><td>500, 503, no answer</td><td>SmartTime had a problem.</td><td>Try again after 1 minute, then 5, 30, 2 hours, 6 hours, then every day for 3 days.</td></tr></tbody></table></div>
+<p>Save each event in your database before you send it, and mark it as sent only after a 200 or 202. Sending the same event twice is safe.</p>
+
+<h2>4. The daily check</h2>
+<p>Once a day, after midnight in Sri Lanka, send the list of yesterday's payments and refunds, signed in the same way. The answer shows what SmartTime does not have. Send those events again.</p>
+<pre><code>POST https://smarttime.lk/api/v1/integrations/reconcile</code></pre>
+<pre><code>{
+  "product_code": "ONLINEXCO",
+  "date": "2027-01-01",
+  "payments": [{ "payment_id": "PAY-2001", "amount": 2999 }],
+  "refunds": []
+}</code></pre>
+<pre><code>{
+  "ok": false,
+  "date": "2027-01-01",
+  "missing": [{ "payment_id": "PAY-2001", "amount": 2999 }],
+  "different": [],
+  "extra": []
+}</code></pre>
+<p><code>missing</code>: SmartTime never got it. <code>different</code>: the amounts are not the same. <code>extra</code>: only SmartTime has it. Send the list also on a day with no payments, with empty lists.</p>
+
+<h2>5. Test before you go live</h2>
+<p>A new connection is in test mode. Events are checked and answered with <code>"test": true</code>, but nothing is saved from them, so each event stands alone: only a first payment gives a full result, and later events answer 202. SmartTime staff can see your test events. Check these:</p>
+<ol><li><code>{"event":"test.ping","product_code":"ONLINEXCO"}</code> answers 200.</li>
+<li>A first payment with a real agent code answers 200, and its message shows the commission.</li>
+<li>A wrong signature answers 401, and an unknown plan code answers 422.</li>
+<li>When SmartTime does not answer, your queue sends the event again later.</li></ol>
+<p>Then ask SmartTime to go live, and send one real payment. Send the same event a second time: the answer must say <code>"duplicate": true</code>.</p>
+</main>
+</body>
+</html>
