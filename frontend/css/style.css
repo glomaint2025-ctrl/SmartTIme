@@ -2680,3 +2680,8 @@ button.mt-card { cursor: pointer; height: 100%; } button.mt-card:hover { border-
 .list-rows > .dc-row { display: flex; align-items: center; gap: 12px; padding: 14px 0; border-bottom: 1px solid var(--line); width: 100%; border-left: 0; border-right: 0; border-top: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; justify-content: space-between; }
 .dc-row > div { min-width: 0; } .dc-row small { display: block; color: var(--muted); margin-top: 3px; overflow-wrap: anywhere; } .dc-row:hover .dc-code { color: var(--brand); } .dc-row:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; border-radius: 8px; }
 .list-rows > .dc-row:last-child { border-bottom: 0; } .dc-code { letter-spacing: .04em; } .dc-row > .dc-end { flex: none; text-align: right; max-width: 45%; }
+
+/* The test site (backend/src/test-site.js): a small tab at the top edge of every page. It takes no room and no clicks. */
+html[data-test-site]:not(:has(.test-strip)) body::before { content: 'Test site, not real'; } /* the admin and agent panels draw the page again */
+.cx > .card > .sec-row:first-child { border-top: 0; }
+.test-strip, html[data-test-site]:not(:has(.test-strip)) body::before { position: fixed; z-index: 101; top: 0; left: 50%; transform: translateX(-50%); padding: 1px 12px 2px; border-radius: 0 0 9px 9px; background: #b42318; color: #fff; font-size: 11px; font-weight: 700; line-height: 1.35; white-space: nowrap; pointer-events: none; }

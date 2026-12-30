@@ -63,6 +63,7 @@
 
   const promo = `<div class="pi">${icon('store')}</div><b>Your store</b><p>See what customers see, and share your link.</p><a href="/" target="_blank" rel="noopener" class="btn sm brand block">View store</a>`;
 
+  const isTest = document.documentElement.hasAttribute('data-test-site');
   const shell = TN.shell({
     user, settings, roleLabel: 'Administrator', subtitle: 'Admin panel', promo,
     search: { placeholder: 'Search orders, agents, products...', find: findAnything },
@@ -88,9 +89,10 @@
         { key: 'security', label: 'Security', icon: 'shield' },
         { key: 'connections', label: 'Connections', icon: 'link', title: 'Connected products' },
         { key: 'backup', label: 'Backup', icon: 'download' },
-        { key: 'errors', label: 'Errors', icon: 'alert' }] },
+        { key: 'errors', label: 'Errors', icon: 'alert' },
+        ...(isTest ? [{ key: 'test', label: 'Test data', icon: 'refresh' }] : [])] },
     ],
-    onRoute: (key, view) => ({ overview, orders, renewals, products, agents, messages: messagesView, payouts, categories, settings: settingsView, security: (el) => security.view(el), districts: (el) => districts.view(el), reports: (el) => reports.view(el), discounts: (el) => discounts.view(el), backup: (el) => backup.view(el), errors: (el) => errors.view(el), training: (el) => training.view(el), connections: (el) => connections.view(el) }[key](view)),
+    onRoute: (key, view) => ({ overview, orders, renewals, products, agents, messages: messagesView, payouts, categories, settings: settingsView, security: (el) => security.view(el), districts: (el) => districts.view(el), reports: (el) => reports.view(el), discounts: (el) => discounts.view(el), backup: (el) => backup.view(el), errors: (el) => errors.view(el), test: (el) => testData.view(el), training: (el) => training.view(el), connections: (el) => connections.view(el) }[key](view)),
   });
 
   async function refreshBadges(range) {
@@ -117,6 +119,8 @@
   const backup = TN.backup({ shell });
   // The Errors page is in admin-errors.js.
   const errors = TN.errors({ shell });
+  // The Test data page (only on the test site) is in admin-test.js.
+  const testData = TN.testData({ shell });
   // The commission limit from Settings: at most pct % of the price less your cost (priceFor() in backend/server.js). No known cost = no limit yet.
   let caps = { first: 0, renew: 0 };
   const loadCaps = async () => { const s = await api('/api/admin/settings'); caps = { first: Number(s.comm_cap_first) || 0, renew: Number(s.comm_cap_renew) || 0 }; };

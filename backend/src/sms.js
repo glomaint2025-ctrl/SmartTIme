@@ -6,11 +6,15 @@
 // For testing without Dialog: SMS_OUTBOX=<folder> saves each SMS there as a .json file instead of sending it.
 const fs = require('node:fs');
 const path = require('node:path');
+const testSite = require('./test-site');
+const mail = require('./mail');
 
 const URL_SEND = 'https://e-sms.dialog.lk/api/v1/message-via-url/create/url-campaign';
 const env = (k) => String(process.env[k] || '').trim();
 
 function smsStatus() {
+  // The test site never uses Dialog: its SMS come as emails to TEST_EMAIL.
+  if (testSite.on()) return mail.mailStatus().configured ? { configured: true, via: 'email', from: 'test site' } : { configured: false, via: '', from: '' };
   if (env('SMS_OUTBOX')) return { configured: true, via: 'outbox', from: 'test outbox' };
   if (env('DIALOG_ESMS_KEY') && env('DIALOG_ESMS_MASK')) return { configured: true, via: 'dialog', from: env('DIALOG_ESMS_MASK') };
   return { configured: false, via: '', from: '' };
@@ -30,6 +34,7 @@ const hooks = { failed: null }; // called with the reason when Dialog does not t
 async function sendSms(mobile, text) {
   const st = smsStatus();
   if (!st.configured) return { sent: false, error: 'Sending SMS is not set up' };
+  if (st.via === 'email') return mail.sendMail({ to: `0${mobile}`, fromName: 'SMS', subject: 'SMS', text, html: mail.layout('SmartTime', 'SMS', mail.p(mail.esc(text).replace(/\n/g, '<br>'))) });
   try {
     if (st.via === 'outbox') {
       fs.mkdirSync(env('SMS_OUTBOX'), { recursive: true });

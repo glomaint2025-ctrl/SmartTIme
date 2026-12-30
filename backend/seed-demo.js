@@ -19,6 +19,7 @@ const path = require('node:path');
 process.env.SKIP_SEED = '1';
 const { db, tx, init, close, TABLES, hashPassword, defaultSettings } = require('./src/db');
 const { saveFile, UPLOAD_DIR: UPLOADS } = require('./src/storage');
+const testSite = require('./src/test-site');
 const { PRODUCTS, addProducts } = require('./src/catalog');
 
 const ROOT = path.join(__dirname, '..');
@@ -40,6 +41,13 @@ const codeFor = (email, salt = '') => [...require('node:crypto').createHash('sha
     await init();
   } catch (e) {
     console.error(`\n  Could not open the database (${e.message}).\n  If the server is running on the built-in database, stop it (Ctrl+C) and run this again.\n`);
+    process.exit(1);
+  }
+
+  // A shop that is in use is never wiped, not even with --yes.
+  if (process.env.DATABASE_URL && !testSite.on() && (await db.prepare('SELECT 1 FROM orders LIMIT 1').get())) {
+    console.error('\n  This online database has orders in it, so it is a real shop. Nothing was changed.\n');
+    await close();
     process.exit(1);
   }
 

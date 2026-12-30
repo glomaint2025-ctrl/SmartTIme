@@ -7,6 +7,7 @@
 // For testing without Gmail: MAIL_OUTBOX=<folder> saves each email there as a .json file instead of sending it.
 const fs = require('node:fs');
 const path = require('node:path');
+const testSite = require('./test-site');
 
 const user = () => String(process.env.GMAIL_USER || '').trim();
 const pass = () => String(process.env.GMAIL_APP_PASSWORD || '').replace(/\s+/g, '');
@@ -52,6 +53,10 @@ const hooks = { failed: null }; // called with the reason when Gmail does not ta
 async function sendMail({ to, subject, text, html, fromName = 'Store', attachments }) {
   const st = mailStatus();
   if (!st.configured) return { sent: false, error: 'Email sending is not set up' };
+  if (testSite.on()) {
+    if (testSite.quiet()) return { sent: true };
+    ({ to, subject } = testSite.redirect({ to, subject }));
+  }
   const by = await signedBy();
   html = html && html.replace(SIGN, () => (by.length ? p(`Kind regards,<br><b>${esc(by[0])}</b>${by.slice(1).map((x) => `<br>${esc(x)}`).join('')}`) : ''));
   text = text && by.length ? `${text}\n\nKind regards,\n${by.join('\n')}` : text;

@@ -7,13 +7,15 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { db, ROOT } = require('./db');
+const testSite = require('./test-site');
 
 const UPLOAD_DIR = process.env.SHOP_UPLOAD_DIR || path.join(ROOT, 'uploads');
 
 const SB_URL = String(process.env.SUPABASE_URL || '').replace(/\/+$/, '');
 const SB_KEY = process.env.SUPABASE_SERVICE_KEY || '';
 const BUCKET = process.env.SUPABASE_BUCKET || 'uploads';
-const MODE = SB_URL && SB_KEY ? 'supabase' : (process.env.VERCEL || process.env.SHOP_STORAGE === 'db') ? 'db' : 'local';
+// The test site keeps its files in its own database, so it can't touch the live photos.
+const MODE = testSite.on() ? 'db' : SB_URL && SB_KEY ? 'supabase' : (process.env.VERCEL || process.env.SHOP_STORAGE === 'db') ? 'db' : 'local';
 if (MODE === 'local') fs.mkdirSync(UPLOAD_DIR, { recursive: true });
 
 // Supabase accepts the secret key in the apikey header; older "service_role" keys (JWTs) also go in Authorization.

@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { once } = require('node:events');
-const { db, tx, init, sqlTime, hashPassword, verifyPassword, newAgentCode, getSettings, ROOT } = require('./src/db');
+const { db, tx, init, sqlTime, hashPassword, verifyPassword, newAgentCode, getSettings, ALL_TABLES, ROOT } = require('./src/db');
 const { listFiles, saveFile, removeFile, FILE_BASE, fileInfo, fileChunk, UPLOAD_DIR, storageWhere } = require('./src/storage');
 const { DISTRICTS, cleanDistrict, districtFromCity } = require('./src/districts');
 const gloma = require('./src/gloma');
@@ -15,6 +15,7 @@ const remind = require('./src/remind');
 const reports = require('./src/reports');
 const backup = require('./src/backup');
 const problems = require('./src/problems');
+const testSite = require('./src/test-site');
 const mail = require('./src/mail');
 const sms = require('./src/sms');
 const robot = require('./src/robot');
@@ -2337,6 +2338,87 @@ route('POST', '/api/admin/problems/test', { role: 'admin' }, async ({ user }) =>
   return { to: user.email };
 });
 
+// ---------------------------------------------------------------- the test site (backend/src/test-site.js)
+// Called like the buttons on the site, so the test data goes through the same rules as real orders.
+const press = (method, pattern, x) => routes.find((r) => r.method === method && r.pattern === pattern).handler({ params: {}, query: new URLSearchParams(), body: {}, ...x });
+const onlyTest = async () => {
+  if (!testSite.on() || (await getSettings()).site_kind !== 'test') throw new HttpError(404, 'Not found');
+};
+async function testChecks() {
+  const sale = pj((await getSettings()).test_orders, {});
+  const paid = async (id) => (await db.prepare('SELECT amount FROM order_commissions WHERE order_id = ? ORDER BY amount DESC').all(id)).map((x) => x.amount);
+  const out = [];
+  for (const s of [...testSite.SALES, { key: 'renewal', title: 'OnlineXco Basic, second month', want: [210, 60, 30] }]) if (sale[s.key]) out.push({ title: s.title, want: s.want, got: await paid(sale[s.key]) });
+  const left = async (id) => (await db.prepare('SELECT COALESCE(SUM(amount), 0) AS n FROM ledger WHERE order_id = ?').get(id)).n;
+  if (sale.back) out.push({ title: 'Normal Website, all money given back', want: [0], got: [await left(sale.back)] });
+  if (sale.half) out.push({ title: 'Normal Website, half given back', want: [1500], got: [await left(sale.half)] });
+  return out.map((x) => ({ ...x, ok: String(x.want) === String(x.got) }));
+}
+route('GET', '/api/admin/test', { role: 'admin' }, async () => {
+  await onlyTest();
+  const s = await getSettings();
+  return { emails: testSite.emails(), filled_at: s.test_filled || '', checks: await testChecks(),
+    people: await db.prepare("SELECT name, email, agent_code, level, status, district FROM users WHERE email IN ('manager@test.example','agent1@test.example','partner1-1@test.example','manager-kandy@test.example','waiting@test.example','suspended@test.example') ORDER BY status = 'active' DESC, district, level").all() };
+});
+// Deletes everything on the test site except its admins and settings, and makes the test data again.
+let filling = false;
+route('POST', '/api/admin/test/fill', { role: 'admin' }, async ({ req, res, user, log }) => {
+  await onlyTest();
+  if (filling) throw bad('It is being made right now. Wait a moment.');
+  filling = true;
+  testSite.setQuiet(true);
+  try {
+    const list = testSite.people();
+    const hash = hashPassword(testSite.password());
+    await tx(async () => {
+      const keep = {};
+      for (const [t, sql] of [['users', "SELECT * FROM users WHERE role = 'admin'"], ['sessions', "SELECT s.* FROM sessions s JOIN users u ON u.id = s.user_id WHERE u.role = 'admin'"]]) keep[t] = await db.prepare(sql).all();
+      await db.exec(`TRUNCATE ${ALL_TABLES.filter((t) => t !== 'settings').join(', ')} RESTART IDENTITY CASCADE`);
+      for (const t of ['users', 'sessions']) await db.prepare(`INSERT INTO ${t} SELECT * FROM json_populate_recordset(NULL::${t}, ?::json)`).run(JSON.stringify(keep[t]));
+      await db.exec("SELECT setval(pg_get_serial_sequence('users', 'id'), (SELECT MAX(id) FROM users))");
+      for (const level of [1, 2, 3]) {
+        await db.prepare(`INSERT INTO users (role, name, email, phone, city, district, password_hash, status, agent_code, level, parent_id)
+          SELECT 'agent', x.name, x.email, x.phone, x.city, x.district, ?, x.status, x.code, x.level, p.id
+          FROM json_to_recordset(?::json) AS x(name text, email text, phone text, city text, district text, status text, code text, level int, parent text) LEFT JOIN users p ON p.email = x.parent`)
+          .run(hash, JSON.stringify(list.filter((p) => p.level === level)));
+      }
+      await db.prepare("DELETE FROM settings WHERE key IN ('test_orders', 'test_filled')").run();
+      await db.prepare("INSERT INTO settings (key, value) VALUES ('bank_details', 'TEST BANK, account 000 000 000 (do not pay)') ON CONFLICT (key) DO UPDATE SET value = excluded.value").run();
+      await db.prepare("INSERT INTO settings (key, value) VALUES ('questions', '[]') ON CONFLICT (key) DO UPDATE SET value = excluded.value").run();
+    });
+    const by = (x) => ({ req, res, user, log, ...x });
+    await press('POST', '/api/admin/products/gloma', by({}));
+    await db.prepare("UPDATE products SET active = 1 WHERE code = 'ONLINEXCO'").run();
+    const seller = await db.prepare("SELECT * FROM users WHERE email = 'partner1-1@test.example'").get();
+    let n = 0;
+    const buy = async (code, plan) => {
+      const pl = await db.prepare('SELECT pl.id FROM plans pl JOIN products p ON p.id = pl.product_id WHERE p.code = ? AND pl.code = ?').get(code, plan);
+      n++;
+      const o = await press('POST', '/api/orders', by({ user: seller, body: { agree: true, customer: { name: `Test Customer ${n}`, phone: `07110000${String(n).padStart(2, '0')}`, email: `customer${n}@test.example` },
+        items: [{ plan_id: pl.id, qty: 1, requirements: 'Made-up test order' }] } }));
+      return (await db.prepare('SELECT id, total FROM orders WHERE order_no = ?').get(o.order_no));
+    };
+    const change = (id, body) => press('PUT', '/api/admin/orders/:id', by({ params: { id: String(id) }, body }));
+    const sold = async (code, plan) => {
+      const o = await buy(code, plan);
+      if ((await change(o.id, { action: 'confirm_payment' })).status !== 'delivered') await change(o.id, { action: 'deliver', delivery_note: 'Test delivery' });
+      return o;
+    };
+    const ids = {};
+    for (const s of testSite.SALES) ids[s.key] = (await sold(s.code, s.plan)).id;
+    const sub = await db.prepare('SELECT * FROM subs ORDER BY id LIMIT 1').get();
+    ids.renewal = (await press('POST', '/api/admin/subs/:id/pay', by({ params: { id: String(sub.id) }, body: { cycle: sub.cycles + 1, amount: 2999, ref: 'TEST-2' } }))).id;
+    for (const [key, part] of [['back', 1], ['half', 2]]) {
+      const o = await sold('WEB-NORMAL', 'NORMAL');
+      await press('POST', '/api/admin/orders/:id/refund', by({ params: { id: String(o.id) }, body: { amount: o.total / part, reason: 'Test refund' } }));
+      ids[key] = o.id;
+    }
+    await buy('WEB-3D', '3D'); // waits for its payment
+    for (const [k, v] of [['test_orders', JSON.stringify(ids)], ['test_filled', (await db.prepare(`SELECT ${NOW} AS t`).get()).t]]) await db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value').run(k, v);
+    return { ok: true, people: list.length, checks: await testChecks() };
+  } finally { filling = false; testSite.setQuiet(false); }
+});
+
 // ---------------------------------------------------------------- backups (backend/src/backup.js)
 // Every night: a locked copy of all tables, put back in a test, and sent to the store's own Gmail. So it is not only where the live data is.
 const BACKUP_MAIL_MAX = 17 * 1024 * 1024; // Gmail takes 25 MB, and an attachment grows by a third
@@ -4095,7 +4177,7 @@ const shareTags = () => `<meta property="og:site_name" content="SmartTime">
   <meta property="og:image:height" content="630">
   <meta name="twitter:card" content="summary_large_image">
 </head>`;
-const pageHtml = (file) => fs.readFileSync(file, 'utf8').replace('</head>', shareTags)
+const pageHtml = (file) => (testSite.on() ? testSite.page : String)(fs.readFileSync(file, 'utf8')).replace('</head>', shareTags)
   .replace(/(src|href)="(\/(?:js|css)\/[\w.-]+)"/g, (all, attr, url) => `${attr}="${versioned(url)}"${url === '/js/i18n.js' ? ` data-words="${versioned('/js/words.js')}"` : ''}`);
 
 function serveStatic(req, res, pathname, version = '') {
@@ -4268,8 +4350,8 @@ async function hostedHandler(req, res) {
       await init();
     } catch (e) {
       console.error(e);
-      await problems.down(e);
-      return sendJson(res, 503, { error: 'The database is not reachable right now. Please try again in a minute.' });
+      if (!e.refused) await problems.down(e);
+      return sendJson(res, 503, { error: e.refused && testSite.on() ? e.message : 'The database is not reachable right now. Please try again in a minute.' });
     }
   }
   return handler(req, res);

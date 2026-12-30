@@ -9,6 +9,8 @@ const crypto = require('node:crypto');
 const { AsyncLocalStorage } = require('node:async_hooks');
 const { Pool, types } = require('pg');
 
+const testSite = require('./test-site');
+
 const ROOT = path.join(__dirname, '../..');
 try { process.loadEnvFile(path.join(ROOT, '.env')); } catch { /* no .env file */ }
 // Lines still holding the example text from .env.example count as empty.
@@ -775,9 +777,11 @@ if (!process.env.DATABASE_URL && process.env.POSTGRES_URL) process.env.DATABASE_
 let started = null;
 function init() {
   if (!started) started = (async () => {
+    testSite.checkEnv();
     // A host like Vercel has no lasting disk, so the built-in database would lose everything.
     if (process.env.VERCEL && !process.env.DATABASE_URL) throw new Error('No DATABASE_URL: add a Postgres database to this Vercel project');
     pool = !process.env.DATABASE_URL ? await startLocal() : process.env.VERCEL ? await hostedPool(process.env.DATABASE_URL) : poolFor(process.env.DATABASE_URL);
+    const fresh = await testSite.checkDatabase(query); // stops here when this is the other site's database
     let ready = false;
     if (process.env.VERCEL) {
       try {
@@ -812,7 +816,7 @@ function init() {
       }
     }
     if (!ready) {
-      await query(SCHEMA);
+      await query(fresh && testSite.on() ? `${SCHEMA};\n${testSite.MARK}` : SCHEMA);
       // Supabase also serves tables through its public API. With Row Level Security on and no policies, that API
       // cannot read or change them; the shop itself connects as the table owner, which is not limited.
       for (const t of TABLES) await query(`ALTER TABLE ${t} ENABLE ROW LEVEL SECURITY`);
@@ -820,6 +824,7 @@ function init() {
       await fillDistricts();
       await seed();
     }
+    if (testSite.on()) await testAdmin();
     return { where: process.env.DATABASE_URL ? 'online database (DATABASE_URL)' : `built-in database (${path.join(DATA_DIR, 'pg')})` };
   })();
   // A failed start (e.g. database asleep) is retried on the next request instead of being remembered.
@@ -948,11 +953,18 @@ async function getSettings() {
   return out;
 }
 
+// The test site makes its own admin: TEST_EMAIL and TEST_PASSWORD.
+async function testAdmin() {
+  if (await db.prepare("SELECT 1 FROM users WHERE role = 'admin'").get()) return;
+  await db.prepare("INSERT INTO users (role, name, email, password_hash, status) VALUES ('admin', 'Test Admin', ?, ?, 'active') ON CONFLICT DO NOTHING")
+    .run(testSite.emails()[0].toLowerCase(), hashPassword(testSite.password()));
+}
+
 // ---------- first-run seed: just an admin with a random password (no sample products; add your own in Admin) ----------
 async function seed() {
   // backend/seed-demo.js and the data copy script load their own data instead. On Vercel the login file could not be saved,
   // so an empty online database is filled from this PC (npm run copy-data / npm run seed).
-  if (process.env.SKIP_SEED || process.env.VERCEL) return;
+  if (process.env.SKIP_SEED || process.env.VERCEL || testSite.on()) return;
   if (await db.prepare("SELECT 1 FROM users WHERE role = 'admin'").get()) return;
   const adminPw = randomPassword();
   await db.prepare(`INSERT INTO users (role, name, email, password_hash, status) VALUES ('admin', 'Store Admin', 'admin@technest.lk', ?, 'active')`)

@@ -136,6 +136,32 @@ Errors on visitors' screens count from the third time. Customer details, keys an
 - When the database does not answer, the email goes to the store's own Gmail.
 - When the whole site is down it can't send anything. Let a free watcher (UptimeRobot, every 5 minutes) open `/api/health`: 200 = the site and its database answer.
 
+## The test site
+
+A second copy of the site with its own database and made-up people, to try orders, refunds and new versions without touching the shop.
+It runs the same code; three settings make it a test site (`backend/src/test-site.js`). Never put them on the live project.
+
+What keeps the two apart:
+- The test database carries a mark, written when it is made. A test site opens no other database, and the live site never opens that one. A wrong address stops the site; nothing is changed.
+- Every email goes to `TEST_EMAIL`, with the real receiver in the subject. SMS come as emails too, so Dialog is not used. Photos stay in the test database.
+- Preview deployments (other branches) of the live project never open the live database.
+
+Set it up once:
+1. **Branch**: push a branch called `test`. New work goes there first, then to `main`.
+2. **Supabase**: New project, name `smarttime-test`, region West Europe (Ireland) like the live one. Connect → Session pooler → copy the address.
+3. **Vercel**: Add New → Project, the same repository, name `smarttime-test`. Before Deploy, add these Environment Variables:
+   - `DATABASE_URL`: the address of the **new** database
+   - `TEST_SITE`: `1`
+   - `TEST_EMAIL`: the address that gets every email and SMS (also the admin's sign-in)
+   - `TEST_PASSWORD`: a new password, 10 letters or more (for the admin and every made-up agent)
+   - `GMAIL_USER` and `GMAIL_APP_PASSWORD`: to get the emails
+   - `INTEGRATION_KEY` and `BACKUP_KEY`: only to test those parts, and **new** ones, not the live keys
+4. In that project: Settings → Environments → Production → Branch Tracking: `test`. Then deploy.
+5. Sign in with `TEST_EMAIL` and `TEST_PASSWORD`, open **Settings → Test data**, press **Make test data**. It makes 64 people, the Gloma products and 8 orders,
+   and compares the commission with the numbers of the specification. "Start again" deletes it all and makes it new.
+
+Never restore a backup of the real shop into the test database: it has real customers in it, and the test site refuses to open it.
+
 ## Before going live
 
 - **Change the admin password** (Admin → Settings), or add an admin with your real email and remove the default one.
