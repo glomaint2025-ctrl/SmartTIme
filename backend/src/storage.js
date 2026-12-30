@@ -56,6 +56,16 @@ async function saveFile(name, buf, contentType) {
   return `${SB_URL}/storage/v1/object/public/${BUCKET}/${encodeURIComponent(name)}`;
 }
 
+// Delete an uploaded file by the URL saveFile() gave. A file that is already gone is fine.
+async function removeFile(url) {
+  const name = decodeURIComponent(String(url).split('/').pop());
+  if (!/^[\w-]+\.\w+$/.test(name)) return;
+  if (MODE === 'local') return void fs.rmSync(path.join(UPLOAD_DIR, name), { force: true });
+  if (MODE === 'db') return void await db.prepare('DELETE FROM files WHERE name = ?').run(name);
+  const r = await fetch(`${SB_URL}/storage/v1/object/${BUCKET}/${encodeURIComponent(name)}`, { method: 'DELETE', headers: headers() });
+  if (!r.ok && r.status !== 404) console.error(`Supabase Storage delete failed: ${r.status}`);
+}
+
 // Files kept in the database: size + type, and one piece of the bytes (start is 0-based).
 async function fileInfo(name) {
   return db.prepare('SELECT content_type, octet_length(data) AS size FROM files WHERE name = ?').get(name);
@@ -66,4 +76,6 @@ async function fileChunk(name, start, length) {
 }
 
 const storageWhere = MODE === 'supabase' ? `Supabase Storage (bucket "${BUCKET}")` : MODE === 'db' ? 'the database (files table)' : UPLOAD_DIR;
-module.exports = { saveFile, fileInfo, fileChunk, UPLOAD_DIR, storageMode: MODE, storageOnline: MODE !== 'local', storageWhere };
+// How the addresses of our own uploads start.
+const FILE_BASE = MODE === 'supabase' ? `${SB_URL}/storage/v1/object/public/${BUCKET}/` : MODE === 'db' ? '/api/files/' : '/uploads/';
+module.exports = { saveFile, removeFile, FILE_BASE, fileInfo, fileChunk, UPLOAD_DIR, storageMode: MODE, storageOnline: MODE !== 'local', storageWhere };

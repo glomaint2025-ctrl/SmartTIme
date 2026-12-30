@@ -2559,8 +2559,8 @@ html:is([lang="si"], [lang="ta"]) :is(h1, h2, h3, h4) { line-height: 1.35; }
 .ds-link { display: flex; align-items: center; gap: 12px; flex: 1 1 200px; min-width: 0; padding: 0; border: 0; background: none; color: var(--ink); text-align: left; font: inherit; cursor: pointer; } .ds-link:hover b { text-decoration: underline; }
 #dsSide { scroll-margin-top: 84px; } @media (min-width: 1024px) { #dsSide { scroll-margin-top: 150px; } }
 @media (max-width: 560px) { .ds-link { flex-basis: 150px; } .ds-row { flex-wrap: wrap; row-gap: 6px; } .ds-row .ds-who { flex-basis: calc(100% - 180px); } .ds-row .ds-num.wide { display: none; } .ds-row .ds-pill { width: 100%; } }
-/* Eleven admin sections on one line on a laptop: without the icons. */
-@media (min-width: 1024px) and (max-width: 1399px) { .top-nav-wrap { padding-inline: 12px; } .top-nav { gap: 1px; } .top-nav-link { padding: 0 10px; gap: 5px; font-size: 13px; } .top-nav-link > svg { display: none; } }
+/* Twelve admin sections on one line on a laptop: without the icons. */
+@media (min-width: 1024px) and (max-width: 1399px) { .top-nav-wrap { padding-inline: 12px; } .top-nav { gap: 1px; } .top-nav-link { padding: 0 8px; gap: 5px; font-size: 13px; } .top-nav-link > svg { display: none; } }
 
 /* Prices on request, plans paid every month, and Admin -> Products -> Gloma products */
 .pdp-price .per { color: var(--ink-3); font-size: 16px; } .p-price .price.ask { font-size: 18px; }
@@ -2628,3 +2628,26 @@ html:is([lang="si"], [lang="ta"]) :is(h1, h2, h3, h4) { line-height: 1.35; }
 /* Admin -> Renewals: change plan */
 .cp-when { display: grid; gap: 8px; } .cp-when .check { margin: 0; } #cnow[hidden] { display: none; }
 @media (max-width: 1199px) { #subList table.t th, #subList table.t td { padding-inline: 10px; } #subList .btn.sm { padding-inline: 11px; } }
+
+/* Training lessons and marketing files (admin and agents) */
+.mt-pic { position: relative; display: grid; place-items: center; overflow: hidden; background: var(--surface-2); color: var(--ink-3); }
+.mt-pic img { width: 100%; height: 100%; object-fit: cover; }
+.mt-pic i { position: absolute; display: grid; place-items: center; width: 40px; height: 40px; border-radius: 50%; background: rgba(8, 18, 34, .78); color: #fff; }
+.mt-list { padding-block: 4px; } .mt-row { display: flex; align-items: center; gap: 14px; padding: 12px 0; border-top: 1px solid var(--line); } .mt-row:first-child { border-top: 0; }
+.mt-row .mt-pic { flex: none; width: 72px; height: 54px; border-radius: 10px; } .mt-row .mt-pic i { width: 26px; height: 26px; }
+.mt-row .grow { flex: 1; min-width: 0; } .mt-row b { display: block; overflow-wrap: anywhere; } .mt-row small { display: block; color: var(--ink-3); } .mt-row.off .mt-pic { opacity: .5; }
+.mt-two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+#matForm input[type=file] { height: auto; padding: 9px 12px; }
+.mt-has { display: flex; align-items: center; gap: 12px; } .mt-has[hidden] { display: none; } .mt-has img { width: 96px; height: 72px; object-fit: cover; border-radius: 10px; } .mt-has a { display: inline-flex; align-items: center; gap: 6px; color: var(--brand); font-weight: 600; }
+.mt-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 16px; } .mt-top .select { width: auto; height: 42px; }
+.mt-prog { display: grid; gap: 8px; max-width: 420px; margin-bottom: 18px; } .mt-note { margin: 0 0 16px; }
+.mt-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr)); gap: 16px; align-items: start; }
+.mt-card { display: flex; flex-direction: column; width: 100%; padding: 0; overflow: hidden; color: var(--ink); font: inherit; text-align: left; }
+button.mt-card { cursor: pointer; height: 100%; } button.mt-card:hover { border-color: var(--brand); } button.mt-card:focus-visible { outline: 3px solid var(--brand); outline-offset: 2px; }
+.mt-card > .mt-pic { width: 100%; aspect-ratio: 16 / 9; } article.mt-card > .mt-pic { aspect-ratio: 4 / 3; } article.mt-card > .mt-pic img { object-fit: contain; }
+.mt-in { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; min-width: 0; padding: 14px 16px 16px; } .mt-in > small { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; color: var(--ink-3); } .mt-in > small:empty { display: none; }
+.mt-in > b { font-size: 16px; line-height: 1.35; overflow-wrap: anywhere; }
+.mt-text { width: 100%; max-height: 150px; margin: 0; padding: 10px 12px; overflow: auto; border-radius: 10px; background: var(--surface-2); color: var(--ink-2); font: inherit; font-size: 14px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
+.mt-text.full { max-height: none; padding: 0; background: none; color: var(--ink); font-size: 15.5px; line-height: 1.7; } .mt-lesson { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; } .mt-lesson > img { max-width: 100%; max-height: 60vh; margin-inline: auto; border-radius: 12px; }
+.mt-top .chips { flex-wrap: wrap; }
+@media (max-width: 560px) { .mt-card > .mt-pic:not(:has(img)) { display: none; } .mt-row { flex-wrap: wrap; } .mt-row > .row { width: 100%; } .mt-top .select { width: 100%; } }

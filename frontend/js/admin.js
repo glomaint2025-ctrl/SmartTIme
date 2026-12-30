@@ -71,13 +71,14 @@
       { key: 'products', label: 'Products', icon: 'tag' },
       { key: 'agents', label: 'Agents', icon: 'users' },
       { key: 'districts', label: 'Districts', icon: 'pin', title: 'District network' },
+      { key: 'training', label: 'Training', icon: 'book', title: 'Training and marketing' },
       { key: 'messages', label: 'Messages', icon: 'chat' },
       { key: 'payouts', label: 'Payouts', icon: 'wallet', title: 'Commission and payouts' },
       { key: 'reports', label: 'Reports', icon: 'chart' },
       { key: 'settings', label: 'Settings', icon: 'settings', title: 'Store settings' },
       { key: 'security', label: 'Security', icon: 'shield' },
     ],
-    onRoute: (key, view) => ({ overview, orders, renewals, products, agents, messages: messagesView, payouts, categories, settings: settingsView, security: (el) => security.view(el), districts: (el) => districts.view(el), reports: (el) => reports.view(el) }[key](view)),
+    onRoute: (key, view) => ({ overview, orders, renewals, products, agents, messages: messagesView, payouts, categories, settings: settingsView, security: (el) => security.view(el), districts: (el) => districts.view(el), reports: (el) => reports.view(el), training: (el) => training.view(el) }[key](view)),
   });
 
   async function refreshBadges(range) {
@@ -94,6 +95,8 @@
   const districts = TN.districts({ shell, dateSpan: (...a) => dateSpan(...a), datePresets: () => DATE_PRESETS, openAgent: (code) => goSearch('agents', code), approve: (...a) => approveAgent(...a) });
   // The Reports page is in admin-reports.js.
   const reports = TN.reports({ dateSpan: (...a) => dateSpan(...a), datePresets: () => DATE_PRESETS, downloadCsv: (...a) => downloadCsv(...a), shell });
+  // The Training page (lessons and marketing files for the agents) is in admin-training.js.
+  const training = TN.training({ shell });
   // The commission limit from Settings: at most pct % of the price less your cost (priceFor() in backend/server.js). No known cost = no limit yet.
   let caps = { first: 0, renew: 0 };
   const loadCaps = async () => { const s = await api('/api/admin/settings'); caps = { first: Number(s.comm_cap_first) || 0, renew: Number(s.comm_cap_renew) || 0 }; };

@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { db, tx, init, sqlTime, hashPassword, verifyPassword, newAgentCode, getSettings, ROOT } = require('./src/db');
-const { saveFile, fileInfo, fileChunk, UPLOAD_DIR, storageWhere } = require('./src/storage');
+const { saveFile, removeFile, FILE_BASE, fileInfo, fileChunk, UPLOAD_DIR, storageWhere } = require('./src/storage');
 const { DISTRICTS, cleanDistrict, districtFromCity } = require('./src/districts');
 const gloma = require('./src/gloma');
 const ledger = require('./src/ledger');
@@ -89,7 +89,7 @@ function sendJson(res, status, data, headers = {}) {
 }
 
 // Save a data-URL image (PNG/JPG/WebP) and return its URL (local /uploads or Supabase Storage).
-async function saveImage(dataUrl, maxBytes = 5 * 1024 * 1024) {
+async function saveImage(dataUrl, maxBytes = 5 * 1024 * 1024, prefix = '') {
   const m = /^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/=]+)$/.exec(String(dataUrl || ''));
   if (!m) throw bad('Please upload a PNG, JPG or WebP image');
   const buf = Buffer.from(m[2], 'base64');
@@ -99,7 +99,7 @@ async function saveImage(dataUrl, maxBytes = 5 * 1024 * 1024) {
     || (m[1] === 'webp' && buf.toString('ascii', 8, 12) === 'WEBP');
   if (!ok) throw bad('That file does not look like a valid image');
   const ext = m[1] === 'jpeg' ? 'jpg' : m[1];
-  return saveFile(`${crypto.randomBytes(10).toString('hex')}.${ext}`, buf, `image/${m[1]}`);
+  return saveFile(`${prefix}${crypto.randomBytes(10).toString('hex')}.${ext}`, buf, `image/${m[1]}`);
 }
 
 // ---------------------------------------------------------------- router
@@ -108,7 +108,7 @@ function route(method, pattern, opts, handler) {
   if (typeof opts === 'function') { handler = opts; opts = {}; }
   const keys = [];
   const re = new RegExp('^' + pattern.replace(/:(\w+)/g, (_, k) => { keys.push(k); return '([^/]+)'; }) + '/?$');
-  routes.push({ method, re, keys, handler, role: opts.role, raw: !!opts.raw, bodyLimit: opts.bodyLimit || 64 * 1024 });
+  routes.push({ method, re, keys, handler, role: opts.role, raw: opts.raw, bodyLimit: opts.bodyLimit || 64 * 1024 });
 }
 
 // ---------------------------------------------------------------- auth
@@ -1183,7 +1183,7 @@ route('GET', '/api/agent/notifications', { role: 'agent' }, async ({ user }) => 
   const since = daysAgo(7);
   const STEPS = ['delivered_at', 'paid_at', 'slip_at', 'created_at'];
   await syncLedger();
-  const [unpaid, orders, chats, payouts, moves, team, logs] = await Promise.all([
+  const [unpaid, orders, chats, payouts, moves, team, logs, lessons] = await Promise.all([
     db.prepare("SELECT COUNT(*) n FROM orders WHERE agent_id = ? AND status = 'awaiting_payment' AND slip = ''").get(user.id),
     all(`SELECT o.order_no, o.sub_id, o.customer_name, o.status, o.created_at, o.slip_at, o.paid_at, o.delivered_at, o.updated_at,
         COALESCE(oc.amount, 0) share, o.agent_id = ? AS mine, s.name seller
@@ -1200,6 +1200,7 @@ route('GET', '/api/agent/notifications', { role: 'agent' }, async ({ user }) => 
     // Sign-ins from a new device, and 5 or more wrong passwords.
     all(`SELECT code, n, place, at t FROM audit_log WHERE at >= ${since} AND ((user_id = ? AND code = 'signin' AND what LIKE '%new device%') OR (code = ? AND level = 'bad'))
        ORDER BY id DESC LIMIT 20`, user.id, `wrong:${user.id}`),
+    all(`SELECT section, name, shown_at t FROM materials WHERE active = 1 AND shown_at >= ${since} ORDER BY shown_at DESC LIMIT 10`),
   ]);
   const ids = chats.map((c) => c.id);
   const [unread, messages, store] = await Promise.all([unreadFor(user.id, ids),
@@ -1217,6 +1218,7 @@ route('GET', '/api/agent/notifications', { role: 'agent' }, async ({ user }) => 
   feed.push(...messages.map((m) => ({ kind: 'message', who: m.role === 'admin' ? store : m.name, t: m.t })),
     ...payouts.map((p) => ({ kind: 'payout', amount: p.amount, method: p.method, t: p.t })),
     ...moves.map((m) => ({ kind: m.kind, order: m.order_no, amount: m.kind === 'approve' ? m.base : -m.amount, t: m.t })),
+    ...lessons.map((m) => ({ kind: m.section, what: m.name, t: m.t })),
     ...team.map((m) => ({ kind: 'team', who: m.name, parent: m.deeper ? m.parent : '', pending: m.status === 'pending', t: m.t })),
     ...logs.map((l) => ({ kind: l.code === 'signin' ? 'device' : 'wrong', n: l.n, place: l.place, t: l.t })));
   feed.sort((a, b) => String(b.t).localeCompare(String(a.t)));
@@ -1807,6 +1809,103 @@ route('POST', '/api/admin/upload-video', { role: 'admin', raw: true, bodyLimit: 
   const looksWebm = rawBody[0] === 0x1a && rawBody[1] === 0x45 && rawBody[2] === 0xdf && rawBody[3] === 0xa3;
   if ((ext === 'mp4' && !looksMp4) || (ext === 'webm' && !looksWebm)) throw bad('That file does not look like a valid video');
   return { url: await saveFile(`${crypto.randomBytes(10).toString('hex')}.${ext}`, rawBody, `video/${ext}`) };
+});
+
+// ---------------------------------------------------------------- training lessons and marketing files
+// The photos and PDFs of this page have names that start with "mat-", so nothing else can be put in or deleted here.
+const ourFile = (url, ext) => url.startsWith(FILE_BASE) && new RegExp(`^mat-[0-9a-f]{20}\\.(${ext})$`).test(url.slice(FILE_BASE.length));
+const SECTION_NAME = { training: 'training lesson', marketing: 'marketing file' };
+
+// PDF_MAX: the host takes at most 4.5 MB in one request.
+const PDF_MAX = 4 * 1024 * 1024;
+route('POST', '/api/admin/materials/photo', { role: 'admin', bodyLimit: 5 * 1024 * 1024 }, async ({ body }) => ({ url: await saveImage(body.data, 3 * 1024 * 1024, 'mat-') }));
+route('POST', '/api/admin/materials/pdf', { role: 'admin', raw: 'pdf', bodyLimit: PDF_MAX }, async ({ rawBody }) => {
+  if (rawBody.toString('latin1', 0, 5) !== '%PDF-') throw bad('That file does not look like a PDF');
+  return { url: await saveFile(`mat-${crypto.randomBytes(10).toString('hex')}.pdf`, rawBody, 'application/pdf') };
+});
+
+async function materialInput(b) {
+  const x = {
+    section: b.section,
+    name: str(b.name, { min: 2, max: 120, name: 'Title' }),
+    body: str(b.body, { max: 6000, name: 'Text' }),
+    image: str(b.image, { max: 400, name: 'Photo' }),
+    file: str(b.file, { max: 400, name: 'PDF' }),
+    link: str(b.link, { max: 400, name: 'Link' }),
+    lang: b.lang || '',
+    product_id: b.section === 'marketing' ? int(b.product_id, { min: 1, name: 'Product', allowNull: true }) : null,
+    sort: b.section === 'training' ? int(b.sort || 0, { max: 999, name: 'Lesson number' }) : 0,
+    active: b.active ? 1 : 0,
+  };
+  if (!Object.hasOwn(SECTION_NAME, x.section)) throw bad('Choose training or marketing');
+  if (!['', 'en', 'si', 'ta'].includes(x.lang)) throw bad('Choose a language');
+  if (x.image && !ourFile(x.image, 'png|jpg|webp')) throw bad('Please upload the photo again');
+  if (x.file && !ourFile(x.file, 'pdf')) throw bad('Please upload the PDF again');
+  if (x.link && !/^https:\/\/[^\s"'<>]+$/.test(x.link)) throw bad('The link must start with https://');
+  if (!x.body && !x.image && !x.file && !x.link) throw bad('Add a text, a photo, a PDF or a link');
+  if (x.product_id && !(await db.prepare('SELECT 1 FROM products WHERE id = ?').get(x.product_id))) throw bad('That product is not in the store any more');
+  return x;
+}
+const MATERIAL_ORDER = "ORDER BY m.section DESC, CASE WHEN m.section = 'training' THEN m.sort ELSE 0 END, CASE WHEN m.section = 'training' THEN m.id ELSE -m.id END";
+// Files nobody uses any more, after a change or a delete.
+async function dropFiles(urls) {
+  for (const u of urls.filter(Boolean)) {
+    if (await db.prepare('SELECT 1 FROM materials WHERE image = ? OR file = ? LIMIT 1').get(u, u)) continue;
+    try { await removeFile(u); } catch (e) { console.error('Could not delete a file:', e.message); }
+  }
+}
+
+route('GET', '/api/admin/materials', { role: 'admin' }, async () => {
+  const [list, agents] = await Promise.all([
+    db.prepare(`SELECT m.*, p.name AS product, (SELECT COUNT(*) FROM material_done d JOIN users u ON u.id = d.user_id WHERE d.material_id = m.id AND u.role = 'agent' AND u.status = 'active') AS done
+      FROM materials m LEFT JOIN products p ON p.id = m.product_id ${MATERIAL_ORDER}`).all(),
+    db.prepare("SELECT COUNT(*) n FROM users WHERE role = 'agent' AND status = 'active'").get(),
+  ]);
+  return { list, agents: agents.n };
+});
+
+route('POST', '/api/admin/materials', { role: 'admin' }, async ({ body, log }) => {
+  const x = await materialInput(body);
+  const id = Number((await db.prepare('INSERT INTO materials (section, name, body, image, file, link, lang, product_id, sort, active, shown_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
+    .run(x.section, x.name, x.body, x.image, x.file, x.link, x.lang, x.product_id, x.sort, x.active, x.active ? localNow() : '')).lastInsertRowid);
+  await log({ kind: 'training', what: `Added the ${SECTION_NAME[x.section]} ${x.name}`, now: x.active ? 'Shown' : 'Hidden' });
+  return { id };
+});
+
+route('PUT', '/api/admin/materials/:id', { role: 'admin' }, async ({ body, params, log }) => {
+  const x = await materialInput(body);
+  const old = await tx(async () => {
+    const was = await db.prepare('SELECT * FROM materials WHERE id = ?').get(Number(params.id));
+    if (!was) throw new HttpError(404, 'This is not here any more');
+    await db.prepare('UPDATE materials SET section=?, name=?, body=?, image=?, file=?, link=?, lang=?, product_id=?, sort=?, active=?, shown_at=? WHERE id=?')
+      .run(x.section, x.name, x.body, x.image, x.file, x.link, x.lang, x.product_id, x.sort, x.active, was.shown_at || (x.active ? localNow() : ''), was.id);
+    return was;
+  });
+  await dropFiles([old.image !== x.image && old.image, old.file !== x.file && old.file]);
+  await log({ kind: 'training', what: `Changed the ${SECTION_NAME[x.section]} ${x.name}`, old: old.name === x.name ? '' : old.name, now: old.active === x.active ? '' : x.active ? 'Shown' : 'Hidden' });
+  return { ok: true };
+});
+
+route('DELETE', '/api/admin/materials/:id', { role: 'admin' }, async ({ params, log }) => {
+  const [old] = await db.prepare('DELETE FROM materials WHERE id = ? RETURNING *').all(Number(params.id));
+  if (!old) return { ok: true };
+  await dropFiles([old.image, old.file]);
+  await log({ kind: 'training', what: `Deleted the ${SECTION_NAME[old.section]} ${old.name}`, now: 'Deleted' });
+  return { ok: true };
+});
+
+// What the agents see: only what is shown, and the product only while it is in the store.
+route('GET', '/api/agent/materials', { role: 'agent' }, async ({ user }) =>
+  db.prepare(`SELECT m.id, m.section, m.name, m.body, m.image, m.file, m.link, m.lang, m.sort, p.id AS product_id, p.name AS product, d.at IS NOT NULL AS done
+    FROM materials m LEFT JOIN products p ON p.id = m.product_id AND p.active = 1 LEFT JOIN material_done d ON d.material_id = m.id AND d.user_id = ?
+    WHERE m.active = 1 ${MATERIAL_ORDER}`).all(user.id));
+
+route('POST', '/api/agent/materials/:id/done', { role: 'agent' }, async ({ params, body, user }) => {
+  const id = Number(params.id);
+  if (!(await db.prepare("SELECT 1 FROM materials WHERE id = ? AND active = 1 AND section = 'training'").get(id))) throw new HttpError(404, 'This lesson is not here any more');
+  if (body.done) await db.prepare('INSERT INTO material_done (material_id, user_id) VALUES (?, ?) ON CONFLICT DO NOTHING').run(id, user.id);
+  else await db.prepare('DELETE FROM material_done WHERE material_id = ? AND user_id = ?').run(id, user.id);
+  return { ok: true };
 });
 
 // ---------------------------------------------------------------- admin: categories
@@ -3205,7 +3304,7 @@ route('PUT', '/api/admin/questions', { role: 'admin' }, async ({ body, log }) =>
 
 // ---------------------------------------------------------------- admin: security
 // The audit log can only be read here: there is no route that changes or deletes a line.
-const LOG_KINDS = ['signin', 'orders', 'products', 'payouts', 'users', 'settings'];
+const LOG_KINDS = ['signin', 'orders', 'products', 'payouts', 'users', 'training', 'settings'];
 const ALERTS = { alert_device: 'An admin signs in from a new device', alert_tries: 'There are many wrong passwords', alert_money: 'Bank details, payouts or refunds change' };
 const LOG_COLUMNS = 'id, at, user_id, who, kind, what, old_value, new_value, n, level, device, ip, place';
 const roleOf = (u) => (u.role === 'admin' ? 'Admin' : u.level === 1 ? 'Main agent' : u.level === 2 ? 'Sub agent' : `Level ${u.level} agent`);
@@ -3340,7 +3439,7 @@ route('PUT', '/api/admin/security/alerts', { role: 'admin' }, async ({ body, req
 const MIME = {
   '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
   '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp',
-  '.ico': 'image/x-icon', '.json': 'application/json', '.woff2': 'font/woff2', '.mp4': 'video/mp4', '.webm': 'video/webm',
+  '.ico': 'image/x-icon', '.json': 'application/json', '.woff2': 'font/woff2', '.mp4': 'video/mp4', '.webm': 'video/webm', '.pdf': 'application/pdf',
 };
 const PAGES = { '/': 'index.html', '/products': 'shop/index.html', '/shop': 'shop/index.html', '/product': 'product.html', '/checkout': 'checkout.html', '/order': 'order.html',
   '/track': 'track.html', '/login': 'login.html', '/register': 'register.html', '/agent': 'agent.html', '/admin': 'admin.html',
@@ -3505,7 +3604,7 @@ async function handler(req, res) {
       const ct = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
       if (r.raw) {
         // Raw uploads use a non-form content type, so browsers block cross-site posts (CSRF).
-        if (!/^video\/[\w.+-]+$/.test(ct)) throw new HttpError(415, 'Send the video file');
+        if (r.raw === 'pdf' ? ct !== 'application/pdf' : !/^video\/[\w.+-]+$/.test(ct)) throw new HttpError(415, r.raw === 'pdf' ? 'Please choose a PDF file' : 'Send the video file');
         rawBody = await readBody(req, r.bodyLimit);
       } else {
         // JSON-only bodies: blocks cross-site form posts (CSRF) since they cannot send application/json.

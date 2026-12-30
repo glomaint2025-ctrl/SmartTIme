@@ -44,9 +44,10 @@
     { key: 'messages', label: 'Messages', icon: 'chat' },
   ];
   if (canHaveTeam) nav.push({ key: 'team', label: 'My team', short: 'Team', icon: 'users' });
-  nav.push({ key: 'payouts', label: 'Wallet', icon: 'wallet' }, { key: 'profile', label: 'Profile', icon: 'user' });
+  nav.push({ key: 'training', label: 'Training', icon: 'book', title: 'Training and marketing' }, { key: 'payouts', label: 'Wallet', icon: 'wallet' }, { key: 'profile', label: 'Profile', icon: 'user' });
 
   // The bell. Each part of a line is a text of its own, so it can be translated.
+  let matTab = 'training'; // the open tab of the training page
   let showOrder = ''; // the order to show when the orders page opens
   const BELL = {
     order: ['receipt', 'brand', 'orders', (x) => `New order ${x.order}`], slip: ['bank', 'warn', 'orders', (x) => `Payment slip sent for ${x.order}`],
@@ -54,6 +55,7 @@
     cancelled: ['x', 'bad', 'orders', (x) => `Order ${x.order} is cancelled`], message: ['chat', 'info', 'messages', (x) => `Message from ${x.who}`],
     payout: ['wallet', 'accent', 'payouts', () => 'We paid your commission'], approve: ['check', 'ok', 'payouts', (x) => `Commission approved for ${x.order}`],
     reverse: ['refresh', 'bad', 'payouts', (x) => `Commission taken back for ${x.order}`], team: ['users', 'info', canHaveTeam ? 'team' : 'overview', () => 'New person in your team'],
+    training: ['book', 'brand', 'training', () => 'New training lesson'], marketing: ['image', 'brand', 'training', () => 'New marketing file'],
     device: ['shield', 'warn', 'profile', () => 'Your account was opened on a new device'], wrong: ['shield', 'bad', 'profile', () => 'Many wrong passwords for your account'],
   };
   async function bellItems() {
@@ -65,9 +67,10 @@
     return { todo, feed: feed.map((x) => {
       const [ic, tone, page, text] = BELL[x.kind];
       return { icon: ic, tone, t: x.t, href: `#${page}`, label: text(x),
-        sub: [x.kind !== 'message' && x.who, x.share && `Your share ${money(x.share)}`, x.seller && `Sold by ${x.seller}`, x.amount && money(x.amount), x.method,
+        sub: [x.kind !== 'message' && x.who, x.what, x.share && `Your share ${money(x.share)}`, x.seller && `Sold by ${x.seller}`, x.amount && money(x.amount), x.method,
           x.parent && `under ${x.parent}`, x.pending && 'Waiting for approval', x.kind === 'wrong' && `${x.n} tries`, x.place].filter(Boolean),
-        go: x.order && page === 'orders' ? () => { showOrder = x.order; if (location.hash === '#orders') shell.refresh(); else location.hash = 'orders'; } : null };
+        go: x.order && page === 'orders' ? () => { showOrder = x.order; if (location.hash === '#orders') shell.refresh(); else location.hash = 'orders'; }
+          : page === 'training' ? () => { matTab = x.kind; if (location.hash === '#training') shell.refresh(); else location.hash = 'training'; } : null };
     }) };
   }
 
@@ -77,7 +80,7 @@
       ? `<div class="pi">${icon('users')}</div><b>Your team</b><p>Earn a share of every sale your sub-agents make.</p><a href="#team" class="btn sm brand block">My team</a>`
       : `<div class="pi">${icon('link')}</div><b>Share and earn</b><p>Send product links with videos to your customers.</p><a href="#products" class="btn sm brand block">Products</a>`,
     nav, bell: bellItems,
-    onRoute: (key, view) => ({ overview, products, orders, messages, team, payouts, profile }[key](view)),
+    onRoute: (key, view) => ({ overview, products, orders, messages, team, training, payouts, profile }[key](view)),
   });
 
   // ------------------------------------------------------------ overview
@@ -194,6 +197,91 @@
 
   function bindCopy(root) {
     $$('[data-copy]', root).forEach((b) => { b.onclick = () => TN.copyText(b.dataset.copy); });
+  }
+
+  // ------------------------------------------------------------ training lessons and marketing files
+  async function training(page) {
+    shell.actions('');
+    const list = await api('/api/agent/materials');
+    page.innerHTML = '<div></div>'; // a box of its own, so its clicks do not stay behind on the next page
+    const view = page.firstChild;
+    const LANG = { en: 'English', si: 'සිංහල', ta: 'தமிழ்' };
+    let langNow = '';
+    // The text an agent sends: the caption, then their own link (to the product, if there is one).
+    const shareText = (m) => [m.body, refLink(m.product_id)].filter(Boolean).join('\n\n');
+    const fileName = (m, url) => `${m.name.replace(/[^\p{L}\p{M}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'file'}.${url.split('.').pop()}`;
+    // Files on another address are only saved, not opened, when that address is asked for a download.
+    const saveUrl = (m, url) => (url.startsWith('http') ? `${url}?download=${encodeURIComponent(fileName(m, url))}` : url);
+    const links = (m) => `${m.image && m.section === 'marketing' ? `<a class="btn sm ghost" href="${esc(saveUrl(m, m.image))}" download="${esc(fileName(m, m.image))}">${icon('download', 'sm')}Photo</a>` : ''}
+      ${m.file ? `<a class="btn sm ghost" href="${esc(m.file)}" target="_blank" rel="noopener">${icon('receipt', 'sm')}PDF</a>` : ''}
+      ${m.link ? `<a class="btn sm ghost" href="${esc(m.link)}" target="_blank" rel="noopener">${icon(TN.isVideo(m.link) ? 'play' : 'link', 'sm')}${TN.isVideo(m.link) ? 'Video' : 'Open link'}</a>` : ''}`;
+    const chip = (m) => (m.lang ? `<span class="badge">${LANG[m.lang]}</span>` : '');
+
+    const lessonCard = (m, i) => `<button type="button" class="card mt-card" data-lesson="${m.id}">${TN.materialPic(m)}
+      <span class="mt-in"><small><span>Lesson ${m.sort || i + 1}</span> ${chip(m)}</small><b>${esc(m.name)}</b>
+      ${m.done ? `<span class="badge ok">${icon('check', 'sm')}Finished</span>` : '<span class="badge">Not finished</span>'}</span></button>`;
+    const shareCard = (m) => `<article class="card mt-card">${m.image || m.link ? TN.materialPic(m) : ''}
+      <div class="mt-in"><small>${m.product ? `<span>${esc(m.product)}</span>` : ''} ${chip(m)}</small><b>${esc(m.name)}</b>
+        <pre class="mt-text">${esc(shareText(m))}</pre>
+        <div class="row wrap-row"><button type="button" class="btn sm primary" data-share="${m.id}">${icon('share', 'sm')}Share</button>
+          <button type="button" class="btn sm ghost" data-copy="${esc(shareText(m))}">${icon('copy', 'sm')}Copy text</button>${links(m)}</div></div></article>`;
+
+    function openLesson(m) {
+      const box = TN.modal({ title: m.name, wide: true,
+        body: `<div class="mt-lesson">${TN.isVideo(m.link) ? `<div class="vid-prev">${TN.videoEmbed(m.link, m.name)}</div>` : ''}
+          ${m.image ? `<img src="${esc(m.image)}" alt="">` : ''}${m.body ? `<pre class="mt-text full">${esc(m.body)}</pre>` : ''}
+          <div class="row wrap-row">${links(m)}</div></div>`,
+        foot: `<button class="btn ghost" data-close>Close</button><button class="btn ${m.done ? 'ghost' : 'primary'}" data-done>${icon('check', 'sm')}${m.done ? 'Mark as not finished' : 'I finished this lesson'}</button>` });
+      $('[data-done]', box.el).onclick = async (e) => {
+        const b = e.currentTarget;
+        TN.setBusy(b, true);
+        try { await api(`/api/agent/materials/${m.id}/done`, { method: 'POST', body: { done: !m.done } }); m.done = !m.done; box.close(); draw(); }
+        catch (ex) { toast(ex.message, 'error'); TN.setBusy(b, false); }
+      };
+    }
+    // On phones the photo and the text go together to any app. Elsewhere the text goes to WhatsApp.
+    async function share(m, b) {
+      const text = shareText(m);
+      if (!navigator.share || !matchMedia('(pointer: coarse)').matches) { window.open(waLink(text), '_blank', 'noopener'); return; }
+      TN.setBusy(b, true);
+      try {
+        const what = { text };
+        if (m.image) {
+          const blob = await (await fetch(m.image)).blob();
+          const files = [new File([blob], fileName(m, m.image), { type: blob.type })];
+          if (navigator.canShare && navigator.canShare({ files })) { what.files = files; await TN.copyText(text); } // some apps drop the text beside a photo: it can be pasted
+        }
+        await navigator.share(what);
+      } catch (ex) { if (ex.name !== 'AbortError') toast('Could not share it. Save the photo and copy the text instead.', 'error'); }
+      TN.setBusy(b, false);
+    }
+
+    function draw() {
+      const all = list.filter((m) => m.section === matTab);
+      const langs = [...new Set(all.map((m) => m.lang).filter(Boolean))];
+      if (!langs.includes(langNow)) langNow = '';
+      const rows = all.filter((m) => !langNow || !m.lang || m.lang === langNow);
+      const lesson = matTab === 'training';
+      const done = all.filter((m) => m.done).length;
+      const n = (s) => list.filter((m) => m.section === s).length;
+      view.innerHTML = `<div class="mt-top"><div class="chips" role="tablist">
+          ${[['training', 'Training lessons'], ['marketing', 'Marketing files']].map(([k, l]) => `<button type="button" role="tab" aria-selected="${matTab === k}" class="chip ${matTab === k ? 'active' : ''}" data-mt="${k}"><span>${l}</span> <span class="count">${n(k)}</span></button>`).join('')}</div>
+          ${langs.length ? `<select class="select" id="mtLang" aria-label="Language"><option value="">All languages</option>${langs.map((k) => `<option value="${k}" ${k === langNow ? 'selected' : ''}>${LANG[k]}</option>`).join('')}</select>` : ''}</div>
+        ${all.length ? (lesson ? `<div class="mt-prog"><b>${done} of ${all.length} lessons finished</b><div class="progress"><i style="width:${Math.round(done / all.length * 100)}%"></i></div></div>`
+            : '<p class="muted mt-note">Your own link is already in every text, so the orders come to you.</p>')
+          + `<div class="mt-grid">${rows.map((m) => (lesson ? lessonCard(m, all.indexOf(m)) : shareCard(m))).join('')}</div>`
+          : `<div class="empty card">${icon(lesson ? 'book' : 'image', 'lg')}<b>${lesson ? 'No lessons yet' : 'No marketing files yet'}</b><span>We will tell you here when there is something new.</span></div>`}`;
+      bindCopy(view);
+      if ($('#mtLang')) $('#mtLang').onchange = (e) => { langNow = e.target.value; draw(); };
+    }
+    draw();
+    view.onclick = (e) => {
+      const t = e.target.closest('[data-mt]'); const l = e.target.closest('[data-lesson]'); const s = e.target.closest('[data-share]');
+      const by = (id) => list.find((m) => m.id === Number(id));
+      if (t) { matTab = t.dataset.mt; draw(); }
+      if (l) openLesson(by(l.dataset.lesson));
+      if (s) share(by(s.dataset.share), s);
+    };
   }
 
   // ------------------------------------------------------------ products

@@ -39,7 +39,7 @@ const als = new AsyncLocalStorage();
 // "?" placeholders -> $1, $2, ... (the shop's SQL never uses a literal "?").
 const toPg = (sql) => { let i = 0; return sql.replace(/\?/g, () => `$${++i}`); };
 // Tables with an id column: INSERTs return it as lastInsertRowid.
-const ID_TABLES = new Set(['users', 'categories', 'products', 'plans', 'license_keys', 'orders', 'order_items', 'payouts', 'order_commissions', 'conversations', 'messages', 'tries', 'refunds', 'subs']);
+const ID_TABLES = new Set(['users', 'categories', 'products', 'plans', 'license_keys', 'orders', 'order_items', 'payouts', 'order_commissions', 'conversations', 'messages', 'tries', 'refunds', 'subs', 'materials']);
 
 const isTransientPoolErr = (e) => !!e && (
   e.code === '53300' || e.code === 'ECONNRESET' || e.code === 'ETIMEDOUT'
@@ -230,6 +230,30 @@ ALTER TABLE subs ADD COLUMN IF NOT EXISTS was_plan TEXT NOT NULL DEFAULT ''`;
 const ADD_REMIND = `ALTER TABLE subs ADD COLUMN IF NOT EXISTS remind_for TEXT NOT NULL DEFAULT '';
 ALTER TABLE subs ADD COLUMN IF NOT EXISTS remind_at TEXT NOT NULL DEFAULT '';
 ALTER TABLE subs ADD COLUMN IF NOT EXISTS remind_error TEXT NOT NULL DEFAULT ''`;
+// Training lessons and marketing files for the agents, and which agent has finished which lesson.
+const ADD_MATERIALS = `CREATE TABLE IF NOT EXISTS materials (
+  id SERIAL PRIMARY KEY,
+  section TEXT NOT NULL CHECK (section IN ('training', 'marketing')),
+  name TEXT NOT NULL,
+  body TEXT NOT NULL DEFAULT '',
+  image TEXT NOT NULL DEFAULT '',
+  file TEXT NOT NULL DEFAULT '',
+  link TEXT NOT NULL DEFAULT '',
+  lang TEXT NOT NULL DEFAULT '',
+  product_id INTEGER REFERENCES products(id) ON DELETE SET NULL,
+  sort INTEGER NOT NULL DEFAULT 0,
+  active INTEGER NOT NULL DEFAULT 1,
+  shown_at TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT (${T})
+);
+CREATE TABLE IF NOT EXISTS material_done (
+  material_id INTEGER NOT NULL REFERENCES materials(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  at TEXT NOT NULL DEFAULT (${T}),
+  PRIMARY KEY (material_id, user_id)
+);
+ALTER TABLE materials ENABLE ROW LEVEL SECURITY;
+ALTER TABLE material_done ENABLE ROW LEVEL SECURITY`;
 // Phone codes sent by SMS: one waiting code for each number.
 const ADD_PHONE = `CREATE TABLE IF NOT EXISTS phone_codes (
   phone TEXT PRIMARY KEY,
@@ -490,9 +514,10 @@ ${ADD_SUBS};
 ${ADD_COST};
 ${ADD_CHANGE};
 ${ADD_REMIND};
+${ADD_MATERIALS};
 ${ADD_WISH};
 ${ADD_SECURITY}`;
-const TABLES = ['users', 'sessions', 'categories', 'products', 'plans', 'agent_overrides', 'orders', 'order_items', 'license_keys', 'payouts', 'settings', 'order_commissions', 'files', 'password_tokens', 'conversations', 'messages', 'message_reads', 'tries', 'audit_log', 'phone_codes', 'refunds', 'ledger', 'subs'];
+const TABLES = ['users', 'sessions', 'categories', 'products', 'plans', 'agent_overrides', 'orders', 'order_items', 'license_keys', 'payouts', 'settings', 'order_commissions', 'files', 'password_tokens', 'conversations', 'messages', 'message_reads', 'tries', 'audit_log', 'phone_codes', 'refunds', 'ledger', 'subs', 'materials', 'material_done'];
 
 // ---------- start / stop ----------
 function poolFor(url) {
@@ -612,6 +637,7 @@ function init() {
         try { await query('SELECT cost_units FROM order_items LIMIT 1'); } catch (e) { if (e.code !== '42703') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_COST}`); }
         try { await query('SELECT was_plan FROM subs LIMIT 1'); } catch (e) { if (e.code !== '42703') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_CHANGE}`); }
         try { await query('SELECT remind_error FROM subs LIMIT 1'); } catch (e) { if (e.code !== '42703') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_REMIND}`); }
+        try { await query('SELECT 1 FROM material_done LIMIT 1'); } catch (e) { if (e.code !== '42P01') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_MATERIALS}`); }
       }
     }
     if (!ready) {

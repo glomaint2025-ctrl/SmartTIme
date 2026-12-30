@@ -4,7 +4,7 @@
   'use strict';
   const { icon, esc, $, $$, api, toast } = TN;
   const TABS = [['overview', 'Overview'], ['users', 'Users'], ['log', 'Audit log'], ['devices', 'Devices'], ['protection', 'Protection']];
-  const KINDS = { signin: 'Sign in', orders: 'Orders', products: 'Products', payouts: 'Payouts', users: 'Users', settings: 'Settings' };
+  const KINDS = { signin: 'Sign in', orders: 'Orders', products: 'Products', payouts: 'Payouts', users: 'Users', training: 'Training', settings: 'Settings' };
   const STATUS = { active: ['Active', 'ok'], pending: ['Waiting', 'warn'], suspended: ['Suspended', 'bad'] };
 
   TN.security = function ({ shell, dateSpan, datePresets, downloadCsv }) {

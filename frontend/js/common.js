@@ -478,6 +478,13 @@
       ? `<video src="${esc(url)}" ${controls ? 'controls' : ''} playsinline autoplay muted loop preload="auto" aria-label="${t}"></video>`
       : `<video src="${esc(url)}" controls playsinline preload="metadata" aria-label="${t}"></video>`;
   }
+  // Training lessons and marketing files: does the link play on the page, and the picture of an item (its photo, the video's, or an icon).
+  const isVideo = (url) => /^https:\/\/((www\.|m\.)?youtube\.com\/(watch\?v=|shorts\/|embed\/)|youtu\.be\/|(www\.|player\.)?vimeo\.com\/(video\/)?\d)|\.(mp4|webm)(\?|$)/i.test(url || '');
+  function materialPic(m) {
+    const yt = /(?:youtube\.com\/(?:watch\?v=|shorts\/|embed\/)|youtu\.be\/)([\w-]{6,})/.exec(m.link || '');
+    const src = m.image || (yt ? `https://i.ytimg.com/vi/${yt[1]}/hqdefault.jpg` : '');
+    return `<span class="mt-pic">${src ? `<img src="${esc(src)}" alt="" loading="lazy">` : icon(isVideo(m.link) ? 'play' : m.section === 'training' ? 'book' : 'image')}${src && isVideo(m.link) ? `<i>${icon('play', 'sm')}</i>` : ''}</span>`;
+  }
   function skeletonCards(n) {
     return Array.from({ length: n }, () => `<div class="p-card"><div class="skel" style="aspect-ratio:4/3;border-radius:18px"></div>
       <div class="p-body"><div class="skel" style="height:12px;width:40%"></div><div class="skel" style="height:16px;width:90%;margin-top:6px"></div>
@@ -676,7 +683,7 @@
   const statusPill = (s) => `<span class="st st-${esc(s)}">${esc(STATUS_LABEL[s] || s)}</span>`;
 
   // Shrink a photo in the browser before upload (keeps uploads small and fast on mobile data).
-  async function resizeImage(file, max = 1600) {
+  async function resizeImage(file, max = 1600, type = 'image/webp') {
     if (!/^image\//.test(file.type)) throw new Error('Please choose a photo (JPG, PNG or WebP)');
     const url = URL.createObjectURL(file);
     try {
@@ -684,9 +691,11 @@
       const scale = Math.min(1, max / Math.max(img.width, img.height));
       const c = document.createElement('canvas');
       c.width = Math.round(img.width * scale); c.height = Math.round(img.height * scale);
-      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
-      let out = c.toDataURL('image/webp', 0.86);
-      if (!out.startsWith('data:image/webp')) out = c.toDataURL('image/jpeg', 0.88);
+      const g = c.getContext('2d');
+      if (type === 'image/jpeg') { g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); } // a JPG has no see-through parts
+      g.drawImage(img, 0, 0, c.width, c.height);
+      let out = c.toDataURL(type, 0.86);
+      if (!out.startsWith(`data:${type}`)) out = c.toDataURL('image/jpeg', 0.88);
       return out;
     } finally { URL.revokeObjectURL(url); }
   }
@@ -716,7 +725,7 @@
     icon, esc, $, $$, money, num, initials, fmtDate, timeAgo, store, debounce, api, toast, modal, confirmBox, setBusy, copyText,
     toggleTheme, applyTheme, applyPalette, getRef, clearRef, refQuery, Buying, buyNow, loadSettings, loadMe, loadProducts, loadCategories, inMyLanguage, media, productCard,
     skeletonCards, discountPct, stockNote, productUrl, mountStore, robot, agreeBox, orderLines, orderTotals, barChart, lastNDays,
-    statusPill, STATUS_LABEL, DISTRICTS, chatHtml, videoEmbed, maxQty, TYPE_LABEL, TYPE_ICON, rememberOrder, myOrders, resizeImage,
+    statusPill, STATUS_LABEL, DISTRICTS, chatHtml, videoEmbed, maxQty, TYPE_LABEL, TYPE_ICON, rememberOrder, myOrders, resizeImage, isVideo, materialPic,
     perMonth, planMonths, isLength, canBuy, ASK_PRICE,
     settings: null, user: null, productMap: null, planMap: null,
     setCurrency(c) { CURRENCY = c || 'Rs.'; },

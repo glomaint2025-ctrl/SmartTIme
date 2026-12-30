@@ -1,0 +1,119 @@
+/* Admin -> Training: lessons and marketing files for the agents.
+   admin.js calls TN.training({ shell }) once and gets { view }. The agents see them on their own Training page (agent.js). */
+(function () {
+  'use strict';
+  const { icon, esc, $, $$, api, toast } = TN;
+  const MB = 1024 * 1024;
+  const PDF_MAX = 4 * MB; // the same as on the server
+  const NAME = { training: 'lesson', marketing: 'marketing file' };
+
+  async function sendPdf(file) {
+    const r = await fetch('/api/admin/materials/pdf', { method: 'POST', headers: { 'Content-Type': 'application/pdf' }, body: file });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.error || 'Upload failed. Check your connection.');
+    return d.url;
+  }
+
+  TN.training = function ({ shell }) {
+    let tab = 'training'; // kept while the admin panel is open
+
+    async function form(x, list) {
+      const products = await api('/api/admin/products');
+      const section = x ? x.section : tab;
+      const lesson = section === 'training';
+      const last = Math.max(0, ...list.filter((m) => m.section === 'training').map((m) => m.sort));
+      const v = x || { name: '', body: '', image: '', file: '', link: '', lang: '', product_id: null, sort: last + 1, active: 1 };
+      const field = (label, html, hint) => `<label class="field"><span>${label}</span>${html}${hint ? `<small class="muted">${hint}</small>` : ''}</label>`;
+      const opts = (rows, now) => rows.map(([k, l]) => `<option value="${esc(k)}" ${String(now || '') === String(k) ? 'selected' : ''}>${esc(l)}</option>`).join('');
+      const m = TN.modal({
+        title: x ? `Change this ${NAME[section]}` : `New ${NAME[section]}`,
+        body: `<form class="form-grid" id="matForm">
+          ${field('Title', `<input class="input" name="name" maxlength="120" required value="${esc(v.name)}" placeholder="${lesson ? 'How to talk to a new customer' : 'Canva Pro post for Facebook'}">`)}
+          ${field(lesson ? 'Lesson text' : 'Text to share', `<textarea class="textarea" name="body" rows="${lesson ? 8 : 6}" maxlength="6000">${esc(v.body)}</textarea>`,
+            lesson ? '' : "The agent's own link is added under this text by itself.")}
+          ${field('Photo', '<input class="input" type="file" name="photo" accept="image/png,image/jpeg,image/webp">')}
+          <div class="mt-has" data-has="image"></div>
+          ${field('PDF', '<input class="input" type="file" name="pdf" accept="application/pdf,.pdf">', 'Up to 4 MB. Put a bigger one on Google Drive and paste its link below.')}
+          <div class="mt-has" data-has="file"></div>
+          ${field('Video or other link', `<input class="input" name="link" type="url" maxlength="400" value="${esc(v.link)}" placeholder="https://www.youtube.com/watch?v=...">`, 'A YouTube or Vimeo video plays on the page. Other links open in a new tab.')}
+          <div class="mt-two">
+            ${field('Language', `<select class="select" name="lang">${opts([['', 'For everyone'], ['si', 'Sinhala'], ['ta', 'Tamil'], ['en', 'English']], v.lang)}</select>`)}
+            ${lesson ? field('Lesson number', `<input class="input" name="sort" type="number" min="0" max="999" value="${v.sort}">`)
+              : field('Product', `<select class="select" name="product_id">${opts([['', 'No product'], ...products.map((p) => [p.id, p.name])], v.product_id)}</select>`)}
+          </div>
+          <label class="check"><input type="checkbox" name="active" ${v.active ? 'checked' : ''}> Show it to the agents</label>
+          <div class="form-error" data-err hidden></div></form>`,
+        foot: `<button class="btn ghost" data-close>Close</button><button class="btn primary" form="matForm" data-ok>${x ? 'Save' : 'Add'}</button>`,
+      });
+      const f = $('#matForm', m.el);
+      const kept = { image: v.image, file: v.file };
+      const showKept = () => $$('[data-has]', m.el).forEach((el) => {
+        const k = el.dataset.has;
+        el.hidden = !kept[k];
+        el.innerHTML = kept[k] ? `${k === 'image' ? `<img src="${esc(kept[k])}" alt="">` : `<a href="${esc(kept[k])}" target="_blank" rel="noopener">${icon('receipt', 'sm')}Open the PDF</a>`}
+          <button type="button" class="btn sm ghost" data-drop="${k}">Remove</button>` : '';
+      });
+      showKept();
+      m.el.addEventListener('click', (e) => { const b = e.target.closest('[data-drop]'); if (b) { kept[b.dataset.drop] = ''; showKept(); } });
+      f.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const b = $('[data-ok]', m.el); const err = $('[data-err]', m.el);
+        err.hidden = true;
+        TN.setBusy(b, true, 'Saving...');
+        try {
+          const photo = f.photo.files[0]; const pdf = f.pdf.files[0];
+          if (pdf && pdf.size > PDF_MAX) throw new Error('The PDF is bigger than 4 MB. Put it on Google Drive and paste its link.');
+          if (pdf) kept.file = await sendPdf(pdf);
+          // JPG, because WhatsApp and Facebook do not take every WebP photo.
+          if (photo) kept.image = (await api('/api/admin/materials/photo', { method: 'POST', body: { data: await TN.resizeImage(photo, 2000, 'image/jpeg') } })).url;
+          f.pdf.value = ''; f.photo.value = ''; showKept(); // already sent, if saving fails below
+          await api(x ? `/api/admin/materials/${x.id}` : '/api/admin/materials', { method: x ? 'PUT' : 'POST', body: {
+            section, name: f.name.value, body: f.body.value, image: kept.image, file: kept.file, link: f.link.value.trim(), lang: f.lang.value,
+            product_id: lesson ? null : f.product_id.value, sort: lesson ? f.sort.value : 0, active: f.active.checked } });
+          m.close(); toast(x ? 'Saved' : 'Added'); shell.refresh();
+        } catch (ex) { err.textContent = ex.message; err.hidden = false; TN.setBusy(b, false); }
+      });
+    }
+
+    async function view(page) {
+      shell.actions('');
+      const { list, agents } = await api('/api/admin/materials');
+      // A box of its own, so its clicks do not stay behind on the next page.
+      page.innerHTML = '<div></div>';
+      const el = page.firstChild;
+      const LANG = { si: 'Sinhala', ta: 'Tamil', en: 'English' };
+      const draw = () => {
+        const rows = list.filter((m) => m.section === tab);
+        const lesson = tab === 'training';
+        const n = (s) => list.filter((m) => m.section === s).length;
+        shell.actions(`<button class="btn sm primary" data-new>${icon('plus', 'sm')}${lesson ? 'Add lesson' : 'Add marketing file'}</button>`);
+        $('#topActions [data-new], #pageHead [data-new]').onclick = () => form(null, list).catch((e) => toast(e.message, 'error'));
+        el.innerHTML = `<div class="chips" role="tablist" style="margin-bottom:16px">
+            ${[['training', 'Training lessons'], ['marketing', 'Marketing files']].map(([k, l]) => `<button type="button" role="tab" aria-selected="${tab === k}" class="chip ${tab === k ? 'active' : ''}" data-tab="${k}">${l} <span class="count">${n(k)}</span></button>`).join('')}</div>
+          ${rows.length ? `<div class="card mt-list">${rows.map((m) => `<div class="mt-row ${m.active ? '' : 'off'}">
+            ${TN.materialPic(m)}
+            <div class="grow"><b>${lesson && m.sort ? `${m.sort}. ` : ''}${esc(m.name)}</b>
+              <small>${[m.product, LANG[m.lang], m.body && 'Text', m.image && 'Photo', m.file && 'PDF', m.link && (TN.isVideo(m.link) ? 'Video' : 'Link')].filter(Boolean).map(esc).join(' &middot; ')}</small>
+              ${lesson && m.active ? `<small>${m.done} of ${agents} agents finished it</small>` : ''}</div>
+            ${m.active ? '' : '<span class="badge warn">Hidden</span>'}
+            <div class="row" style="gap:6px"><button class="btn sm ghost" data-edit="${m.id}">${icon('edit', 'sm')}Change</button>
+              <button class="btn icon-btn sm ghost" data-del="${m.id}" aria-label="Delete ${esc(m.name)}" title="Delete">${icon('trash', 'sm')}</button></div></div>`).join('')}</div>`
+            : `<div class="empty card">${icon(lesson ? 'book' : 'image', 'lg')}<b>${lesson ? 'No lessons yet' : 'No marketing files yet'}</b>${lesson ? 'Add a text, a video or a PDF that teaches your agents.' : 'Add photos and texts your agents can share with customers.'}</div>`}`;
+      };
+      draw();
+      el.onclick = async (e) => {
+        const t = e.target.closest('[data-tab]'); const ed = e.target.closest('[data-edit]'); const del = e.target.closest('[data-del]');
+        if (t) { tab = t.dataset.tab; draw(); }
+        const m = ed || del ? list.find((x) => x.id === Number((ed || del).dataset.edit || (ed || del).dataset.del)) : null;
+        try {
+          if (ed) await form(m, list);
+          if (del && await TN.confirmBox(`"${m.name}" and its files will be deleted. This cannot be undone. To keep it, choose Change and hide it from the agents.`, { title: `Delete this ${NAME[m.section]}?`, okText: 'Delete', danger: true })) {
+            await api(`/api/admin/materials/${m.id}`, { method: 'DELETE', body: {} });
+            toast('Deleted'); shell.refresh();
+          }
+        } catch (ex) { toast(ex.message, 'error'); }
+      };
+    }
+    return { view };
+  };
+})();
