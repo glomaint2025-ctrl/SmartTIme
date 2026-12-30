@@ -265,7 +265,7 @@ async function pricingAgent(user, ref) {
 }
 
 // ---------------------------------------------------------------- agent teams
-// Level 1 = main agent, 2 = sub-agent, 3 = sub of a sub. A sale's commission is shared:
+// Level 1 = District Manager, 2 = Business Agent, 3 = Sales Partner (ROLE_NAME below). A sale's commission is shared:
 // the parent gets team_parent_pct %, the grandparent team_grand_pct %, the seller keeps the rest.
 async function teamSettings() {
   const s = (await getSettings());
@@ -297,25 +297,25 @@ async function splitCommission(seller, total, ts, up) {
 // ts = teamSettings() result (pass it in; the limit needs no database call then).
 function teamLimit(agent, ts) { return agent.level === 1 ? ts.l1 : agent.level === 2 ? ts.l2 : 0; }
 async function teamCount(agentId) { return (await db.prepare("SELECT COUNT(*) n FROM users WHERE parent_id = ? AND role = 'agent'").get(agentId)).n; }
-// Returns an error message, or null when this agent may add one more sub-agent.
+// Returns an error message, or null when this agent may add one more person to their team.
 async function cannotAddSub(parent) {
   if (!parent || parent.role !== 'agent') return 'Agent not found';
   if (parent.status !== 'active') return 'That agent is not active';
   const limit = teamLimit(parent, await teamSettings());
-  if (limit <= 0) return 'Agents at this level cannot add sub-agents';
+  if (limit <= 0) return 'A Sales Partner cannot have a team';
   const n = await teamCount(parent.id);
-  if (n >= limit) return `This team is full (${n} of ${limit} sub-agents)`;
+  if (n >= limit) return `This team is full (${n} of ${limit} people)`;
   return null;
 }
-// ---- District Managers: a main agent (level 1) is the manager of their district, and each district has one active manager.
+// ---- District Managers: level 1 is the manager of their district, and each district has one active manager.
 // Call these inside tx(): it lets one request in at a time, so two approvals at the same moment cannot both pass.
 const managerOf = (district, exceptId = 0) => db.prepare(`SELECT * FROM users WHERE role = 'agent' AND level = 1 AND status = 'active' AND district = ? AND id <> ? ORDER BY id LIMIT 1`).get(district, exceptId);
 async function checkManager(district, exceptId = 0) {
-  if (!district) throw bad('Choose a district. A main agent is the District Manager of their district.');
+  if (!district) throw bad('Choose a district. A District Manager needs one.');
   const m = await managerOf(district, exceptId);
   if (m) throw bad(`${district} already has a District Manager: ${m.name} (${m.agent_code}). Put this person under a leader, or change the manager on the Districts page.`);
 }
-// Moves an agent, with everyone below them, under a new leader (null = they become a main agent). Saved orders keep their commissions.
+// Moves an agent, with everyone below them, under a new leader (null = they become a District Manager). Saved orders keep their commissions.
 async function moveAgent(a, parent) {
   const kids = await db.prepare("SELECT id FROM users WHERE parent_id = ? AND role = 'agent'").all(a.id);
   const deeper = kids.length ? (await db.prepare("SELECT COUNT(*) n FROM users WHERE parent_id = ANY(?) AND role = 'agent'").get(kids.map((k) => k.id))).n : 0;
@@ -825,12 +825,12 @@ function signInLink(u, pw) {
   return `${mail.siteUrl()}/login#${[...who, safe(pw)].join('/')}`;
 }
 
-// Welcome email for a new agent, sub-agent, or admin.
+// Welcome email for a new agent or admin.
 // When tempPassword is provided, sends the sign-in link and temporary password (changed on first login).
 async function sendInvite(u, tempPassword = '') {
   const store = await storeName();
   const loginUrl = `${mail.siteUrl()}/login`;
-  const roleLabel = u.role === 'admin' ? 'an admin account' : u.parent_id ? 'a sub-agent account' : 'an agent account';
+  const roleLabel = u.role === 'admin' ? 'an admin account' : ROLE_NAME[u.level] ? `a ${ROLE_NAME[u.level]} account` : 'an agent account';
   const extra = u.role === 'agent' && u.agent_code ? mail.p(`Your agent code: <b>${mail.esc(u.agent_code)}</b>`) : '';
   if (tempPassword) {
     const intro = `We are pleased to let you know that your ${store} account is ready. Please use the details below to sign in.`;
@@ -1025,7 +1025,7 @@ async function agentStatsMany(ids) {
   return out;
 }
 async function agentStats(agentId) { return (await agentStatsMany([agentId])).get(agentId); }
-// Number of direct sub-agents for many agents at once.
+// Number of people directly under them, for many agents at once.
 async function teamCounts(ids) {
   if (!ids.length) return new Map();
   const rows = await db.prepare("SELECT parent_id id, COUNT(*) n FROM users WHERE role = 'agent' AND parent_id = ANY(?) GROUP BY parent_id").all(ids);
@@ -1060,7 +1060,7 @@ route('GET', '/api/agent/dashboard', { role: 'agent' }, async ({ user }) => {
     refund_days: ledger.rules(await getSettings()).days };
 });
 
-// The agent's team: direct sub-agents and, for main agents, the sub-agents under them.
+// The agent's team: the people directly under them and, for District Managers, the people under those.
 route('GET', '/api/agent/team', { role: 'agent' }, async ({ user }) => {
   const ts = await teamSettings();
   const kids = db.prepare("SELECT * FROM users WHERE parent_id = ANY(?) AND role = 'agent' ORDER BY id");
@@ -2692,7 +2692,7 @@ route('PUT', '/api/admin/agents/:id', { role: 'admin' }, async ({ body, params, 
 });
 
 // ---------------------------------------------------------------- admin: districts
-// Roles by level: 1 = District Manager (main agent), 2 = Business Agent, 3 = Sales Partner. A person counts in their own district.
+// Roles by level: 1 = District Manager, 2 = Business Agent, 3 = Sales Partner. A person counts in their own district.
 // What the map shows: full = the whole 1 + 10 + 50 team is active, active = has a manager, pending = applications waiting,
 // agents = people who sell but no manager, vacant = nobody.
 const districtState = (d, cap) => (d.managers ? (d.agents >= cap.agents && d.partners >= cap.partners ? 'full' : 'active') : d.pending ? 'pending' : d.agents + d.partners ? 'agents' : 'vacant');
@@ -2773,7 +2773,7 @@ route('POST', '/api/admin/agents/:id/move', { role: 'admin' }, async ({ params, 
   if (!leader) throw bad('Leader not found');
   const before = await agentRow(a.parent_id);
   await tx(async () => { await moveAgent(await agentRow(a.id), await agentRow(leader.id)); });
-  await log({ kind: 'users', what: `Moved ${a.name} to another leader`, old: before ? before.name : 'Main agent', now: leader.name, level: 'warn' });
+  await log({ kind: 'users', what: `Moved ${a.name} to another leader`, old: before ? before.name : 'District Manager', now: leader.name, level: 'warn' });
   return { ok: true };
 });
 
@@ -2843,7 +2843,7 @@ route('DELETE', '/api/admin/agents/:id', { role: 'admin' }, async ({ params, log
   if (await db.prepare('SELECT 1 FROM orders WHERE agent_id=? LIMIT 1').get(id) || await db.prepare('SELECT 1 FROM order_commissions WHERE agent_id=? LIMIT 1').get(id)) {
     throw bad('This agent has orders or team earnings. Suspend the agent instead so their history stays correct.');
   }
-  if (await teamCount(id)) throw bad('This agent has sub-agents. Suspend the agent instead.');
+  if (await teamCount(id)) throw bad('This agent has a team. Suspend the agent instead.');
   const name = await nameOf('users', id);
   const gone = await db.prepare("DELETE FROM users WHERE id=? AND role='agent'").run(id);
   if (gone.changes) await log({ kind: 'users', what: `Deleted the agent ${name}`, now: 'Deleted', level: 'warn' });
@@ -3069,7 +3069,7 @@ route('POST', '/api/admin/agents/:id/settle', { role: 'admin' }, async ({ params
 });
 
 // ---------------------------------------------------------------- messages
-// Agents talk to the store (any admin answers) and to people in their own team line: their leader, their main agent,
+// Agents talk to the store (any admin answers) and to people in their own team line: their leader, their District Manager,
 // and the people under them. Admins can read every conversation and answer the store ones.
 const MSG_MAX = 2000;
 const msgBody = (v) => {
@@ -3078,12 +3078,12 @@ const msgBody = (v) => {
   if (s.length > MSG_MAX) throw bad(`A message can be at most ${MSG_MAX} characters`);
   return s;
 };
-// Everyone this agent may message: the store, their leader and main agent, and their own team (active people only).
+// Everyone this agent may message: the store, their leader and District Manager, and their own team (active people only).
 async function msgContacts(user) {
   const out = [{ key: 'store', kind: 'store', name: (await getSettings()).store_name || 'Store', role: 'store' }];
   const parent = user.parent_id ? await agentRow(user.parent_id) : null;
   const grand = parent && parent.parent_id ? await agentRow(parent.parent_id) : null;
-  // A sub-agent's leader is their main agent; a sub-sub-agent has a leader and, above them, a main agent.
+  // A Business Agent's leader is their District Manager; a Sales Partner has a leader and, above them, a District Manager.
   if (parent && parent.status === 'active') out.push({ key: String(parent.id), kind: 'team', user: parent, role: parent.level === 1 ? 'main' : 'leader' });
   if (grand && grand.status === 'active') out.push({ key: String(grand.id), kind: 'team', user: grand, role: 'main' });
   const kids = await db.prepare("SELECT * FROM users WHERE role = 'agent' AND status = 'active' AND parent_id = ? ORDER BY name").all(user.id);
@@ -3163,7 +3163,7 @@ route('GET', '/api/messages/contacts', { role: 'agent' }, async ({ user }) => {
 });
 async function agentConv(user, key, create) {
   const c = (await msgContacts(user)).find((x) => x.key === String(key));
-  if (!c) throw new HttpError(404, 'You can message the store, your leader, your main agent and your own team');
+  if (!c) throw new HttpError(404, 'You can message the store, your leader, your District Manager and your own team');
   const [a, b] = pairOf(c.kind, user.id, c.user && c.user.id);
   return { c, conv: create ? await getOrMakeConv(c.kind, a, b) : await findConv(c.kind, a, b) };
 }
@@ -3253,8 +3253,8 @@ route('PUT', '/api/admin/settings', { role: 'admin' }, async ({ body, user, req,
     palette: PALETTES.includes(body.palette) ? body.palette : ((await getSettings()).palette || 'forest'),
     team_parent_pct: String(num(body.team_parent_pct ?? 20, { min: 0, max: 90, name: 'Upline agent share' })),
     team_grand_pct: String(num(body.team_grand_pct ?? 10, { min: 0, max: 90, name: 'Top agent share' })),
-    team_limit_l1: String(int(body.team_limit_l1 ?? 10, { min: 0, max: 1000, name: 'Sub-agents per main agent' })),
-    team_limit_l2: String(int(body.team_limit_l2 ?? 5, { min: 0, max: 1000, name: 'Sub-agents per sub-agent' })),
+    team_limit_l1: String(int(body.team_limit_l1 ?? 10, { min: 0, max: 1000, name: 'Business Agents per District Manager' })),
+    team_limit_l2: String(int(body.team_limit_l2 ?? 5, { min: 0, max: 1000, name: 'Sales Partners per Business Agent' })),
   };
   // Commission rules. A page that was open since before they existed does not send them.
   const has = (k) => body[k] !== undefined;
@@ -3275,7 +3275,7 @@ route('PUT', '/api/admin/settings', { role: 'admin' }, async ({ body, user, req,
   const up = db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value');
   await tx(async () => { for (const [k, v] of Object.entries(s)) await up.run(k, v); });
   await logChanges(log, 'settings', '', { store_name: 'store name', tagline: 'tagline', currency: 'currency', whatsapp: 'WhatsApp number', hotline: 'hotline', company: 'company name', address: 'address', contact_phone: 'contact number', palette: 'colour theme',
-    team_parent_pct: "team leader's share", team_grand_pct: "top leader's share", team_limit_l1: 'sub-agent limit of main agents', team_limit_l2: 'sub-agent limit of sub-agents',
+    team_parent_pct: "team leader's share", team_grand_pct: "top leader's share", team_limit_l1: 'limit of Business Agents per District Manager', team_limit_l2: 'limit of Sales Partners per Business Agent',
     ...Object.fromEntries([['refund_days', 'days for refunds before commission is approved'], ['commission_approval', 'way commission is approved'], ['payout_days', 'payout days'], ['payout_min', 'smallest payout'],
       ['payout_max', 'largest payout'], ['vacant_share', 'share of a missing leader'], ['renewal_months', 'months renewals pay commission'], ['comm_cap_first', 'commission limit of a sale'], ['comm_cap_renew', 'commission limit of a renewal'], ['remind_days', 'payment reminders'], ['remind_by', 'way payment reminders are sent']].filter(([k]) => s[k] !== undefined)) }, before, s,
   (k, v) => (k === 'remind_days' ? remind.TIMES[v] || v : k === 'remind_by' ? (v === 'email' ? 'Email' : 'Email and SMS') : k === 'payout_days' ? ledger.RULES[v] || v : k === 'commission_approval' ? (v === 'admin' ? 'An admin approves' : 'By itself') : k === 'vacant_share' ? (v === 'company' ? 'The company' : 'The seller') : /^comm_cap/.test(k) ? (Number(v) ? `${v}% after your cost` : 'No limit') : /_pct$/.test(k) && v !== '' ? `${v}%` : v));
@@ -3307,7 +3307,7 @@ route('PUT', '/api/admin/questions', { role: 'admin' }, async ({ body, log }) =>
 const LOG_KINDS = ['signin', 'orders', 'products', 'payouts', 'users', 'training', 'settings'];
 const ALERTS = { alert_device: 'An admin signs in from a new device', alert_tries: 'There are many wrong passwords', alert_money: 'Bank details, payouts or refunds change' };
 const LOG_COLUMNS = 'id, at, user_id, who, kind, what, old_value, new_value, n, level, device, ip, place';
-const roleOf = (u) => (u.role === 'admin' ? 'Admin' : u.level === 1 ? 'Main agent' : u.level === 2 ? 'Sub agent' : `Level ${u.level} agent`);
+const roleOf = (u) => (u.role === 'admin' ? 'Admin' : ROLE_NAME[u.level] || 'Agent');
 const isDay = (v) => /^\d{4}-\d{2}-\d{2}$/.test(v || '');
 
 async function liveSessions(req, userId = 0) {

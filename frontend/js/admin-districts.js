@@ -5,7 +5,7 @@
   'use strict';
   const { icon, esc, $, $$, money, api, toast } = TN;
   const STATE = { full: 'Full team', active: 'Manager active', pending: 'Application waiting', agents: 'Agents, no manager', vacant: 'No agents' };
-  const ROLE = { 1: 'District Manager', 2: 'Business Agent', 3: 'Sales Partner' };
+  const ROLE = TN.LEVEL_NAME;
   const pill = (state) => `<span class="ds-pill"><i class="ds-${state}"></i>${STATE[state]}</span>`;
   const plural = (n, one, more) => `${n} ${n === 1 ? one : more}`;
   // Monthly and yearly plans that run now. The sales dates do not change them.

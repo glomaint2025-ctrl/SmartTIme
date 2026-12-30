@@ -314,7 +314,7 @@ CREATE TABLE IF NOT EXISTS users (
   commission_rate DOUBLE PRECISION,
   bank_details TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL DEFAULT (${T}),
-  -- Agent teams: parent_id = the agent who brought them in; level 1 = main agent, 2 = sub-agent, 3 = sub-sub-agent.
+  -- Agent teams: parent_id = the agent who brought them in; level 1 = District Manager, 2 = Business Agent, 3 = Sales Partner.
   parent_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
   level INTEGER NOT NULL DEFAULT 1
 );
@@ -705,7 +705,7 @@ const DEFAULT_SETTINGS = {
     { q: 'When do you need it?', answers: ['As soon as possible', 'This week', 'No hurry'], must: false },
     { q: 'How should we contact you?', answers: ['WhatsApp', 'Phone call', 'Email'], must: false },
   ]),
-  // Agent teams: share of a seller's commission that goes up the team, and how many sub-agents each level may add.
+  // Agent teams: share of a seller's commission that goes up the team, and how many people each level may add.
   team_parent_pct: '20',
   team_grand_pct: '10',
   team_limit_l1: '10',

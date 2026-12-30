@@ -2561,11 +2561,15 @@ html:is([lang="si"], [lang="ta"]) :is(h1, h2, h3, h4) { line-height: 1.35; }
 @media (max-width: 560px) { .ds-link { flex-basis: 150px; } .ds-row { flex-wrap: wrap; row-gap: 6px; } .ds-row .ds-who { flex-basis: calc(100% - 180px); } .ds-row .ds-num.wide { display: none; } .ds-row .ds-pill { width: 100%; } }
 /* The agent menu on one line on a laptop, in every language. */
 @media (min-width: 1024px) and (max-width: 1399px) { .agent-app .top-nav-wrap { padding-inline: 12px; } .agent-app .top-nav { gap: 1px; } .agent-app .top-nav-link { padding: 0 9px; gap: 5px; font-size: 13px; } .agent-app .top-nav-link > svg { display: none; } }
-/* The pages of one menu item (Orders: Orders, Renewals), under the menu. */
-.sub-nav { display: flex; gap: 22px; max-width: 1380px; margin: 0 auto; padding: 14px 16px 0; overflow-x: auto; scrollbar-width: none; } .sub-nav[hidden] { display: none; } .sub-nav::-webkit-scrollbar { display: none; }
-.sub-nav a { display: inline-flex; align-items: center; gap: 7px; flex: none; height: 42px; border-bottom: 2px solid transparent; color: var(--ink-3); font-size: 14.5px; font-weight: 600; } .sub-nav a:hover { color: var(--ink); }
-.sub-nav a.active { border-color: var(--brand); color: var(--ink); } .sub-nav a:focus-visible { outline: 2px solid var(--brand); outline-offset: -2px; border-radius: 6px; } .sub-nav .badge { height: 18px; padding: 0 6px; font-size: 10.5px; background: var(--brand); color: var(--brand-ink); }
-@media (min-width: 768px) { .sub-nav { padding-inline: 28px; } }
+/* A menu item that opens a list of pages (Money: Payouts, Reports). */
+.nav-group { position: relative; } .nav-group > .top-nav-link { border: 0; background: none; font-family: inherit; cursor: pointer; } .nav-group > .top-nav-link > .icon:last-child { opacity: .7; transition: transform .16s ease; } .nav-group > [aria-expanded="true"] > .icon:last-child { transform: rotate(180deg); }
+.nav-group > .top-nav-link:hover { background: var(--surface-2); } .nav-group > .top-nav-link.active { background: linear-gradient(100deg, #e0b05a, #c48a34); }
+.nav-drop { display: grid; gap: 2px; padding: 6px; } .nav-drop[hidden] { display: none; }
+.nav-drop a { display: flex; align-items: center; gap: 10px; min-height: 42px; padding: 0 12px; border-radius: 10px; color: var(--ink-2); font-size: 14px; font-weight: 600; } .nav-drop a:hover { background: var(--surface-2); color: var(--ink); }
+.nav-drop a[aria-current] { background: var(--surface-2); color: var(--brand); } .nav-drop a:focus-visible { outline: 2px solid var(--brand); outline-offset: -2px; }
+.nav-drop .badge { height: 18px; margin-left: auto; padding: 0 6px; font-size: 10.5px; background: var(--brand); color: var(--brand-ink); }
+@media (min-width: 1024px) { .top-nav-wrap { position: relative; z-index: 25; } .nav-drop { position: absolute; top: calc(100% + 10px); left: 0; min-width: 210px; border: 1px solid var(--line-2); border-radius: 14px; background: var(--surface); box-shadow: 0 18px 40px rgba(0, 0, 0, .35); } .nav-group:last-child .nav-drop { left: auto; right: 0; } }
+@media (max-width: 1023px) { .nav-group > .top-nav-link { width: 100%; } .nav-group > .top-nav-link > .badge:not([hidden]) + .icon { margin-left: 0; } .nav-group > .top-nav-link > .icon:last-child { margin-left: auto; } .nav-drop { padding: 2px 0 6px 26px; } .nav-drop a { min-height: 48px; font-size: 16px; } }
 
 /* Prices on request, plans paid every month, and Admin -> Products -> Gloma products */
 .pdp-price .per { color: var(--ink-3); font-size: 16px; } .p-price .price.ask { font-size: 18px; }
@@ -2656,3 +2660,4 @@ button.mt-card { cursor: pointer; height: 100%; } button.mt-card:hover { border-
 .mt-text.full { max-height: none; padding: 0; background: none; color: var(--ink); font-size: 15.5px; line-height: 1.7; } .mt-lesson { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; } .mt-lesson > img { max-width: 100%; max-height: 60vh; margin-inline: auto; border-radius: 12px; }
 .mt-top .chips { flex-wrap: wrap; }
 @media (max-width: 560px) { .mt-card > .mt-pic:not(:has(img)) { display: none; } .mt-row { flex-wrap: wrap; } .mt-row > .row { width: 100%; } .mt-top .select { width: 100%; } }
+.stat .v:has(.lv-word) { white-space: normal; } .lv-word { display: block; font-size: 17px; line-height: 1.35; }

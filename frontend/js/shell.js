@@ -6,7 +6,7 @@
   const { icon, esc, $, $$ } = TN;
 
   /**
-   * nav:     [{ key, label, short?, icon, title? }], or { label, icon, tabs: [such items] } for one menu item with a row of pages under it
+   * nav:     [{ key, label, short?, icon, title? }], or { label, icon, tabs: [such items] } for one menu item that opens a list of pages
    * promo:   optional HTML for the card at the bottom of the sidebar
    * search:  optional { placeholder, find(q) -> Promise<[{ icon, label, sub, group, go() }]> }
    * bell:    optional () -> Promise<[{ icon, label, sub, href, tone }]>   (notifications)
@@ -16,10 +16,12 @@
     const groupOf = (key) => nav.find((n) => (n.tabs || [n]).some((p) => p.key === key));
     const counts = {}; // the number on each page's menu item
     const def = pages[0].key;
+    const navLink = (n, badge) => `${icon(n.icon, 'sm')}<span>${esc(n.label)}</span><span class="badge" ${badge} hidden></span>`;
+    const navItem = (n, i) => (n.tabs ? `<div class="nav-group"><button type="button" class="top-nav-link" data-nav="${n.tabs[0].key}" aria-expanded="false" aria-controls="navDrop${i}">${navLink(n, `data-badge="${n.tabs[0].key}"`)}${icon('chevronDown', 'sm')}</button>
+        <div class="nav-drop" id="navDrop${i}" hidden>${n.tabs.map((p) => `<a href="#${p.key}" data-page="${p.key}">${navLink(p, `data-sub="${p.key}"`)}</a>`).join('')}</div></div>`
+      : `<a class="top-nav-link" href="#${n.key}" data-nav="${n.key}">${navLink(n, `data-badge="${n.key}"`)}</a>`);
      const isAdmin = roleLabel === 'Administrator';
-     const isAgent = roleLabel.toLowerCase().includes('agent');
-     const isDashboard = isAdmin || isAgent;
-     document.body.innerHTML = `<div class="app${isAdmin ? ' admin-app dashboard-dark' : isAgent ? ' agent-app dashboard-dark' : ''}">
+     document.body.innerHTML = `<div class="app ${isAdmin ? 'admin-app' : 'agent-app'} dashboard-dark">
       <div class="main">
         <header class="topbar">
           <a href="/" class="topbar-logo" aria-label="SmartTime home"><span class="gn"><i class="gn-mark"></i><span class="gn-word">SmartTime</span></span></a>
@@ -38,16 +40,14 @@
             <div class="pop right" id="mePop" hidden>
               <div class="pop-head"><b>${esc(user.name)}</b><small>${esc(user.email || roleLabel)}</small></div>
               <a class="pop-item" href="/" target="_blank" rel="noopener">${icon('store', 'sm')}View store</a>
-              ${isDashboard ? '' : `<button class="pop-item" data-toggle-theme>${icon('moon', 'sm')}Dark / light mode</button>`}
               <button class="pop-item danger" data-logout>${icon('logout', 'sm')}Sign out</button>
             </div></div>
           <button class="btn icon-btn ghost" id="navBtn" aria-label="Menu" aria-expanded="false" aria-controls="topNav">${icon('menu')}<span class="dot" id="navDot" hidden></span></button>
         </header>
         <div class="top-nav-wrap" id="topNav">
-          <nav class="top-nav" aria-label="Dashboard">${nav.map((n) => { const key = (n.tabs || [n])[0].key; return `<a class="top-nav-link" href="#${key}" data-nav="${key}">${icon(n.icon, 'sm')}<span>${esc(n.label)}</span><span class="badge" data-badge="${key}" hidden></span></a>`; }).join('')}</nav>
+          <nav class="top-nav" aria-label="Dashboard">${nav.map(navItem).join('')}</nav>
         </div>
         <div class="page-head" id="pageHead"></div>
-        <nav class="sub-nav" id="subNav" aria-label="Pages" hidden></nav>
         <div class="content" id="view"></div>
       </div>
     </div>`;
@@ -68,6 +68,14 @@
         (box || bar.querySelector('.spacer')).after(acts);
       }
     };
+    // The lists of pages in the menu: one is open at a time.
+    const openDrop = (btn) => $$('.nav-group > button').forEach((b) => { const on = b === btn; b.setAttribute('aria-expanded', String(on)); b.nextElementSibling.hidden = !on; });
+    $$('.nav-group > button').forEach((b) => { b.onclick = () => openDrop(b.getAttribute('aria-expanded') === 'true' ? null : b); });
+    document.addEventListener('click', (e) => { if (e.target.closest('.nav-drop a') || !e.target.closest('.nav-group')) openDrop(null); });
+    document.addEventListener('keydown', (e) => {
+      const b = e.key === 'Escape' && $('.nav-group > button[aria-expanded="true"]');
+      if (b) { openDrop(null); if (!narrow.matches) b.focus(); }
+    });
     const setNav = (open) => {
       navWrap.classList.toggle('open', open);
       $('#navBtn').setAttribute('aria-expanded', String(open));
@@ -77,7 +85,7 @@
     place();
     narrow.addEventListener('change', () => { setNav(false); place(); });
     $('#navBtn').addEventListener('click', () => { const open = !navWrap.classList.contains('open'); closePops(); setNav(open); });
-    document.addEventListener('click', (e) => { if (navWrap.classList.contains('open') && (e.target.closest('.top-nav-link') || !e.target.closest('#topNav, #navBtn'))) setNav(false); });
+    document.addEventListener('click', (e) => { if (navWrap.classList.contains('open') && (e.target.closest('a.top-nav-link, .nav-drop a') || !e.target.closest('#topNav, #navBtn'))) setNav(false); });
     document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && navWrap.classList.contains('open')) { setNav(false); $('#navBtn').focus(); } });
 
     // ---- small pop-up menus (profile, notifications, search results)
@@ -183,7 +191,7 @@
     }
 
     document.addEventListener('click', async (e) => {
-      const n = e.target.closest('button[data-nav]');
+      const n = e.target.closest('button[data-nav]:not(.top-nav-link)');
       if (n) location.hash = n.dataset.nav;
       if (e.target.closest('[data-logout]')) {
         try { await TN.api('/api/auth/logout', { method: 'POST', body: {} }); } catch { /* ignore */ }
@@ -206,10 +214,7 @@
       const item = pages.find((n) => n.key === key) || pages[0];
       const group = groupOf(item.key);
       $$('[data-nav]').forEach((el) => el.classList.toggle('active', el.dataset.nav === (group.tabs || [group])[0].key));
-      const sub = $('#subNav');
-      sub.hidden = !group.tabs;
-      sub.innerHTML = (group.tabs || []).map((p) => `<a href="#${p.key}" ${p === item ? 'class="active" aria-current="page"' : ''}>${icon(p.icon, 'sm')}<span>${esc(p.label)}</span><span class="badge" data-sub="${p.key}" hidden></span></a>`).join('');
-      drawCounts();
+      $$('[data-page]').forEach((el) => { if (el.dataset.page === item.key) el.setAttribute('aria-current', 'page'); else el.removeAttribute('aria-current'); });
       $('#pageTitle').textContent = item.title || item.label;
       $('#topActions').innerHTML = '';
       closePops();

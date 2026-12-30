@@ -351,6 +351,8 @@
   }
 
   // ---------------------------------------------------------------- product UI
+  // The names of the three agent levels, the same as ROLE_NAME in backend/server.js. More than one: add an "s".
+  const LEVEL_NAME = { 1: 'District Manager', 2: 'Business Agent', 3: 'Sales Partner' };
   const TYPE_LABEL = { software: 'Software', website: 'Website', digital: 'Download' };
   const TYPE_ICON = { software: 'key', website: 'globe', digital: 'download' };
   // ---- product cover art (used until the admin uploads a real photo)
@@ -725,7 +727,7 @@
     icon, esc, $, $$, money, num, initials, fmtDate, timeAgo, store, debounce, api, toast, modal, confirmBox, setBusy, copyText,
     toggleTheme, applyTheme, applyPalette, getRef, clearRef, refQuery, Buying, buyNow, loadSettings, loadMe, loadProducts, loadCategories, inMyLanguage, media, productCard,
     skeletonCards, discountPct, stockNote, productUrl, mountStore, robot, agreeBox, orderLines, orderTotals, barChart, lastNDays,
-    statusPill, STATUS_LABEL, DISTRICTS, chatHtml, videoEmbed, maxQty, TYPE_LABEL, TYPE_ICON, rememberOrder, myOrders, resizeImage, isVideo, materialPic,
+    statusPill, STATUS_LABEL, DISTRICTS, chatHtml, videoEmbed, maxQty, LEVEL_NAME, TYPE_LABEL, TYPE_ICON, rememberOrder, myOrders, resizeImage, isVideo, materialPic,
     perMonth, planMonths, isLength, canBuy, ASK_PRICE,
     settings: null, user: null, productMap: null, planMap: null,
     setCurrency(c) { CURRENCY = c || 'Rs.'; },

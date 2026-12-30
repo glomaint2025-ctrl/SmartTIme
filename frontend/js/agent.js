@@ -25,7 +25,8 @@
   const commissionState = (o) => (o.status === 'cancelled' ? '<span class="badge bad">None</span>' : o.status === 'refunded' ? '<span class="badge bad">Taken back</span>'
     : o.approved ? '<span class="badge ok">Earned</span>' : o.status === 'awaiting_payment' ? '<span class="badge">Not paid yet</span>' : '<span class="badge warn">Pending</span>');
   const canHaveTeam = (user.level || 1) < 3;
-  const LEVEL_NAME = { 1: 'Main agent', 2: 'Sub-agent', 3: 'Sub-sub-agent' };
+  const { LEVEL_NAME } = TN;
+  const UNDER = LEVEL_NAME[(user.level || 1) + 1]; // who is directly in this agent's team
   // Who an order came from, for team sales.
   const fromLabel = (o) => (o.role === 'seller' ? '' : `<span class="badge brand">${icon('users', 'sm')}Team sale</span>`);
   // The customer of an own sale. For a team sale only the seller is known here.
@@ -77,7 +78,7 @@
   const shell = TN.shell({
     user, settings, roleLabel: `${LEVEL_NAME[user.level || 1]} · ${user.agent_code}`, subtitle: 'Agent dashboard',
     promo: canHaveTeam
-      ? `<div class="pi">${icon('users')}</div><b>Your team</b><p>Earn a share of every sale your sub-agents make.</p><a href="#team" class="btn sm brand block">My team</a>`
+      ? `<div class="pi">${icon('users')}</div><b>Your team</b><p>Earn a share of every sale your team makes.</p><a href="#team" class="btn sm brand block">My team</a>`
       : `<div class="pi">${icon('link')}</div><b>Share and earn</b><p>Send product links with videos to your customers.</p><a href="#products" class="btn sm brand block">Products</a>`,
     nav, bell: bellItems,
     onRoute: (key, view) => ({ overview, products, orders, messages, team, training, payouts, profile }[key](view)),
@@ -138,10 +139,10 @@
         ${TN.statCard({ label: 'Total sales', value: money(s.delivered_sales), sub: `${s.delivered_orders} delivered order${s.delivered_orders === 1 ? '' : 's'}`, ic: 'bag', tone: 'info' })}
         ${TN.statCard({ label: 'Your commission', value: money(s.earned), sub: `${money(s.pending)} pending`, ic: 'wallet', tone: 'ok' })}
         ${canHaveTeam
-          ? TN.statCard({ label: 'Team sales', value: money(d.team_sales), sub: `${d.team_size} sub-agent${d.team_size === 1 ? '' : 's'} &middot; <a href="#team">View team</a>`, ic: 'users', tone: 'accent' })
+          ? TN.statCard({ label: 'Team sales', value: money(d.team_sales), sub: `${d.team_size} in your team &middot; <a href="#team">View team</a>`, ic: 'users', tone: 'accent' })
           : TN.statCard({ label: 'Sales delivered', value: money(s.delivered_sales), sub: 'Value of your delivered orders', ic: 'chart', tone: 'brand' })}
         ${canHaveTeam
-          ? TN.statCard({ label: 'Sub agents', value: String(d.team_size), sub: `${d.team_size} of ${d.team_limit} team spots`, ic: 'users', tone: 'warn' })
+          ? TN.statCard({ label: `${UNDER}s`, value: String(d.team_size), sub: `${d.team_size} of ${d.team_limit} team spots`, ic: 'users', tone: 'warn' })
           : TN.statCard({ label: 'Pending commission', value: money(s.pending), sub: `${s.pending_orders} order${s.pending_orders === 1 ? '' : 's'} in progress`, ic: 'clock', tone: 'warn' })}
       </div>
       <div class="agent-overview-grid">
@@ -154,7 +155,7 @@
         <div class="stack" style="min-width:0">
           ${ups.length ? `<div class="card"><div class="card-title"><h3>${ups.length > 1 ? 'Your leaders' : 'Need help?'}</h3><a href="#messages" class="link-arrow small">Messages ${icon('arrowRight', 'sm')}</a></div>
             <div class="list-rows">${ups.map((c) => `<div>${c.kind === 'store' ? `<span class="avatar msg-av store">${icon('store', 'sm')}</span>` : `<span class="avatar msg-av lv-${c.level}">${esc(TN.initials(c.name))}</span>`}
-              <div style="flex:1;min-width:0"><b>${esc(c.name)}</b><div class="small muted">${c.role === 'store' ? 'The store (admin)' : c.role === 'leader' ? 'Your leader' : 'Your main agent'}${c.district ? ` &middot; ${esc(c.district)}` : ''}</div></div>
+              <div style="flex:1;min-width:0"><b>${esc(c.name)}</b><div class="small muted">${c.role === 'store' ? 'The store (admin)' : c.role === 'leader' ? 'Your leader' : 'Your District Manager'}${c.district ? ` &middot; ${esc(c.district)}` : ''}</div></div>
               ${c.phone ? `<a class="btn icon-btn sm ghost" href="tel:${esc(c.phone)}" aria-label="Call ${esc(c.name)}" title="Call">${icon('phoneCall', 'sm')}</a>` : ''}
               <button type="button" class="btn sm ${c.unread ? 'brand' : 'ghost'}" data-chat="${esc(c.key)}">${icon('chat', 'sm')}Message${c.unread ? ` (${c.unread})` : ''}</button></div>`).join('')}</div></div>` : ''}
           ${d.to_leaders && d.to_leaders.length ? `<div class="card"><div class="card-title"><h3>From your sales to your leaders</h3><a href="#orders" class="link-arrow small">Each order ${icon('arrowRight', 'sm')}</a></div>
@@ -398,13 +399,12 @@
     const earnedFromTeam = t.members.reduce((s, m) => s + m.my_earned, 0);
     const pendingFromTeam = t.members.reduce((s, m) => s + m.my_pending, 0);
     const exampleBase = 1000;
-    // Team view: a Map (left to right: you -> sub-agents -> their people) or a List, with a Find box, a district
+    // Team view: a Map (left to right: you -> your people -> their people) or a List, with a Find box, a district
     // filter and full screen. Clicking someone shows their details (and WhatsApp) under the view.
     const kidsOf = (id) => (id === 'me' ? direct : deeper.filter((d) => d.parent_id === id));
     const byId = new Map(t.members.map((m) => [m.id, m]));
     const me = { name: user.name, level: t.level, district: user.district || '', agent_code: user.agent_code, status: 'active' };
     const teamSales = t.members.reduce((s, m) => s + m.sales, 0);
-    const MANY = { 2: 'sub-agents', 3: 'sub-sub-agents' };
     let tview = TN.store.get('myTeamView3') === 'list' ? 'list' : 'map';
     let sel = null;
     let dsel = '';
@@ -419,7 +419,7 @@
     const stLabel = (s) => (s === 'pending' ? 'Waiting approval' : TN.STATUS_LABEL[s] || s);
     const waiting = t.members.filter((m) => m.status === 'pending' && m.depth === 1);
 
-    // Team map, left to right like a wireframe: you -> your sub-agents (one row each) -> their people on the same row.
+    // Team map, left to right like a wireframe: you -> your people (one row each) -> their people on the same row.
     const youCard = () => `<div class="wf-card root lv-${t.level}" data-root>
         <span class="avatar lv-${t.level}">${esc(TN.initials(user.name))}</span>
         <span class="wf-id"><b>${esc(user.name)} <span class="wf-you">You</span></b>${distTag(me)}
@@ -473,7 +473,7 @@
           <div class="tx-id"><span class="avatar xl lv-${cur.level}">${esc(TN.initials(cur.name))}</span>
             <div style="min-width:0;flex:1"><div class="row wrap-row" style="gap:8px"><h3 style="margin:0">${esc(cur.name)}</h3><span class="code-pill" style="font-size:12px;padding:3px 9px">${esc(cur.agent_code)}</span>${TN.statusPill(cur.status)}</div>
               ${distTag(cur, 'lg')}
-              <div class="small muted" style="margin-top:4px"><b class="lv-text-${cur.level}">${LEVEL_NAME[cur.level]}</b> &middot; ${cur.depth === 1 ? 'Your sub-agent' : `Under <button type="button" class="linkish" data-tt="${cur.parent_id}">${esc(cur.parent_name || '')}</button>`}${cur.phone ? ` &middot; <a href="tel:${esc(cur.phone)}">${esc(cur.phone)}</a>` : ''}${cur.city ? ` &middot; ${esc(cur.city)}` : ''} &middot; joined ${TN.fmtDate(cur.created_at)}</div></div>
+              <div class="small muted" style="margin-top:4px"><b class="lv-text-${cur.level}">${LEVEL_NAME[cur.level]}</b> &middot; ${cur.depth === 1 ? 'In your team' : `Under <button type="button" class="linkish" data-tt="${cur.parent_id}">${esc(cur.parent_name || '')}</button>`}${cur.phone ? ` &middot; <a href="tel:${esc(cur.phone)}">${esc(cur.phone)}</a>` : ''}${cur.city ? ` &middot; ${esc(cur.city)}` : ''} &middot; joined ${TN.fmtDate(cur.created_at)}</div></div>
             <button type="button" class="btn icon-btn sm ghost" data-tt-close aria-label="Close details">${icon('x', 'sm')}</button></div>
           <div class="tx-stats">${st('Orders', cur.orders)}${st('Their sales', money(cur.sales))}${st('You earned', money(cur.my_earned), 'ok')}${st('Pending for you', money(cur.my_pending))}
             ${st('Their team', cur.team_limit ? `${cur.team_size}/${cur.team_limit}` : '&mdash;')}${st('Your share', `${cur.depth === 1 ? t.parent_pct : t.grand_pct}%`)}</div>
@@ -546,7 +546,7 @@
     };
     const renderTeam = (box) => {
       if (!t.members.length) {
-        box.innerHTML = `<div class="ov-empty" style="min-height:90px">${icon('users')}<span>${t.limit ? 'No sub-agents yet. Use "Add team member" above to register someone.' : 'Sub-sub-agents cannot have a team.'}</span></div>`;
+        box.innerHTML = `<div class="ov-empty" style="min-height:90px">${icon('users')}<span>${t.limit ? 'Nobody in your team yet. Use "Add team member" above to register someone.' : 'Sales Partners cannot have a team.'}</span></div>`;
         return;
       }
       const sellers = t.members.filter((x) => x.sales > 0).length;
@@ -554,8 +554,8 @@
           ${full ? '<h3 class="tt-fulltitle">Your team</h3>' : ''}
           <div class="tt-legend">
             <span class="tt-count lv-${t.level}"><i></i>You &middot; ${LEVEL_NAME[t.level]}</span>
-            ${direct.length ? `<span class="tt-count lv-${t.level + 1}"><i></i><b>${direct.length}</b> ${MANY[t.level + 1]}</span>` : ''}
-            ${deeper.length ? `<span class="tt-count lv-${t.level + 2}"><i></i><b>${deeper.length}</b> ${MANY[t.level + 2]}</span>` : ''}
+            ${direct.length ? `<span class="tt-count lv-${t.level + 1}"><i></i><b>${direct.length}</b> ${LEVEL_NAME[t.level + 1]}s</span>` : ''}
+            ${deeper.length ? `<span class="tt-count lv-${t.level + 2}"><i></i><b>${deeper.length}</b> ${LEVEL_NAME[t.level + 2]}s</span>` : ''}
             <span class="tt-count sold"><i></i><b>${sellers}</b> of ${t.members.length} have sales</span>
           </div>
           <div class="tt-switch" role="group" aria-label="Team view">
@@ -576,22 +576,22 @@
         ${TN.statCard({ label: 'Team size', value: `${t.used} / ${t.limit}`, sub: `<div class="progress" style="margin-top:4px"><i style="width:${pct}%"></i></div>`, ic: 'users', hl: true })}
         ${TN.statCard({ label: 'Earned from team', value: money(earnedFromTeam), sub: 'Approved commission', ic: 'chart' })}
         ${TN.statCard({ label: 'Pending from team', value: money(pendingFromTeam), sub: 'Becomes earned after the delivery', ic: 'clock' })}
-        ${TN.statCard({ label: 'Your level', value: LEVEL_NAME[t.level], sub: t.upline ? `Your leader: ${esc(t.upline.name)}` : 'You lead your own team', ic: 'target' })}
+        ${TN.statCard({ label: 'Your level', value: `<span class="lv-word">${LEVEL_NAME[t.level]}</span>`, sub: t.upline ? `Your leader: ${esc(t.upline.name)}` : 'You lead your own team', ic: 'target' })}
       </div>
       <div class="dash-grid">
         <div class="card"><h3>How team commission works</h3>
           <div class="list-rows small">
-            <div>${icon('users', 'sm')}<span>When <b>your sub-agent</b> sells, you get <b>${t.parent_pct}%</b> of their commission.</span></div>
-            ${t.level === 1 && t.grand_pct ? `<div>${icon('users', 'sm')}<span>When <b>their sub-agents</b> sell, you get <b>${t.grand_pct}%</b> of that commission.</span></div>` : ''}
-            <div>${icon('info', 'sm')}<span>Example: a sale with ${money(exampleBase)} commission by your sub-agent gives you ${money(Math.round(exampleBase * t.parent_pct / 100))}. It comes out of the same commission, so the customer pays the same price.</span></div>
-            <div>${icon('target', 'sm')}<span>Your team can have up to <b>${t.limit}</b> sub-agents.${t.level === 1 ? ' Each of them can have their own sub-agents too.' : ' Your sub-agents cannot have a team.'}</span></div>
+            <div>${icon('users', 'sm')}<span>When <b>a ${UNDER} in your team</b> sells, you get <b>${t.parent_pct}%</b> of their commission.</span></div>
+            ${t.level === 1 && t.grand_pct ? `<div>${icon('users', 'sm')}<span>When <b>their Sales Partners</b> sell, you get <b>${t.grand_pct}%</b> of that commission.</span></div>` : ''}
+            <div>${icon('info', 'sm')}<span>Example: a sale with ${money(exampleBase)} commission by one of them gives you ${money(Math.round(exampleBase * t.parent_pct / 100))}. It comes out of the same commission, so the customer pays the same price.</span></div>
+            <div>${icon('target', 'sm')}<span>Your team can have up to <b>${t.limit}</b> ${UNDER}s.${t.level === 1 ? ' Each of them can have their own Sales Partners too.' : ' They cannot have a team.'}</span></div>
           </div></div>
         <div class="card"><h3>New team members</h3>
           ${t.limit ? `<p class="muted small" style="margin:0 0 12px">Know someone who wants to sell? Register them here. The store checks and approves each one; then they get an email to set their password and sign in.</p>
             ${t.used >= t.limit ? `<div class="notice warn" style="margin-bottom:12px">${icon('info')}<div>Your team is full (${t.used} of ${t.limit}).</div></div>`
               : `<button type="button" class="btn brand" id="addMember">${icon('plus', 'sm')}Add team member</button>`}
             ${waiting.length ? `<div class="req-mine"><b class="small">Waiting for the store (${waiting.length})</b>${waiting.map((w) => `<button type="button" class="chip" data-tt="${w.id}" style="height:30px;font-size:12.5px">${icon('clock', 'sm')}${esc(w.name)}</button>`).join('')}</div>` : ''}`
-            : '<p class="muted small" style="margin:0">Sub-sub-agents cannot have a team of their own.</p>'}
+            : '<p class="muted small" style="margin:0">Sales Partners cannot have a team of their own.</p>'}
         </div>
       </div>
       <div class="card" style="margin-top:14px"><div class="card-title"><h3>Team</h3><span class="small muted">${direct.length} direct${deeper.length ? ` &middot; ${deeper.length} under them` : ''}</span></div>
@@ -684,8 +684,8 @@
   }
 
   // ------------------------------------------------------------ messages
-  // Chat with the store, your leader, your main agent, and your own team. The store (admin) can read every chat.
-  const ROLE_LABEL = { store: 'The store (admin)', leader: 'Your leader', main: 'Your main agent', sub: 'Your sub-agent', subsub: 'In your team' };
+  // Chat with the store, your leader, your District Manager, and your own team. The store (admin) can read every chat.
+  const ROLE_LABEL = { store: 'The store (admin)', leader: 'Your leader', main: 'Your District Manager', sub: 'In your team', subsub: 'In your team' };
   let openChatWith = null; // set by "Message" buttons elsewhere, opened when the Messages page loads
   let chatDraft = ''; // text to put in the message box (e.g. "Please change my phone number to ...")
   const goChat = (key, draft = '') => { openChatWith = String(key); chatDraft = draft; if (location.hash === '#messages') shell.refresh(); else location.hash = 'messages'; };
@@ -721,7 +721,7 @@
     };
     const renderEmpty = () => {
       $('#mmain').innerHTML = `<div class="msg-empty">${icon('chat', 'lg')}<b>Choose who to message</b>
-        <span class="small muted">The store, your leader${user.level === 3 ? ' and your main agent' : user.level === 2 ? ' (your main agent)' : ''}${canHaveTeam ? ', and your own team' : ''}. The store can see all chats.</span></div>`;
+        <span class="small muted">The store, your leader${user.level === 3 ? ' and your District Manager' : user.level === 2 ? ' (your District Manager)' : ''}${canHaveTeam ? ', and your own team' : ''}. The store can see all chats.</span></div>`;
     };
     const open = async (key, quiet) => {
       cur = key;

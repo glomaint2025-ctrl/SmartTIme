@@ -1,12 +1,12 @@
 'use strict';
 // The sample accounts (fixed test passwords), used by backend/seed-demo.js and backend/add-sample-team.js:
 //   1 admin
-//   Agent 1 (Kamal) with 10 sub-agents, each with 5 sub-sub-agents
-//   Agent 2 (Nimali) with 2 sub-agents
+//   Agent 1 (Kamal) with 10 Business Agents, each with 5 Sales Partners
+//   Agent 2 (Nimali) with 2 Business Agents
 const ADMIN = { name: 'Store Admin', email: 'admin@technest.lk', password: 'Admin@123' };
 const AGENT1 = { name: 'Kamal Perera', email: 'agent1@technest.lk', password: 'Agent1@123', phone: '0771000001', city: 'Colombo' };
 const AGENT2 = { name: 'Nimali Fernando', email: 'agent2@technest.lk', password: 'Agent2@123', phone: '0772000002', city: 'Kandy' };
-// Agent 1's team: [sub-agent, city, [their 5 sub-sub-agents]]
+// Agent 1's team: [Business Agent, city, [their 5 Sales Partners]]
 const SUB_NAMES = [
   ['Hiragi Silva', 'Galle', ['Kasun Jayasinghe', 'Dilini Wickrama', 'Ruwan Bandara', 'Sachin Herath', 'Imesha Perera']],
   ['Sajith Kumara', 'Matara', ['Tharindu Herath', 'Nadeesha Rathnayake', 'Chamara Dias', 'Oshadi Fernando', 'Pasan Wijeratne']],
@@ -24,22 +24,22 @@ const AGENT2_SUBS = [['Upul Jayalath', 'Kandy'], ['Sachini Weerakoon', 'Kandy']]
 
 // Every agent account in order (leaders before their team), with who they report to.
 function sampleAgents() {
-  const out = [{ ...AGENT1, parent: null, level: 1, label: 'Agent 1 (main agent)' }];
+  const out = [{ ...AGENT1, parent: null, level: 1, label: 'Agent 1 (District Manager)' }];
   SUB_NAMES.forEach(([name, city, kids], i) => {
     const n = i + 1;
     out.push({ name, city, email: `sub${n}@technest.lk`, password: `Sub${n}@123`, phone: `0771000${String(10 + n).padStart(3, '0')}`,
-      parent: AGENT1.email, level: 2, label: `  Sub-agent ${n} of Agent 1` });
+      parent: AGENT1.email, level: 2, label: `  Business Agent ${n} of Agent 1` });
     kids.forEach((kid, j) => {
       const m = j + 1;
       out.push({ name: kid, city, email: `sub${n}-${m}@technest.lk`, password: `Sub${n}-${m}@123`, phone: `07710${String(n).padStart(2, '0')}${m}0`,
-        parent: `sub${n}@technest.lk`, level: 3, label: `    Sub-sub-agent ${n}.${m} (under ${name})` });
+        parent: `sub${n}@technest.lk`, level: 3, label: `    Sales Partner ${n}.${m} (under ${name})` });
     });
   });
-  out.push({ ...AGENT2, parent: null, level: 1, label: 'Agent 2 (main agent)' });
+  out.push({ ...AGENT2, parent: null, level: 1, label: 'Agent 2 (District Manager)' });
   AGENT2_SUBS.forEach(([name, city], i) => {
     const n = i + 1;
     out.push({ name, city, email: `agent2-sub${n}@technest.lk`, password: `A2Sub${n}@123`, phone: `077200001${n}`,
-      parent: AGENT2.email, level: 2, label: `  Sub-agent ${n} of Agent 2` });
+      parent: AGENT2.email, level: 2, label: `  Business Agent ${n} of Agent 2` });
   });
   return out;
 }
