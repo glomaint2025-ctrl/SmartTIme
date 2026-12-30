@@ -11,6 +11,8 @@
     "start": "node backend/server.js",
     "dev": "node --watch backend/server.js",
     "seed": "node backend/seed-demo.js",
+    "restore-test": "node --no-warnings=ExperimentalWarning backend/restore.js",
+    "restore": "node --no-warnings=ExperimentalWarning backend/restore.js --into-new-database",
     "copy-data": "node --no-warnings=ExperimentalWarning backend/copy-to-postgres.js",
     "reset": "node -e \"require('fs').rmSync('data/pg',{recursive:true,force:true});console.log('Built-in database deleted. Run npm start to create a fresh one.')\""
   },

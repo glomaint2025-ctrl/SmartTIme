@@ -48,7 +48,7 @@ async function signedBy() {
 const SIGN = '<!--signed-->'; // where layout() leaves room for it
 
 // Send one email. Never throws: returns { sent: true } or { sent: false, error }.
-async function sendMail({ to, subject, text, html, fromName = 'Store' }) {
+async function sendMail({ to, subject, text, html, fromName = 'Store', attachments }) {
   const st = mailStatus();
   if (!st.configured) return { sent: false, error: 'Email sending is not set up' };
   const by = await signedBy();
@@ -59,10 +59,10 @@ async function sendMail({ to, subject, text, html, fromName = 'Store' }) {
     if (st.via === 'outbox') {
       fs.mkdirSync(outbox(), { recursive: true });
       const file = path.join(outbox(), `${Date.now()}-${Math.random().toString(36).slice(2, 8)}.json`);
-      fs.writeFileSync(file, JSON.stringify({ to, subject, text, html, from: name }, null, 1));
+      fs.writeFileSync(file, JSON.stringify({ to, subject, text, html, from: name, attachments: attachments && attachments.map((a) => ({ filename: a.filename, base64: a.content.toString('base64') })) }, null, 1));
       return { sent: true };
     }
-    await gmail().sendMail({ from: `"${name}" <${user()}>`, to, subject, text, html });
+    await gmail().sendMail({ from: `"${name}" <${user()}>`, to, subject, text, html, attachments });
     return { sent: true };
   } catch (e) {
     console.error('Email to', to, 'failed:', e.message);

@@ -39,7 +39,7 @@ const als = new AsyncLocalStorage();
 // "?" placeholders -> $1, $2, ... (the shop's SQL never uses a literal "?").
 const toPg = (sql) => { let i = 0; return sql.replace(/\?/g, () => `$${++i}`); };
 // Tables with an id column: INSERTs return it as lastInsertRowid.
-const ID_TABLES = new Set(['users', 'categories', 'products', 'plans', 'license_keys', 'orders', 'order_items', 'payouts', 'order_commissions', 'conversations', 'messages', 'tries', 'refunds', 'subs', 'materials']);
+const ID_TABLES = new Set(['users', 'categories', 'products', 'plans', 'license_keys', 'orders', 'order_items', 'payouts', 'order_commissions', 'conversations', 'messages', 'tries', 'refunds', 'subs', 'materials', 'backups']);
 
 const isTransientPoolErr = (e) => !!e && (
   e.code === '53300' || e.code === 'ECONNRESET' || e.code === 'ETIMEDOUT'
@@ -387,6 +387,20 @@ CREATE TABLE IF NOT EXISTS discounts (
 );
 CREATE INDEX IF NOT EXISTS idx_orders_discount ON orders (discount_code) WHERE discount_code <> '';
 ALTER TABLE discounts ENABLE ROW LEVEL SECURITY`;
+// Each backup that was made (backend/src/backup.js): how = 'daily', 'hand' (Back up now) or 'download'. ok = it was put back in a test and every row was the same.
+const ADD_BACKUPS = `CREATE TABLE IF NOT EXISTS backups (
+  id SERIAL PRIMARY KEY,
+  how TEXT NOT NULL,
+  ok INTEGER NOT NULL DEFAULT 0,
+  size INTEGER NOT NULL DEFAULT 0,
+  row_count INTEGER NOT NULL DEFAULT 0,
+  key_id TEXT NOT NULL DEFAULT '',
+  sent_to TEXT NOT NULL DEFAULT '',
+  error TEXT NOT NULL DEFAULT '',
+  who TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT (${T})
+);
+ALTER TABLE backups ENABLE ROW LEVEL SECURITY`;
 // Security: who is signed in (device, place, last use), the audit log, and counted tries (wrong passwords and so on).
 // Row Level Security is switched on here too, so Supabase's public API can never read these tables.
 const ADD_SECURITY = `
@@ -644,9 +658,12 @@ ${ADD_MATERIALS};
 ${ADD_EVENTS};
 ${ADD_RECEIVED};
 ${ADD_DISCOUNTS};
+${ADD_BACKUPS};
 ${ADD_WISH};
 ${ADD_SECURITY}`;
 const TABLES = ['users', 'sessions', 'categories', 'products', 'plans', 'agent_overrides', 'orders', 'order_items', 'license_keys', 'payouts', 'settings', 'order_commissions', 'files', 'password_tokens', 'conversations', 'messages', 'message_reads', 'tries', 'audit_log', 'phone_codes', 'refunds', 'ledger', 'subs', 'materials', 'material_done'];
+// Every table of the shop, in the order they are made. Read from the schema itself, so a backup can't forget a new one.
+const ALL_TABLES = [...new Set([...SCHEMA.matchAll(/CREATE TABLE (?:IF NOT EXISTS )?(\w+)/g)].map((m) => m[1]))];
 
 // ---------- start / stop ----------
 function poolFor(url) {
@@ -771,6 +788,7 @@ function init() {
         try { await query('SELECT 1 FROM ext_events LIMIT 1'); } catch (e) { if (e.code !== '42P01') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_EVENTS}`); }
         try { await query('SELECT 1 FROM order_payments LIMIT 1'); } catch (e) { if (e.code !== '42P01') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_RECEIVED}`); }
         try { await query('SELECT 1 FROM discounts LIMIT 1'); } catch (e) { if (e.code !== '42P01') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_DISCOUNTS}`); }
+        try { await query('SELECT 1 FROM backups LIMIT 1'); } catch (e) { if (e.code !== '42P01') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_BACKUPS}`); }
       }
     }
     if (!ready) {
@@ -787,6 +805,17 @@ function init() {
   // A failed start (e.g. database asleep) is retried on the next request instead of being remembered.
   started.catch(() => { started = null; });
   return started;
+}
+
+// A connection of its own for long work (backups), so the shop's few connections stay free. { client, done }.
+async function ownClient() {
+  if (!process.env.DATABASE_URL) { const client = await pool.connect(); return { client, done: async () => client.release() }; } // the built-in database has only one
+  const p = process.env.VERCEL ? await hostedPool(process.env.DATABASE_URL) : poolFor(process.env.DATABASE_URL);
+  try {
+    const client = await p.connect();
+    client.on('error', (e) => console.error('Backup connection:', e.message));
+    return { client, done: async () => { client.release(); await p.end().catch(() => {}); } };
+  } catch (e) { p.end().catch(() => {}); throw e; }
 }
 
 async function close() {
@@ -913,4 +942,4 @@ async function seed() {
   console.log(`\n  First run: the admin login was written to ${file}\n`);
 }
 
-module.exports = { db, tx, init, close, query, sqlTime, TABLES, LEDGER_FILL, hashPassword, verifyPassword, newAgentCode, getSettings, defaultSettings, ROOT, DATA_DIR };
+module.exports = { db, tx, init, close, query, sqlTime, TABLES, SCHEMA, ALL_TABLES, ownClient, LEDGER_FILL, hashPassword, verifyPassword, newAgentCode, getSettings, defaultSettings, ROOT, DATA_DIR };

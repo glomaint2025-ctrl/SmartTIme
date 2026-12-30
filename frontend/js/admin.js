@@ -49,6 +49,7 @@
     if (w.commissions) todo.push({ icon: 'wallet', tone: 'ok', label: `Approve commission of ${many(w.commissions, 'order', 'orders')}`, sub: 'The time for refunds is over', href: '#payouts' });
     if (w.unread) todo.push({ icon: 'chat', tone: 'info', label: many(w.unread, 'unread message', 'unread messages'), sub: 'From your agents', href: '#messages' });
     if (w.low_keys.length) todo.push({ icon: 'key', tone: 'bad', label: 'Running low on keys', sub: w.low_keys.slice(0, 3).map((k) => `${k.name} (${k.keys})`).join(', '), href: '#products' });
+    if (w.backup) todo.push({ icon: 'shield', tone: w.backup === 'failed' ? 'bad' : 'warn', label: { off: 'Turn on backups', failed: 'The last backup failed', late: 'No new backup in 2 days' }[w.backup], sub: 'A copy of the shop, if something goes wrong', href: '#backup' });
     if (w.unpaid) todo.push({ icon: 'clock', tone: 'brand', label: `${many(w.unpaid, 'order', 'orders')} without a payment slip`, sub: 'Waiting for the customer to pay', href: '#orders' });
     return { todo, feed: feed.map((x) => {
       const [ic, tone, page] = BELL[x.kind];
@@ -83,9 +84,10 @@
       { label: 'Settings', icon: 'settings', tabs: [
         { key: 'settings', label: 'Settings', icon: 'settings', title: 'Store settings' },
         { key: 'security', label: 'Security', icon: 'shield' },
-        { key: 'connections', label: 'Connections', icon: 'link', title: 'Connected products' }] },
+        { key: 'connections', label: 'Connections', icon: 'link', title: 'Connected products' },
+        { key: 'backup', label: 'Backup', icon: 'download' }] },
     ],
-    onRoute: (key, view) => ({ overview, orders, renewals, products, agents, messages: messagesView, payouts, categories, settings: settingsView, security: (el) => security.view(el), districts: (el) => districts.view(el), reports: (el) => reports.view(el), discounts: (el) => discounts.view(el), training: (el) => training.view(el), connections: (el) => connections.view(el) }[key](view)),
+    onRoute: (key, view) => ({ overview, orders, renewals, products, agents, messages: messagesView, payouts, categories, settings: settingsView, security: (el) => security.view(el), districts: (el) => districts.view(el), reports: (el) => reports.view(el), discounts: (el) => discounts.view(el), backup: (el) => backup.view(el), training: (el) => training.view(el), connections: (el) => connections.view(el) }[key](view)),
   });
 
   async function refreshBadges(range) {
@@ -108,6 +110,8 @@
   const connections = TN.connections({ shell });
   // The Discounts page (codes for the checkout) is in admin-discounts.js.
   const discounts = TN.discounts({ shell });
+  // The Backup page is in admin-backup.js.
+  const backup = TN.backup({ shell });
   // The commission limit from Settings: at most pct % of the price less your cost (priceFor() in backend/server.js). No known cost = no limit yet.
   let caps = { first: 0, renew: 0 };
   const loadCaps = async () => { const s = await api('/api/admin/settings'); caps = { first: Number(s.comm_cap_first) || 0, renew: Number(s.comm_cap_renew) || 0 }; };

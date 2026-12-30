@@ -6,12 +6,13 @@
       "root": ".",
       "entrypoint": "backend/server.js",
       "functions": {
-        "backend/server.js": { "maxDuration": 30, "includeFiles": "{backend,frontend}/**" }
+        "backend/server.js": { "maxDuration": 60, "includeFiles": "{backend,frontend}/**" }
       }
     }
   },
   "crons": [
-    { "path": "/api/cron/reminders", "schedule": "30 3 * * *" }
+    { "path": "/api/cron/reminders", "schedule": "30 3 * * *" },
+    { "path": "/api/cron/backup", "schedule": "30 20 * * *" }
   ],
   "rewrites": [
     { "source": "/(.*)", "destination": { "service": "technest-shop" } }

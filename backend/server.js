@@ -3,8 +3,9 @@ const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { once } = require('node:events');
 const { db, tx, init, sqlTime, hashPassword, verifyPassword, newAgentCode, getSettings, ROOT } = require('./src/db');
-const { saveFile, removeFile, FILE_BASE, fileInfo, fileChunk, UPLOAD_DIR, storageWhere } = require('./src/storage');
+const { listFiles, saveFile, removeFile, FILE_BASE, fileInfo, fileChunk, UPLOAD_DIR, storageWhere } = require('./src/storage');
 const { DISTRICTS, cleanDistrict, districtFromCity } = require('./src/districts');
 const gloma = require('./src/gloma');
 const ledger = require('./src/ledger');
@@ -12,6 +13,7 @@ const subs = require('./src/subs');
 const extEvents = require('./src/events');
 const remind = require('./src/remind');
 const reports = require('./src/reports');
+const backup = require('./src/backup');
 const mail = require('./src/mail');
 const sms = require('./src/sms');
 const robot = require('./src/robot');
@@ -1552,7 +1554,7 @@ route('GET', '/api/admin/notifications', { role: 'admin' }, async ({ user }) => 
   ].sort((a, b) => String(b.t).localeCompare(String(a.t))).slice(0, 40);
   const commissions = (await db.prepare(toApproveSql(await getSettings())).get()).n;
   const no_cost = (await db.prepare(heldSql(await getSettings())).get()).n;
-  return { wait: { ...wait, unread, commissions, no_cost, low_keys: keysRunningOut(plans, counts).slice(0, 8) }, feed };
+  return { wait: { ...wait, backup: await backupState(), unread, commissions, no_cost, low_keys: keysRunningOut(plans, counts).slice(0, 8) }, feed };
 });
 
 route('GET', '/api/admin/overview', { role: 'admin' }, async ({ query }) => {
@@ -2298,6 +2300,95 @@ route('GET', '/api/cron/reminders', async ({ req, log }) => {
   if (r.sent || r.failed) await log({ user: null, who: 'SmartTime, by itself', kind: 'orders', what: 'Payment reminders to customers', now: remindText(r) });
   return r;
 });
+// ---------------------------------------------------------------- backups (backend/src/backup.js)
+// Every night: a locked copy of all tables, put back in a test, and sent to the store's own Gmail. So it is not only where the live data is.
+const BACKUP_MAIL_MAX = 17 * 1024 * 1024; // Gmail takes 25 MB, and an attachment grows by a third
+const backupTo = () => mail.mailStatus().from;
+const backupReady = () => { if (!backup.ready()) throw bad('Add BACKUP_KEY in Vercel first. The Backup page shows how.'); };
+let backupBusy = false;
+async function makeBackup({ how, who }) {
+  if (backupBusy) throw bad('A backup is being made right now. Wait a minute.');
+  backupBusy = true;
+  const store = await storeName();
+  const row = { ok: 0, size: 0, rows: 0, sent: '', error: '' };
+  let buf = null;
+  try {
+    buf = await backup.whole(backup.seal(backup.lines({ store })));
+    row.size = buf.length;
+    row.rows = (await backup.test(backup.open(buf))).rows;
+    row.ok = 1;
+  } catch (e) {
+    console.error('Backup:', e);
+    row.error = `The backup could not be made or tested: ${String(e.message).slice(0, 200)}`;
+  } finally { backupBusy = false; }
+  const at = localNow();
+  if (row.ok && how !== 'download') {
+    const lines = [`${row.rows} rows, ${Math.max(1, Math.round(row.size / 1024))} KB. It was put back in a test, and every row was the same.`,
+      `The file is locked. It opens only with your backup key (key ${backup.keyId()}). Without the key nobody can read it, not even you.`,
+      'Photos and videos are not in it. Download them now and then on the Backup page.', 'Keep this email. To get the shop back from it, see "Getting the shop back" in README.md.'];
+    const out = !mail.mailStatus().configured ? { error: 'Email is not set up, so the backup has nowhere to go' }
+      : row.size > BACKUP_MAIL_MAX ? { error: 'The backup is too big for an email. Download it on the Backup page' }
+        : await mail.sendMail({ to: backupTo(), fromName: store, subject: `Backup ${at.slice(0, 10)} | ${store}`, text: lines.join('\n\n'),
+          html: mail.layout(store, `Backup of ${at.slice(0, 10)}`, lines.map((l) => mail.p(mail.esc(l))).join('')), attachments: [{ filename: backup.fileName(at), content: buf, contentType: 'application/octet-stream' }] });
+    if (out.sent) row.sent = backupTo(); else row.error = out.error;
+  }
+  await db.prepare('INSERT INTO backups (how, ok, size, row_count, key_id, sent_to, error, who, created_at) VALUES (?,?,?,?,?,?,?,?,?)').run(how, row.ok, row.size, row.rows, backup.keyId(), row.sent, row.error, who, at);
+  await db.prepare('DELETE FROM backups WHERE id NOT IN (SELECT id FROM backups ORDER BY id DESC LIMIT 100)').run();
+  return { ...row, at, buf };
+}
+// '' = fine, 'off' = no key yet, 'failed' = the last try went wrong, 'late' = no good one that left the server in the last 2 days.
+async function backupState() {
+  if (!backup.ready()) return 'off';
+  const last = await db.prepare('SELECT error FROM backups ORDER BY id DESC LIMIT 1').get();
+  if (last && last.error) return 'failed';
+  return await db.prepare("SELECT 1 FROM backups WHERE ok = 1 AND error = '' AND how <> 'photos' AND created_at >= ? LIMIT 1").get(ledger.addDays(localNow().slice(0, 10), -2)) ? '' : 'late';
+}
+route('GET', '/api/cron/backup', async ({ req, log }) => {
+  if (!remind.allowed(req)) throw new HttpError(401, 'Not allowed');
+  if (!backup.ready()) return { off: true };
+  const r = await makeBackup({ how: 'daily', who: 'SmartTime, by itself' });
+  if (r.error) {
+    await log({ user: null, who: 'SmartTime, by itself', kind: 'settings', what: 'The daily backup failed', now: r.error, level: 'bad' });
+    await emailAdmins('The backup failed', 'The daily backup failed', mail.p(mail.esc(r.error)) + mail.button(`${mail.siteUrl()}/admin#backup`, 'Open Backup'), `${r.error}\n${mail.siteUrl()}/admin#backup`);
+  }
+  return { ok: !r.error, rows: r.rows, size: r.size };
+});
+route('GET', '/api/admin/backups', { role: 'admin' }, async () => ({ ready: backup.ready(), key_id: backup.keyId(), auto: remind.automatic(), to: mail.mailStatus().configured ? backupTo() : '', state: await backupState(),
+  list: await db.prepare('SELECT id, how, ok, size, row_count AS rows, key_id, sent_to, error, who, created_at FROM backups ORDER BY id DESC LIMIT 30').all() }));
+route('POST', '/api/admin/backups', { role: 'admin' }, async ({ user, log }) => {
+  backupReady();
+  const r = await makeBackup({ how: 'hand', who: user.name });
+  await log({ kind: 'settings', what: r.error ? 'A backup failed' : 'Made a backup', now: r.error || `${r.rows} rows, sent to ${r.sent}`, level: r.error ? 'bad' : '' });
+  if (r.error) throw bad(r.error);
+  return { rows: r.rows, size: r.size, sent_to: r.sent };
+});
+// The file itself, for the admin's own PC. With photos it is sent piece by piece while it is made, so it is not tested here.
+route('POST', '/api/admin/backups/download', { role: 'admin' }, async ({ body, user, req, res, log }) => {
+  await askPassword(req, user, body.password);
+  backupReady();
+  const files = body.files === true;
+  const at = localNow();
+  const headers = { 'Content-Type': 'application/octet-stream', 'Cache-Control': 'no-store', 'Content-Disposition': `attachment; filename="${backup.fileName(at)}"` };
+  const made = files ? null : await makeBackup({ how: 'download', who: user.name });
+  if (made && made.error) throw bad(made.error);
+  await log({ kind: 'settings', what: `Downloaded a backup${files ? ' with photos' : ''}`, level: 'warn' });
+  await alertAdmins('', req, `${user.name} downloaded a backup`, [['What', files ? 'All data and photos' : 'All data']], 'The file is locked with the backup key. If this was not you or your team, change the passwords.');
+  if (backupBusy) throw bad('A backup is being made right now. Wait a minute.');
+  backupBusy = files;
+  try {
+    let size = 0;
+    const source = files ? backup.seal(backup.lines({ store: await storeName(), files: { base: FILE_BASE, list: listFiles } })) : [made.buf];
+    res.writeHead(200, headers);
+    for await (const x of source) {
+      if (res.destroyed) return undefined;
+      for (let i = 0; i < x.length; i += 1048576) if (!res.write(x.subarray(i, i + 1048576))) await Promise.race([once(res, 'drain'), once(res, 'close')]);
+      size += x.length;
+    }
+    if (files) await db.prepare("INSERT INTO backups (how, ok, size, key_id, who, created_at) VALUES ('photos', 1, ?, ?, ?, ?)").run(size, backup.keyId(), user.name, at);
+    res.end();
+  } finally { if (files) backupBusy = false; }
+});
+
 route('POST', '/api/admin/subs/remind', { role: 'admin' }, async ({ log }) => {
   if (!remind.timesOf(await getSettings()).length) throw bad('Reminders are off. Turn them on in Settings.');
   const r = await remindAll();
@@ -4112,6 +4203,7 @@ async function handler(req, res) {
     // log({ kind, what, old, now }) adds a line to the audit log for the signed-in person.
     const log = (e) => sec.writeLog(req, clientIp(req), { user, ...e });
     const out = await r.handler({ req, res, params, query: url.searchParams, body, rawBody, user, log });
+    if (res.headersSent) return; // the handler has sent a file by itself
     let headers = {};
     const status = (out && out.$status) || 200;
     if (out) delete out.$status;
@@ -4120,6 +4212,7 @@ async function handler(req, res) {
   } catch (e) {
     const status = e.status || 500;
     if (status === 500) console.error(e);
+    if (res.headersSent) { res.destroy(); return; } // half a file: cut the line, so the browser does not take it for a whole one
     sendJson(res, status, { error: status === 500 ? 'Something went wrong. Please try again.' : e.message });
   }
 }

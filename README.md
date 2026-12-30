@@ -104,6 +104,30 @@ A product that bills its own customers can send its payments to SmartTime. Each 
 - The secret keys are kept encrypted. Set `INTEGRATION_KEY` (32 or more random characters) in the server's environment first, and do not change it later.
 - Events that wait for another one are tried again after each new event and once a day with the reminders (`CRON_SECRET`).
 
+## Backups
+
+Every night (`/api/cron/backup`, needs `CRON_SECRET`) the server makes one locked file with every table, puts it back into empty test tables
+(in a transaction that is always undone), compares every row, and sends the file to the store's own Gmail. A failure is emailed to the admins and shows on the bell.
+- Set `BACKUP_KEY` first: **Admin → Settings → Backup** shows how. **Keep the key in two safe places outside Vercel.** No key, no restore.
+- Photos and videos are not in the email. Download a backup with photos on the same page about once a month.
+- Not in a backup: sign-ins, password links and phone codes. After a restore everybody signs in again with the same password.
+- The other keys in Vercel (`INTEGRATION_KEY`, Gmail, SMS, `CRON_SECRET`) are not in it either. Keep a note of them too.
+
+Test a file on your PC, at any time (it uses a temporary database and never the live one):
+
+    npm run restore-test -- ~/Downloads/smarttime-2026-12-30-02-00.stbackup
+
+### Getting the shop back
+
+1. Make a new, empty Supabase project, and copy its database address (SUPABASE_SETUP.md).
+2. Run this with the newest file. It refuses a database that has people, products or orders in it, and it never uses `DATABASE_URL`:
+
+       RESTORE_DATABASE_URL="postgresql://..." npm run restore -- ~/Downloads/smarttime-....stbackup
+
+   With photos in Supabase Storage, add `RESTORE_SUPABASE_URL` and `RESTORE_SUPABASE_KEY` of the new project.
+3. In Vercel, put the new address in `DATABASE_URL` (and `SUPABASE_URL`, `SUPABASE_SERVICE_KEY`), and redeploy.
+4. Orders made after the backup are not in it: look for them in your bank and in the order emails.
+
 ## Before going live
 
 - **Change the admin password** (Admin → Settings), or add an admin with your real email and remove the default one.
@@ -111,5 +135,4 @@ A product that bills its own customers can send its payments to SmartTime. Each 
 - If you ever loaded the sample data (`npm run seed`), don't use it on the live site: its keys start with `DEMO-`.
 - Only sell genuine licenses and subscriptions you are allowed to resell. Shared or cracked accounts break the software
   makers' terms, get banned, and lead to complaints.
-- Host it on HTTPS (Render does this for you; see SUPABASE_SETUP.md). Supabase keeps daily backups on paid plans;
-  on the free plan, download a backup now and then (Supabase → Database → Backups).
+- Host it on HTTPS (Render does this for you; see SUPABASE_SETUP.md). Turn on backups (below).

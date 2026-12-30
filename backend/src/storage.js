@@ -75,7 +75,41 @@ async function fileChunk(name, start, length) {
   return r ? r.part : Buffer.alloc(0);
 }
 
+// Every uploaded file, for a backup: { name, type, parts() } one after the other. c = the backup's own database connection.
+const PIECE = 512 * 1024;
+const TYPES = { mp4: 'video/mp4', webm: 'video/webm', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', pdf: 'application/pdf' };
+const typeOf = (name) => TYPES[name.split('.').pop().toLowerCase()] || 'application/octet-stream';
+async function* listFiles(c) {
+  if (MODE === 'db') {
+    for (const f of (await c.query('SELECT name, content_type, octet_length(data) AS size FROM files ORDER BY name')).rows) {
+      yield { name: f.name, type: f.content_type, async* parts() {
+        for (let i = 0; i < f.size; i += PIECE) yield (await c.query('SELECT substring(data from $1::int for $2::int) AS part FROM files WHERE name = $3', [i + 1, PIECE, f.name])).rows[0].part;
+      } };
+    }
+  } else if (MODE === 'local') {
+    for (const name of fs.readdirSync(UPLOAD_DIR).sort()) {
+      const file = path.join(UPLOAD_DIR, name);
+      if (/^[\w-]+\.\w+$/.test(name) && fs.statSync(file).isFile()) yield { name, type: typeOf(name), parts: () => fs.createReadStream(file, { highWaterMark: PIECE }) };
+    }
+  } else {
+    await ensureBucket();
+    for (let offset = 0; ; offset += 100) {
+      const r = await fetch(`${SB_URL}/storage/v1/object/list/${BUCKET}`, { method: 'POST', headers: headers({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ prefix: '', limit: 100, offset, sortBy: { column: 'name', order: 'asc' } }) });
+      if (!r.ok) throw new Error(`Supabase Storage: the list of files could not be read (${r.status})`);
+      const page = await r.json();
+      for (const x of page) {
+        if (!/^[\w-]+\.\w+$/.test(x.name)) continue;
+        const g = await fetch(`${SB_URL}/storage/v1/object/${BUCKET}/${encodeURIComponent(x.name)}`, { headers: headers() });
+        if (!g.ok) throw new Error(`Supabase Storage: ${x.name} could not be read (${g.status})`);
+        yield { name: x.name, type: g.headers.get('content-type') || typeOf(x.name), async* parts() { for await (const p of g.body) yield Buffer.from(p); } };
+      }
+      if (page.length < 100) return;
+    }
+  }
+}
+
 const storageWhere = MODE === 'supabase' ? `Supabase Storage (bucket "${BUCKET}")` : MODE === 'db' ? 'the database (files table)' : UPLOAD_DIR;
 // How the addresses of our own uploads start.
 const FILE_BASE = MODE === 'supabase' ? `${SB_URL}/storage/v1/object/public/${BUCKET}/` : MODE === 'db' ? '/api/files/' : '/uploads/';
-module.exports = { saveFile, removeFile, FILE_BASE, fileInfo, fileChunk, UPLOAD_DIR, storageMode: MODE, storageOnline: MODE !== 'local', storageWhere };
+module.exports = { listFiles, saveFile, removeFile, FILE_BASE, fileInfo, fileChunk, UPLOAD_DIR, storageMode: MODE, storageOnline: MODE !== 'local', storageWhere };
