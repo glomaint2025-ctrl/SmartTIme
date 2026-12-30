@@ -41,7 +41,7 @@ const als = new AsyncLocalStorage();
 // "?" placeholders -> $1, $2, ... (the shop's SQL never uses a literal "?").
 const toPg = (sql) => { let i = 0; return sql.replace(/\?/g, () => `$${++i}`); };
 // Tables with an id column: INSERTs return it as lastInsertRowid.
-const ID_TABLES = new Set(['users', 'categories', 'products', 'plans', 'license_keys', 'orders', 'order_items', 'payouts', 'order_commissions', 'conversations', 'messages', 'tries', 'refunds', 'subs', 'materials', 'backups', 'problems', 'agent_notes']);
+const ID_TABLES = new Set(['users', 'categories', 'products', 'plans', 'license_keys', 'orders', 'order_items', 'payouts', 'order_commissions', 'conversations', 'messages', 'tries', 'refunds', 'subs', 'materials', 'backups', 'problems', 'agent_notes', 'leads', 'lead_events', 'lead_asks', 'meetings']);
 
 const isTransientPoolErr = (e) => !!e && (
   e.code === '53300' || e.code === 'ECONNRESET' || e.code === 'ETIMEDOUT'
@@ -420,6 +420,78 @@ CREATE TABLE IF NOT EXISTS agent_notes (
 );
 CREATE INDEX IF NOT EXISTS idx_agent_notes ON agent_notes (user_id, id);
 ALTER TABLE agent_notes ENABLE ROW LEVEL SECURITY`;
+// Customer leads (backend/src/leads.js): a business somebody talks to about one product. status is open, review (looks like another one), won or lost.
+// biz_key and phone_key are the name and the number in one form. Only one open lead for the same business, number and product.
+const ADD_LEADS = `CREATE TABLE IF NOT EXISTS leads (
+  id SERIAL PRIMARY KEY,
+  owner_id INTEGER NOT NULL REFERENCES users(id),
+  product_id INTEGER REFERENCES products(id) ON DELETE SET NULL,
+  product_name TEXT NOT NULL,
+  business TEXT NOT NULL,
+  person TEXT NOT NULL DEFAULT '',
+  phone TEXT NOT NULL,
+  district TEXT NOT NULL DEFAULT '',
+  needs TEXT NOT NULL DEFAULT '',
+  first_day TEXT NOT NULL,
+  status TEXT NOT NULL,
+  protected_until TEXT NOT NULL DEFAULT '',
+  next_at TEXT NOT NULL DEFAULT '',
+  order_id INTEGER REFERENCES orders(id) ON DELETE SET NULL,
+  lost_reason TEXT NOT NULL DEFAULT '',
+  like_id INTEGER,
+  biz_key TEXT NOT NULL,
+  phone_key TEXT NOT NULL,
+  warned_for TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT (${T}),
+  updated_at TEXT NOT NULL DEFAULT (${T}),
+  closed_at TEXT NOT NULL DEFAULT ''
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_leads_one ON leads (product_id, phone_key, biz_key) WHERE status = 'open';
+CREATE INDEX IF NOT EXISTS idx_leads_owner ON leads (owner_id);
+CREATE TABLE IF NOT EXISTS lead_events (
+  id SERIAL PRIMARY KEY,
+  lead_id INTEGER NOT NULL REFERENCES leads(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL,
+  note TEXT NOT NULL DEFAULT '',
+  old_value TEXT NOT NULL DEFAULT '',
+  new_value TEXT NOT NULL DEFAULT '',
+  user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  who TEXT NOT NULL DEFAULT '',
+  office INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (${T})
+);
+CREATE INDEX IF NOT EXISTS idx_lead_events ON lead_events (lead_id, id);
+CREATE TABLE IF NOT EXISTS lead_asks (
+  id SERIAL PRIMARY KEY,
+  lead_id INTEGER NOT NULL REFERENCES leads(id) ON DELETE CASCADE,
+  agent_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  business TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  note TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'open',
+  answer TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT (${T}),
+  closed_at TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_lead_asks ON lead_asks (lead_id);
+CREATE TABLE IF NOT EXISTS meetings (
+  id SERIAL PRIMARY KEY,
+  lead_id INTEGER NOT NULL REFERENCES leads(id) ON DELETE CASCADE,
+  at TEXT NOT NULL,
+  online INTEGER NOT NULL DEFAULT 0,
+  district TEXT NOT NULL DEFAULT '',
+  place TEXT NOT NULL DEFAULT '',
+  people TEXT NOT NULL DEFAULT '',
+  helper_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  status TEXT NOT NULL DEFAULT 'planned',
+  result TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT (${T})
+);
+CREATE INDEX IF NOT EXISTS idx_meetings ON meetings (lead_id);
+ALTER TABLE leads ENABLE ROW LEVEL SECURITY;
+ALTER TABLE lead_events ENABLE ROW LEVEL SECURITY;
+ALTER TABLE lead_asks ENABLE ROW LEVEL SECURITY;
+ALTER TABLE meetings ENABLE ROW LEVEL SECURITY`;
 // Errors of the site (backend/src/problems.js): the same error is one row with a count.
 const ADD_PROBLEMS = `CREATE TABLE IF NOT EXISTS problems (
   id SERIAL PRIMARY KEY,
@@ -699,6 +771,7 @@ ${ADD_BACKUPS};
 ${ADD_PROBLEMS};
 ${ADD_WISH};
 ${ADD_APPLICANTS};
+${ADD_LEADS};
 ${ADD_SECURITY}`;
 const TABLES = ['users', 'sessions', 'categories', 'products', 'plans', 'agent_overrides', 'orders', 'order_items', 'license_keys', 'payouts', 'settings', 'order_commissions', 'files', 'password_tokens', 'conversations', 'messages', 'message_reads', 'tries', 'audit_log', 'phone_codes', 'refunds', 'ledger', 'subs', 'materials', 'material_done'];
 // Every table of the shop, in the order they are made. Read from the schema itself, so a backup can't forget a new one.
@@ -832,6 +905,7 @@ function init() {
         try { await query('SELECT 1 FROM backups LIMIT 1'); } catch (e) { if (e.code !== '42P01') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_BACKUPS}`); }
         try { await query('SELECT 1 FROM problems LIMIT 1'); } catch (e) { if (e.code !== '42P01') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_PROBLEMS}`); }
         try { await query('SELECT 1 FROM agent_notes LIMIT 1'); } catch (e) { if (e.code !== '42P01') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_APPLICANTS}`); }
+        try { await query('SELECT 1 FROM meetings LIMIT 1'); } catch (e) { if (e.code !== '42P01') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_LEADS}`); }
       }
     }
     if (!ready) {
@@ -932,6 +1006,8 @@ const DEFAULT_SETTINGS = {
   // The most commission one sale can pay, as % of the price less your cost (0 = no limit): the first sale and a renewal.
   comm_cap_first: '30',
   comm_cap_renew: '15',
+  // How many days a new customer lead stays with the agent who wrote it down first.
+  lead_days: '14',
   // Colour theme for the whole site: forest (the default, Gloma navy and gold), indigo, ocean, sunset, berry or royal.
   palette: 'forest',
   // Emails to the admins: a new device signed in, wrong passwords for an admin, bank details or payouts changed.
@@ -966,7 +1042,7 @@ async function getSettings() {
   if (out.store_name === 'TechNest' || out.store_name === 'Gloma Nest') out.store_name = 'SmartTime';
   // The first version had a shorter company name and no address: a save from then gets the full ones.
   if (out.company === 'Gloma International') { delete out.company; if (!out.address) delete out.address; }
-  for (const k of ['company', 'address', 'contact_phone', 'questions', 'refund_days', 'commission_approval', 'payout_days', 'payout_min', 'payout_max', 'vacant_share', 'renewal_months', 'comm_cap_first', 'comm_cap_renew', 'remind_days', 'remind_by']) if (out[k] === undefined) out[k] = DEFAULT_SETTINGS[k]; // added later
+  for (const k of ['company', 'address', 'contact_phone', 'questions', 'refund_days', 'commission_approval', 'payout_days', 'payout_min', 'payout_max', 'vacant_share', 'renewal_months', 'comm_cap_first', 'comm_cap_renew', 'remind_days', 'remind_by', 'lead_days']) if (out[k] === undefined) out[k] = DEFAULT_SETTINGS[k]; // added later
   // Same for the first tagline, unless the admin typed their own.
   if (out.tagline === 'Software, websites and digital tools. Delivered fast.') out.tagline = DEFAULT_SETTINGS.tagline;
   return out;

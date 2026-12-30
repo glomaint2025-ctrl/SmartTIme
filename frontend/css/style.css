@@ -2703,3 +2703,13 @@ html[data-test-site]:not(:has(.test-strip)) body::before { content: 'Test site, 
 #ap .pl-actions { margin-top: 16px; } #ap .pl-actions .grow { flex: 1; } @media (max-width: 480px) { #ap .pl-actions .grow { display: none; } #ap #apSave { flex: 1 0 100%; } } .ap-h { margin: 30px 0 12px; } #apErr { margin-top: 12px; }
 .ap-hist { list-style: none; margin: 0; padding: 0; } .ap-hist li { padding: 12px 0; border-top: 1px solid var(--line); font-size: 14.5px; } .ap-hist li:first-child { border-top: 0; padding-top: 0; }
 .ap-hist p { margin: 4px 0; white-space: pre-wrap; overflow-wrap: anywhere; } .ap-hist small { color: var(--ink-3); }
+/* Customer leads and meetings */
+#ld #ldTabs { flex: 1 0 100%; } #ld .toolbar .input-group { flex: 1 1 240px; max-width: 460px; } #ld .pl-tabs button small:empty { display: none; }
+#ld .pl-row { min-height: 60px; padding-left: 14px; } #ld .pl-row small { display: block; } #ld .pl-row .badge { flex: none; } #ld .ap-due { color: var(--warn); font-weight: 600; }
+#ld .pl-top { display: flex; flex-direction: row; align-items: flex-start; justify-content: space-between; gap: 12px; } #ld .pl-top .badge { flex: none; margin-top: 6px; } #ld h2 { overflow-wrap: anywhere; }
+#ld .pl-actions { margin-top: 16px; } #ld .pl-actions .grow { flex: 1; } #ldErr { margin-top: 12px; }
+.ld-say { display: flex; gap: 10px; align-items: flex-start; margin: 0 0 12px; padding: 12px 14px; border-radius: 12px; background: var(--surface-2); line-height: 1.5; } .ld-say .icon { flex: none; margin-top: 3px; } .ld-say.warn { background: var(--warn-soft); }
+.ld-h { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 30px 0 12px; } .ld-h h3 { margin: 0; }
+.ld-meet { display: flex; align-items: flex-start; gap: 12px; padding: 12px 0; border-top: 1px solid var(--line); } .ld-meet:first-child { border-top: 0; padding-top: 0; } .ld-meet .grow { flex: 1; min-width: 0; overflow-wrap: anywhere; } .ld-meet p { margin: 4px 0 0; white-space: pre-wrap; } .ld-meet .btn { flex: none; }
+.ld-note { max-width: 70ch; } .ld-cards { max-width: 820px; } .ld-cards .m-item .end { flex: none; } .ld-cards p { margin: 4px 0 0; }
+@media (max-width: 480px) { #ld .pl-actions .grow { display: none; } #ld #ldSave, #ld .pl-actions [data-do=accept], #ld .pl-actions [data-do=extend] { flex: 1 0 100%; } .ld-meet { flex-wrap: wrap; } }

@@ -42,6 +42,7 @@
     { key: 'overview', label: 'Overview', icon: 'home', title: `Hi, ${user.name.split(' ')[0]}` },
     { key: 'products', label: 'Products', icon: 'tag', title: 'Products & commission' },
     { key: 'orders', label: 'My orders', short: 'Orders', icon: 'receipt' },
+    { key: 'leads', label: 'Customers', icon: 'briefcase', title: 'My customers' },
     { key: 'messages', label: 'Messages', icon: 'chat' },
   ];
   if (canHaveTeam) nav.push({ key: 'team', label: 'My team', short: 'Team', icon: 'users' });
@@ -57,6 +58,8 @@
     payout: ['wallet', 'accent', 'payouts', () => 'We paid your commission'], approve: ['check', 'ok', 'payouts', (x) => `Commission approved for ${x.order}`],
     reverse: ['refresh', 'bad', 'payouts', (x) => `Commission taken back for ${x.order}`], team: ['users', 'info', canHaveTeam ? 'team' : 'overview', () => 'New person in your team'],
     training: ['book', 'brand', 'training', () => 'New training lesson'], marketing: ['image', 'brand', 'training', () => 'New marketing file'],
+    lead_accept: ['briefcase', 'ok', 'leads', () => 'The office accepted your customer'], lead_extend: ['briefcase', 'ok', 'leads', () => 'You got more days for a customer'],
+    lead_transfer: ['briefcase', 'brand', 'leads', () => 'The office gave you a customer'], lead_lost: ['briefcase', 'warn', 'leads', () => 'The office closed a customer'], lead_answer: ['briefcase', 'info', 'leads', () => 'The office answered your request'],
     device: ['shield', 'warn', 'profile', () => 'Your account was opened on a new device'], wrong: ['shield', 'bad', 'profile', () => 'Many wrong passwords for your account'],
   };
   async function bellItems() {
@@ -64,6 +67,10 @@
     shell.setBadge('messages', w.unread);
     const todo = [];
     if (w.unread) todo.push({ icon: 'chat', tone: 'info', label: w.unread === 1 ? '1 unread message' : `${w.unread} unread messages`, href: '#messages' });
+    shell.setBadge('leads', w.lead_follow);
+    if (w.lead_ending) todo.push({ icon: 'clock', tone: 'warn', label: w.lead_ending === 1 ? '1 customer: the days end soon' : `${w.lead_ending} customers: the days end soon`, sub: 'Follow up now', href: '#leads' });
+    if (w.lead_meet) todo.push({ icon: 'calendar', tone: 'brand', label: w.lead_meet === 1 ? '1 meeting today' : `${w.lead_meet} meetings today`, href: '#leads' });
+    if (w.lead_follow) todo.push({ icon: 'phone', tone: 'info', label: w.lead_follow === 1 ? '1 customer to follow up' : `${w.lead_follow} customers to follow up`, href: '#leads' });
     if (w.unpaid) todo.push({ icon: 'clock', tone: 'warn', label: w.unpaid === 1 ? '1 order without a payment slip' : `${w.unpaid} orders without a payment slip`, sub: 'Remind your customer to pay', href: '#orders' });
     return { todo, feed: feed.map((x) => {
       const [ic, tone, page, text] = BELL[x.kind];
@@ -81,8 +88,11 @@
       ? `<div class="pi">${icon('users')}</div><b>Your team</b><p>Earn a share of every sale your team makes.</p><a href="#team" class="btn sm brand block">My team</a>`
       : `<div class="pi">${icon('link')}</div><b>Share and earn</b><p>Send product links with videos to your customers.</p><a href="#products" class="btn sm brand block">Products</a>`,
     nav, bell: bellItems,
-    onRoute: (key, view) => ({ overview, products, orders, messages, team, training, payouts, profile }[key](view)),
+    onRoute: (key, view) => ({ overview, products, orders, leads: (el) => leads.view(el), messages, team, training, payouts, profile }[key](view)),
   });
+
+  // Customers somebody is talking to, before the order, and the meetings (leads.js).
+  const leads = TN.leads.agent({ shell, team: canHaveTeam });
 
   // ------------------------------------------------------------ overview
   async function overview(view) {

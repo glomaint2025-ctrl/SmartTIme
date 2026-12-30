@@ -1416,8 +1416,10 @@ route('GET', '/api/agent/notifications', { role: 'agent' }, async ({ user }) => 
     ...lessons.map((m) => ({ kind: m.section, what: m.name, t: m.t })),
     ...team.map((m) => ({ kind: 'team', who: m.name, parent: m.deeper ? m.parent : '', pending: m.status === 'pending', t: m.t })),
     ...logs.map((l) => ({ kind: l.code === 'signin' ? 'device' : 'wrong', n: l.n, place: l.place, t: l.t })));
+  const lead = await leads.forAgent(user, from);
+  feed.push(...lead.feed);
   feed.sort((a, b) => String(b.t).localeCompare(String(a.t)));
-  return { wait: { unread: [...unread.values()].reduce((s, n) => s + n, 0), unpaid: unpaid.n }, feed: feed.slice(0, 40) };
+  return { wait: { ...lead.wait, unread: [...unread.values()].reduce((s, n) => s + n, 0), unpaid: unpaid.n }, feed: feed.slice(0, 40) };
 });
 
 route('GET', '/api/agent/payouts', { role: 'agent' }, async ({ user }) =>
@@ -1572,7 +1574,7 @@ route('GET', '/api/admin/notifications', { role: 'admin' }, async ({ user }) => 
   ].sort((a, b) => String(b.t).localeCompare(String(a.t))).slice(0, 40);
   const commissions = (await db.prepare(toApproveSql(await getSettings())).get()).n;
   const no_cost = (await db.prepare(heldSql(await getSettings())).get()).n;
-  return { wait: { ...wait, backup: await backupState(), errors: (await db.prepare(`SELECT COUNT(*) AS n FROM problems WHERE ${problems.OPEN}`).get()).n, unread, commissions, no_cost, low_keys: keysRunningOut(plans, counts).slice(0, 8) }, feed };
+  return { wait: { ...wait, leads: await leads.toCheck(), backup: await backupState(), errors: (await db.prepare(`SELECT COUNT(*) AS n FROM problems WHERE ${problems.OPEN}`).get()).n, unread, commissions, no_cost, low_keys: keysRunningOut(plans, counts).slice(0, 8) }, feed };
 });
 
 route('GET', '/api/admin/overview', { role: 'admin' }, async ({ query }) => {
@@ -2333,6 +2335,8 @@ route('GET', '/api/cron/reminders', async ({ req, log }) => {
   if (!remind.allowed(req)) throw new HttpError(401, 'Not allowed');
   await events.retryAll().catch((e) => { console.error('Waiting events:', e.message); return problems.note('job', { error: e, where: 'Waiting events' }); });
   await problems.tidy();
+  const leadMails = await leads.warn().catch((e) => { console.error('Lead emails:', e.message); return problems.note('job', { error: e, where: 'Lead emails' }).then(() => 0); });
+  if (leadMails) await log({ user: null, who: 'SmartTime, by itself', kind: 'orders', what: 'Emails to agents: 2 days left for a customer', now: `${leadMails} sent` });
   const r = await remindAll();
   if (r.sent || r.failed) await log({ user: null, who: 'SmartTime, by itself', kind: 'orders', what: 'Payment reminders to customers', now: remindText(r) });
   return r;
@@ -3263,6 +3267,19 @@ route('POST', '/api/admin/agents/:id/reject', { role: 'admin' }, async ({ params
   return { ok: true };
 });
 
+// ---------------------------------------------------------------- customer leads and meetings (backend/src/leads.js)
+const leads = require('./src/leads')({ route, HttpError, bad, str, int, cleanDistrict, localNow, countTry: sec.countTry, mail,
+  mailWrap: async (a, rows) => {
+    const store = await storeName();
+    const link = `${mail.siteUrl()}/agent#leads`;
+    const title = rows.length === 1 ? `2 days left for ${rows[0].business}` : `2 days left for ${rows.length} customers`;
+    const lines = rows.map((r) => `${r.business} (${r.product_name}): until ${r.protected_until.slice(0, 10)}`);
+    return mail.sendMail({ to: a.email, fromName: store, subject: `${title} | ${store}`,
+      html: mail.layout(store, title, mail.p(`Hi ${mail.esc(a.name.split(' ')[0])}, these customers are kept for you only until the day shown. Follow up now. If you are still talking after that day, the office decides if you get more time.`)
+        + lines.map((x) => mail.p(`<b>${mail.esc(x)}</b>`)).join('') + mail.button(link, 'Open my customers')),
+      text: `Hi ${a.name},\n\nThese customers are kept for you only until the day shown:\n${lines.join('\n')}\n\nFollow up now. If you are still talking after that day, the office decides if you get more time.\n\n${link}` });
+  } });
+
 // ---------------------------------------------------------------- admin: applicants
 // Everyone who waits for approval, with the step the office is at. Only an approval makes the account active, whatever the step.
 const STAGES = { new: 'New', contacted: 'Contacted', qualified: 'Qualified', registered: 'Registered', interviewed: 'Interviewed', recommended: 'Recommended' };
@@ -3625,6 +3642,7 @@ route('DELETE', '/api/admin/agents/:id', { role: 'admin' }, async ({ params, log
     throw bad('This agent has orders or team earnings. Suspend the agent instead so their history stays correct.');
   }
   if (await teamCount(id)) throw bad('This agent has a team. Suspend the agent instead.');
+  if (await db.prepare('SELECT 1 FROM leads WHERE owner_id = ? LIMIT 1').get(id)) throw bad('This agent has customers in the leads list. Suspend the agent instead so the history stays.');
   const name = await nameOf('users', id);
   const gone = await db.prepare("DELETE FROM users WHERE id=? AND role='agent'").run(id);
   if (gone.changes) await log({ kind: 'users', what: `Deleted the agent ${name}`, now: 'Deleted', level: 'warn' });
