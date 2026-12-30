@@ -17,6 +17,25 @@ const MINUTES = 5; // how old a signed request may be
 const MAX_DAYS = 90; // how old the payment itself may be
 const newSecret = () => `st_${crypto.randomBytes(32).toString('hex')}`;
 const sign = (secret, stamp, raw) => crypto.createHmac('sha256', secret).update(`${stamp}.`).update(raw).digest('hex');
+// The secret keys are kept locked (AES-256-GCM) in the database. What opens them, INTEGRATION_KEY, is only in the server's environment,
+// so a copy of the database is not enough to report sales. The product ID is part of the lock: a key can't be moved to another product.
+const lockKey = () => { const s = String(process.env.INTEGRATION_KEY || '').trim(); return s.length >= 32 ? crypto.createHash('sha256').update(`smarttime:ext_links:${s}`).digest() : null; };
+const ready = () => !!lockKey();
+function lock(productId, secret) {
+  const iv = crypto.randomBytes(12);
+  const c = crypto.createCipheriv('aes-256-gcm', lockKey(), iv).setAAD(Buffer.from(String(productId)));
+  const data = Buffer.concat([c.update(secret, 'utf8'), c.final()]);
+  return `v1:${Buffer.concat([iv, c.getAuthTag(), data]).toString('base64url')}`;
+}
+// '' = it can't be opened: INTEGRATION_KEY is missing or another one, or the row was changed.
+function unlock(productId, stored) {
+  try {
+    if (!String(stored).startsWith('v1:')) return '';
+    const b = Buffer.from(stored.slice(3), 'base64url');
+    const d = crypto.createDecipheriv('aes-256-gcm', lockKey(), b.subarray(0, 12), { authTagLength: 16 }).setAAD(Buffer.from(String(productId))).setAuthTag(b.subarray(12, 28));
+    return Buffer.concat([d.update(b.subarray(28)), d.final()]).toString('utf8');
+  } catch { return ''; }
+}
 const same = (a, b) => { const h = (v) => crypto.createHash('sha256').update(String(v)).digest(); return crypto.timingSafeEqual(h(a), h(b)); };
 
 // kit = what this needs from server.js: { HttpError, localTime, today, priceFor, agentPlan, splitFor, newOrderNo, paidPlanName, startPlans, renewalOrder, changeOrder, refundOrder, planChoices, syncLedger, rupees, failed }
@@ -30,8 +49,11 @@ module.exports = (kit) => {
     const no = new HttpError(401, 'The signature is not valid');
     const stamp = String(req.headers['x-smarttime-timestamp'] || '');
     const link = await linkBy(String(body.product_code || '').slice(0, 40).toUpperCase());
+    const secret = link ? unlock(link.product_id, link.secret) : 'none';
+    // Our problem, not theirs: 503 makes the sender keep the event and try again.
+    if (!secret) { console.error(`The secret key of ${link.name} can't be opened. Check INTEGRATION_KEY.`); throw new HttpError(503, 'SmartTime is not ready for events yet. Try again later.'); }
     // Checked in the same way when the product is unknown, so the answer does not tell which products exist.
-    const good = same(sign(link ? link.secret : 'none', stamp, raw), String(req.headers['x-smarttime-signature'] || '').replace(/^sha256=/, '').toLowerCase());
+    const good = same(sign(secret, stamp, raw), String(req.headers['x-smarttime-signature'] || '').replace(/^sha256=/, '').toLowerCase());
     if (!link || !good || !/^\d{10}$/.test(stamp)) throw no;
     if (Math.abs(Date.now() / 1000 - Number(stamp)) > MINUTES * 60) throw new HttpError(401, 'The timestamp is too old or too new. Sign each try again with the time now.');
     if (link.mode === 'off') throw new HttpError(403, 'This connection is turned off in SmartTime');
@@ -348,4 +370,4 @@ module.exports = (kit) => {
 
   return { receive, reconcile, retryAll, replay };
 };
-Object.assign(module.exports, { newSecret, sign, EVENTS });
+Object.assign(module.exports, { newSecret, sign, ready, lock, unlock, EVENTS });

@@ -56,7 +56,7 @@
       const d = await api('/api/admin/connections');
       page.innerHTML = '<div class="cx"></div>'; // a box of its own, so its clicks do not stay behind on the next page
       const el = page.firstChild;
-      shell.actions(`<a class="btn sm ghost" href="${esc(d.guide)}" target="_blank" rel="noopener">${icon('book', 'sm')}Developer guide</a>${d.products.length ? `<button class="btn sm primary" data-new>${icon('plus', 'sm')}Connect a product</button>` : ''}`);
+      shell.actions(`<a class="btn sm ghost" href="${esc(d.guide)}" target="_blank" rel="noopener">${icon('book', 'sm')}Developer guide</a>${d.ready && d.products.length ? `<button class="btn sm primary" data-new>${icon('plus', 'sm')}Connect a product</button>` : ''}`);
       const connect = () => ask({ title: 'Connect a product', ok: 'Connect',
         body: `<p class="muted" style="margin:0">It starts in test mode: events are checked, but no order or commission is made until you press Go live.</p>
           <label class="field"><span>Product</span><select class="select" name="product">${d.products.map((p) => `<option value="${p.id}">${esc(p.name)} (${esc(p.code)}: ${p.plans.map(esc).join(', ')})</option>`).join('')}</select></label>`,
@@ -74,9 +74,18 @@
       const card = (l) => `<section class="card cx-card" data-id="${l.product_id}"><div class="card-title"><h3>${esc(l.name)}</h3>${pill(MODE[l.mode])}</div>
         <p class="muted" style="margin:0 0 6px">${{ test: 'Events are checked, but no order or commission is made.', live: 'Each payment becomes an order, with its commission.', off: 'Events are refused.' }[l.mode]}</p>
         <div class="sec-row"><span class="sec-ic ${l.failed ? 'bad' : l.waiting ? 'warn' : l.done ? 'ok' : ''}">${icon(l.failed ? 'alert' : 'refresh')}</span><div><b>${l.done} done${l.waiting ? `, ${l.waiting} waiting` : ''}${l.failed ? `, ${l.failed} with a problem` : ''}</b><small>${l.last_at ? `Last heard ${esc(when(l.last_at))}` : 'Nothing received yet'}</small></div></div>
+        ${l.key_ok ? '' : `<div class="sec-row"><span class="sec-ic bad">${icon('alert')}</span><div><b>The secret key can't be read</b><small>${d.ready ? 'INTEGRATION_KEY was changed. Put the old one back, or make a new secret key.' : 'INTEGRATION_KEY is missing in Vercel.'} Until then events are not taken, and ${esc(l.name)} tries again later.</small></div></div>`}
         ${l.mode === 'test' ? '' : `<div class="sec-row">${checkText(l)}</div>`}
         <div class="cx-lines"><div><small>Product code</small><code>${esc(l.code)}</code></div><div><small>Plan codes</small><code>${l.plans.map(esc).join(', ') || '-'}</code></div><div><small>Sign-up page for agents' links</small>${l.signup_url ? `<code>${esc(l.signup_url)}</code>` : '<span class="muted">Not set</span>'}</div></div>
         <div class="sec-acts" style="display:flex;flex-wrap:wrap;gap:8px">${l.mode === 'live' ? '' : '<button class="btn sm primary" data-act="live">Go live</button>'}<button class="btn sm ghost" data-act="url">Sign-up page</button><button class="btn sm ghost" data-act="secret">New secret key</button>${l.mode === 'off' ? '' : '<button class="btn sm ghost" data-act="off">Turn off</button>'}</div></section>`;
+      // The keys of the products are locked with INTEGRATION_KEY, which only the server knows.
+      const setup = d.ready ? '' : `<section class="card"><div class="card-title"><h3>One step first</h3>${pill(['Not ready', 'warn'])}</div>
+        <p class="muted" style="margin:0 0 10px">The secret keys of your products are kept locked. The server needs its own key to open them.</p>
+        <ol class="cx-steps"><li>Press <b>Copy a new server key</b>. It is not shown or saved here.</li>
+          <li>Vercel &rarr; this project &rarr; Settings &rarr; Environment Variables: add <code>INTEGRATION_KEY</code>, paste the key as its value, and save.</li>
+          <li>Vercel &rarr; Deployments &rarr; the newest one &rarr; Redeploy. Then open this page again.</li></ol>
+        <p class="muted" style="margin:10px 0 14px">Do not change or delete it later: the products then need new secret keys.</p>
+        <button type="button" class="btn sm primary" data-server-key>${icon('copy', 'sm')}Copy a new server key</button></section>`;
       const list = () => {
         const rows = d.events.filter((e) => filter === 'all' || (!e.test && (e.status === 'failed' || e.status === 'waiting')));
         const n = d.events.filter((e) => !e.test && (e.status === 'failed' || e.status === 'waiting')).length;
@@ -84,13 +93,17 @@
           ${rows.map((e) => `<button type="button" class="sec-row cx-ev" data-ev="${e.id}"><div><b>${esc(EVENT[e.event] || e.event || 'Event')}${e.test ? ' (test)' : ''}</b><small>${esc(e.result)}</small><small>${esc([when(e.created_at), e.subscription_id, e.event_id].filter(Boolean).join(', '))}</small></div>${pill(STATUS[e.status])}</button>`).join('')
           || `<p class="sec-none">${filter === 'open' ? 'Nothing needs you.' : 'No events yet.'}</p>`}`;
       };
-      el.innerHTML = d.links.length ? `<div class="cx-cards">${d.links.map(card).join('')}</div><section class="card sec-out" style="display:block"><div class="card-title"><h3>Events</h3></div><div id="cxEvents"></div></section>`
-        : `<div class="empty card">${icon('link', 'lg')}<b>No product is connected yet</b>${d.products.length ? 'Connect OnlineXco, and its payments come here with the right commission by themselves.' : 'Give a product and its monthly plans a code in Products first.'}</div>`;
+      el.innerHTML = setup + (d.links.length ? `<div class="cx-cards">${d.links.map(card).join('')}</div><section class="card sec-out" style="display:block"><div class="card-title"><h3>Events</h3></div><div id="cxEvents"></div></section>`
+        : `<div class="empty card">${icon('link', 'lg')}<b>No product is connected yet</b>${d.products.length ? 'Connect OnlineXco, and its payments come here with the right commission by themselves.' : 'Give a product and its monthly plans a code in Products first.'}</div>`);
       if (d.links.length) list();
       el.onclick = (e) => {
         const t = e.target.closest('[data-tab]'); const ev = e.target.closest('[data-ev]'); const a = e.target.closest('[data-act]');
         if (t) { filter = t.dataset.tab; list(); }
         if (ev) openEvent(ev.dataset.ev).catch((ex) => toast(ex.message, 'error'));
+        if (e.target.closest('[data-server-key]')) {
+          const key = [...crypto.getRandomValues(new Uint8Array(32))].map((x) => x.toString(16).padStart(2, '0')).join('');
+          TN.copyText(key).then(() => toast('Key copied. Paste it in Vercel now.'), () => toast('The key could not be copied', 'error'));
+        }
         if (!a) return;
         const l = d.links.find((x) => x.product_id === Number(a.closest('[data-id]').dataset.id));
         const put = (body) => api(`/api/admin/connections/${l.product_id}`, { method: 'PUT', body });

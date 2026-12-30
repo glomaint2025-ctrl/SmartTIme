@@ -2435,7 +2435,7 @@ const extOpen = async () => Number((await db.prepare("SELECT COUNT(*) AS n FROM 
 route('GET', '/api/admin/connections/open', { role: 'admin' }, async () => ({ n: await extOpen() }));
 route('GET', '/api/admin/connections', { role: 'admin' }, async () => {
   const [links, counts, checks, products, list] = await Promise.all([
-    db.prepare('SELECT l.product_id, l.mode, l.signup_url, l.last_at, l.secret_at, p.name, p.code FROM ext_links l JOIN products p ON p.id = l.product_id ORDER BY p.name').all(),
+    db.prepare('SELECT l.product_id, l.mode, l.signup_url, l.last_at, l.secret_at, l.secret, p.name, p.code FROM ext_links l JOIN products p ON p.id = l.product_id ORDER BY p.name').all(),
     db.prepare("SELECT product_id, COUNT(*) FILTER (WHERE status = 'failed') AS failed, COUNT(*) FILTER (WHERE status = 'waiting') AS waiting, COUNT(*) FILTER (WHERE status IN ('done','ignored')) AS done, MAX(test) AS test FROM ext_events GROUP BY product_id, test").all(),
     db.prepare('SELECT DISTINCT ON (product_id) * FROM ext_checks ORDER BY product_id, day DESC').all(),
     db.prepare("SELECT id, name, code, ARRAY(SELECT code FROM plans WHERE product_id = products.id AND code <> '' AND billing IN ('month','year') ORDER BY sort) AS plans FROM products WHERE code <> '' ORDER BY name").all(),
@@ -2443,18 +2443,21 @@ route('GET', '/api/admin/connections', { role: 'admin' }, async () => {
   ]);
   return { url: `${mail.siteUrl()}/api/v1/integrations/events`, guide: `${mail.siteUrl()}/integration`, events: list,
     products: products.filter((p) => p.plans.length && !links.some((l) => l.product_id === p.id)),
-    links: links.map((l) => {
+    ready: extEvents.ready(),
+    links: links.map(({ secret, ...l }) => {
       const c = counts.find((x) => x.product_id === l.product_id && x.test === (l.mode === 'test' ? 1 : 0)) || {};
       const k = checks.find((x) => x.product_id === l.product_id);
-      return { ...l, plans: (products.find((p) => p.id === l.product_id) || { plans: [] }).plans, failed: Number(c.failed || 0), waiting: Number(c.waiting || 0), done: Number(c.done || 0),
+      return { ...l, key_ok: !!extEvents.unlock(l.product_id, secret), plans: (products.find((p) => p.id === l.product_id) || { plans: [] }).plans, failed: Number(c.failed || 0), waiting: Number(c.waiting || 0), done: Number(c.done || 0),
         check: k ? { day: k.day, at: k.at, sent: k.sent, missing: pj(k.missing, []), different: pj(k.different, []), extra: pj(k.extra, []) } : null };
     }) };
 });
+const lockReady = () => { if (!extEvents.ready()) throw bad('Add INTEGRATION_KEY in Vercel first. The Connections page shows how.'); };
 route('POST', '/api/admin/connections', { role: 'admin' }, async ({ body, log }) => {
   const p = await db.prepare("SELECT id, name, code FROM products WHERE id = ? AND code <> ''").get(int(body.product_id, { min: 1, name: 'Product' }));
   if (!p) throw bad('Choose a product that has a product code');
+  lockReady();
   const secret = extEvents.newSecret();
-  const made = await db.prepare('INSERT INTO ext_links (product_id, secret) VALUES (?,?) ON CONFLICT DO NOTHING').run(p.id, secret);
+  const made = await db.prepare('INSERT INTO ext_links (product_id, secret) VALUES (?,?) ON CONFLICT DO NOTHING').run(p.id, extEvents.lock(p.id, secret));
   if (!made.changes) throw bad(`${p.name} is already connected`);
   await log({ kind: 'settings', what: `Connected ${p.name}`, now: 'Test' });
   return { secret, code: p.code };
@@ -2463,8 +2466,9 @@ route('POST', '/api/admin/connections', { role: 'admin' }, async ({ body, log })
 route('POST', '/api/admin/connections/:id/secret', { role: 'admin' }, async ({ params, body, user, req, log }) => {
   const l = await extLink(params.id);
   await askPassword(req, user, body.password);
+  lockReady();
   const secret = extEvents.newSecret();
-  await db.prepare('UPDATE ext_links SET secret = ?, secret_at = ? WHERE product_id = ?').run(secret, localNow(), l.product_id);
+  await db.prepare('UPDATE ext_links SET secret = ?, secret_at = ? WHERE product_id = ?').run(extEvents.lock(l.product_id, secret), localNow(), l.product_id);
   await log({ kind: 'settings', what: `Made a new secret key for ${l.name}`, level: 'warn' });
   await alertAdmins('', req, `${user.name} made a new secret key for ${l.name}`, [], 'If this was not you or your team, turn the connection off and change the password.');
   return { secret, code: l.code };
@@ -2480,7 +2484,10 @@ route('PUT', '/api/admin/connections/:id', { role: 'admin' }, async ({ params, b
   if (body.mode !== undefined && body.mode !== l.mode) {
     if (!Object.hasOwn(MODES, body.mode)) throw bad('Choose test, live or off');
     if (body.mode === 'test' && Number((await db.prepare('SELECT COUNT(*) AS n FROM ext_money WHERE product_id = ?').get(l.product_id)).n)) throw bad('Real payments have already come in. Turn the connection off instead, or the ones that come now would be lost.');
-    if (body.mode === 'live') await askPassword(req, user, body.password);
+    if (body.mode === 'live') {
+      await askPassword(req, user, body.password);
+      if (!extEvents.unlock(l.product_id, l.secret)) throw bad('The secret key can not be read. Make a new secret key first.');
+    }
     await db.prepare('UPDATE ext_links SET mode = ? WHERE product_id = ?').run(body.mode, l.product_id);
     if (body.mode === 'live') await db.prepare('DELETE FROM ext_events WHERE product_id = ? AND test = 1').run(l.product_id);
     await log({ kind: 'settings', what: `Changed the connection of ${l.name}`, old: MODES[l.mode], now: MODES[body.mode], level: body.mode === 'off' ? 'warn' : '' });
