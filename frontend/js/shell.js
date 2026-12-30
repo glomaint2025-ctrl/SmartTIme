@@ -251,7 +251,8 @@
     const [settings, user] = await Promise.all([TN.loadSettings(), TN.loadMe()]);
     if (!user) { location.replace(`/login?next=${encodeURIComponent(location.pathname)}`); return null; }
     if (user.must_change_password) { location.replace(`/login?next=${encodeURIComponent(location.pathname)}`); return null; }
-    if (user.role !== role) { location.replace(user.role === 'admin' ? '/admin' : '/agent'); return null; }
+    const area = user.role === 'agent' ? 'agent' : 'admin'; // a finance account uses the admin panel, with only its own pages
+    if (area !== role) { location.replace(`/${area}`); return null; }
     document.title = document.title.replace('%STORE%', settings.store_name);
     return { settings, user };
   };

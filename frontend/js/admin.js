@@ -68,11 +68,16 @@
   const promo = `<div class="pi">${icon('store')}</div><b>Your store</b><p>See what customers see, and share your link.</p><a href="/" target="_blank" rel="noopener" class="btn sm brand block">View store</a>`;
 
   const isTest = document.documentElement.hasAttribute('data-test-site');
+  // A finance account only pays the agents. The server refuses everything else (finance: true in backend/server.js).
+  const finance = user.role === 'finance';
   const shell = TN.shell({
-    user, settings, roleLabel: 'Administrator', subtitle: 'Admin panel', promo,
-    search: { placeholder: 'Search orders, agents, products...', find: findAnything },
-    bell: bellItems,
-    nav: [
+    user, settings, roleLabel: finance ? 'Finance' : 'Administrator', subtitle: 'Admin panel', promo,
+    search: finance ? null : { placeholder: 'Search orders, agents, products...', find: findAnything },
+    bell: finance ? null : bellItems,
+    nav: finance ? [
+      { key: 'payouts', label: 'Payouts', icon: 'wallet', title: 'Commission and payouts' },
+      { key: 'account', label: 'My account', icon: 'shield' },
+    ] : [
       { key: 'overview', label: 'Dashboard', icon: 'home' },
       { label: 'Orders', icon: 'receipt', tabs: [
         { key: 'orders', label: 'Orders', icon: 'receipt' },
@@ -98,10 +103,11 @@
         { key: 'errors', label: 'Errors', icon: 'alert' },
         ...(isTest ? [{ key: 'test', label: 'Test data', icon: 'refresh' }] : [])] },
     ],
-    onRoute: (key, view) => ({ overview, orders, renewals, products, agents, messages: messagesView, payouts, categories, settings: settingsView, security: (el) => security.view(el), districts: (el) => districts.view(el), applicants: (el) => applicants.view(el), leads: (el) => leads.view(el), reports: (el) => reports.view(el), discounts: (el) => discounts.view(el), backup: (el) => backup.view(el), errors: (el) => errors.view(el), test: (el) => testData.view(el), training: (el) => training.view(el), connections: (el) => connections.view(el) }[key](view)),
+    onRoute: (key, view) => ({ account, overview, orders, renewals, products, agents, messages: messagesView, payouts, categories, settings: settingsView, security: (el) => security.view(el), districts: (el) => districts.view(el), applicants: (el) => applicants.view(el), leads: (el) => leads.view(el), reports: (el) => reports.view(el), discounts: (el) => discounts.view(el), backup: (el) => backup.view(el), errors: (el) => errors.view(el), test: (el) => testData.view(el), training: (el) => training.view(el), connections: (el) => connections.view(el) }[key](view)),
   });
 
   async function refreshBadges(range) {
+    if (finance) return null;
     try {
       const o = await api(`/api/admin/overview${range ? `?range=${encodeURIComponent(range)}` : ''}`);
       security.badge(); connections.badge();
@@ -110,7 +116,7 @@
     } catch { return null; }
   }
   // The Security page is in admin-security.js. dateSpan and the CSV helper are defined below.
-  const security = TN.security({ shell, dateSpan: (...a) => dateSpan(...a), datePresets: () => DATE_PRESETS, downloadCsv: (...a) => downloadCsv(...a) });
+  const security = TN.security({ shell, dateSpan: (...a) => dateSpan(...a), datePresets: () => DATE_PRESETS, downloadCsv: (...a) => downloadCsv(...a), finance });
   // The Districts page (map and district teams) is in admin-districts.js.
   const districts = TN.districts({ shell, dateSpan: (...a) => dateSpan(...a), datePresets: () => DATE_PRESETS, openAgent: (code) => goSearch('agents', code), approve: (...a) => approveAgent(...a) });
   // The Applicants page (steps, notes and next calls) is in admin-applicants.js.
@@ -134,7 +140,7 @@
   // The commission limit from Settings: at most pct % of the price less your cost (priceFor() in backend/server.js). No known cost = no limit yet.
   let caps = { first: 0, renew: 0 };
   const loadCaps = async () => { const s = await api('/api/admin/settings'); caps = { first: Number(s.comm_cap_first) || 0, renew: Number(s.comm_cap_renew) || 0 }; };
-  loadCaps().catch(() => {}); // only for the previews in the forms; the server uses its own
+  if (!finance) loadCaps().catch(() => {}); // only for the previews in the forms; the server uses its own
   refreshBadges();
 
   const waPhone = (p) => { let d = String(p || '').replace(/\D/g, ''); if (d.startsWith('0')) d = '94' + d.slice(1); return d; };
@@ -455,7 +461,7 @@
   const ORDER_TABS = [['', 'All'], ['slip', 'Slip to check'], ['awaiting_payment', 'Waiting for payment'], ['in_progress', 'To deliver'], ['delivered', 'Delivered'], ['refunded', 'Refunded'], ['cancelled', 'Cancelled']];
 
   async function orders(view) {
-    const [first, team, agentList, prodList] = await Promise.all([api('/api/admin/orders'), api('/api/admin/admins').catch(() => []), api('/api/admin/agents').catch(() => []), api('/api/admin/products').catch(() => [])]);
+    const [first, team, agentList, prodList] = await Promise.all([api('/api/admin/orders'), api('/api/admin/admins').then((l) => l.filter((x) => x.role === 'admin')).catch(() => []), api('/api/admin/agents').catch(() => []), api('/api/admin/products').catch(() => [])]);
     let data = first;
     let filter = data.counts.slip ? 'slip' : (data.counts.in_progress ? 'in_progress' : '');
     let q = '';
@@ -767,7 +773,7 @@
           <div class="stack">
             <div class="card" style="padding:18px"><h3>Assigned to</h3>
               <select class="select" id="asg" aria-label="Assigned to"><option value="">Nobody yet</option>${team.map((t) => `<option value="${t.id}" ${t.id === o.assigned_to ? 'selected' : ''}>${esc(t.name)}${t.me ? ' (you)' : ''}</option>`).join('')}</select>
-              <p class="small muted" style="margin:8px 0 0">They get an email. Add team members in Settings, Admin accounts.</p></div>
+              <p class="small muted" style="margin:8px 0 0">They get an email. Add team members in Settings, Office accounts.</p></div>
             <div class="card" style="padding:18px"><h3>Payment slip</h3>
               ${o.slip ? `<a href="${esc(o.slip)}" target="_blank" rel="noopener"><img class="slip-thumb" src="${esc(o.slip)}" alt="Payment slip"></a>
                 <p class="small muted" style="margin:8px 0 0">Check the amount (${money(o.total - (o.status === 'awaiting_payment' && o.received || 0))}) against your bank before confirming. Tap the photo to open it full size.</p>`
@@ -2822,7 +2828,7 @@
   // ============================================================ PAYOUTS
   const niceDay = (d) => (d ? TN.fmtDate(`${d} 00:00:00`) : '');
   async function payoutForm(agentId, onDone) {
-    const [agentsList, rules] = await Promise.all([api('/api/admin/agents'), api('/api/admin/commissions')]);
+    const [agentsList, rules] = await Promise.all([api('/api/admin/payouts/agents'), api('/api/admin/commissions')]);
     const opts = agentsList.filter((a) => a.status !== 'pending');
     if (!opts.length) { toast('No agents yet', 'error'); return; }
     const sel = agentId || (opts.find((a) => a.stats.available > 0) || opts[0]).id;
@@ -2851,7 +2857,7 @@
         + (w.soon ? say('', 'calendar', `${money(w.soon)} is approved for the payout day ${esc(niceDay(w.soon_at))}. You can pay it earlier.`) : '')
         + (!bank() ? '' : a.bank_details ? `<div class="notice" style="white-space:pre-line">${icon('bank')}<div>${esc(a.bank_details)}</div></div>
           ${a.bank_checked ? `<p class="small muted" style="margin:6px 0 0">Bank details checked on ${TN.fmtDate(a.bank_checked)}.</p>` : `<label class="check" style="margin-top:10px"><input type="checkbox" id="pok"><span>I checked these bank details with the agent</span></label>`}`
-          : say('warn', 'alert', 'This agent has no bank details. Add them in the agent\'s profile first.'));
+          : say('warn', 'alert', `This agent has no bank details. ${finance ? 'Ask an admin to add them' : 'Add them in the agent\'s profile'} first.`));
       $('#pmax', m.el).textContent = max ? `(at most ${money(max)})` : '';
       return Math.min(max, w.available > 0 ? w.available : max);
     };
@@ -2888,7 +2894,8 @@
   let payTab = 'pay';
   async function payouts(view) {
     shell.actions(`<button class="btn sm brand" id="newPay">${icon('plus', 'sm')}<span class="desktop-only">Record payout</span></button>`);
-    const [list, agentsList, wait, book, costs, reviews] = await Promise.all([api('/api/admin/payouts'), api('/api/admin/agents'), api('/api/admin/commissions'), api('/api/admin/ledger'), api('/api/admin/costs'), api('/api/admin/commissions/checks')]);
+    const [list, agentsList, wait, book, costs, reviews] = await Promise.all([api('/api/admin/payouts'), api('/api/admin/payouts/agents'), api('/api/admin/commissions'), api('/api/admin/ledger'),
+      finance ? [] : api('/api/admin/costs'), finance ? { open: [], done: [] } : api('/api/admin/commissions/checks')]);
     const byIdP = new Map(agentsList.map((a) => [a.id, a]));
     const total = (f, l = agentsList) => l.reduce((t, a) => t + f(a.stats), 0);
     const toPay = agentsList.filter((a) => a.stats.balance > 0).sort((a, b) => b.stats.available - a.stats.available || b.stats.balance - a.stats.balance);
@@ -2903,14 +2910,14 @@
     const methods = [...new Set(list.map((p) => p.method).filter(Boolean))].sort();
     const distsP = [...new Set(agentsList.map((a) => a.district).filter(Boolean))];
     const back = -total((w) => Math.min(0, w.balance));
-    const TABS = [['pay', 'Pay agents', toPay.length + owing.length], ['wait', 'Waiting', wait.orders.length], ['check', 'To review', reviews.open.length], ['cost', 'Missing costs', costs.length], ['hist', 'Payments', list.length], ['book', 'Ledger', book.rows.length]];
+    const TABS = [['pay', 'Pay agents', toPay.length + owing.length], ['wait', 'Waiting', wait.orders.length], ['check', 'To review', reviews.open.length], ['cost', 'Missing costs', costs.length], ['hist', 'Payments', list.length], ['book', 'Ledger', book.rows.length]].filter(([k]) => !finance || !['check', 'cost'].includes(k));
     view.innerHTML = `<div id="payWrap"><div class="stats">
         ${TN.statCard({ label: 'Ready to pay', value: money(total((w) => Math.max(0, w.available))), sub: back ? `${money(back)} to get back` : 'Approved and available', ic: 'wallet', hl: true })}
         ${TN.statCard({ label: 'Approved for later', value: money(total((w) => w.soon)), sub: wait.payday ? `Next payout day ${niceDay(wait.payday)}` : 'No fixed payout days', ic: 'calendar', tone: 'info' })}
         ${TN.statCard({ label: 'Pending', value: money(total((w) => w.pending)), sub: `${wait.orders.length} paid order${wait.orders.length === 1 ? '' : 's'}`, ic: 'clock', tone: 'warn' })}
         ${TN.statCard({ label: 'Paid so far', value: money(real.reduce((t, p) => t + p.amount, 0)), sub: `${real.length} payment${real.length === 1 ? '' : 's'}`, ic: 'check', tone: 'ok' })}
       </div>
-      ${held.length ? `<div class="notice warn cost-note">${icon('alert')}<div><b>Commission of ${held.length} order${held.length === 1 ? '' : 's'} waits for your cost.</b> ${money(held.reduce((t, o) => t + o.amount, 0))} is not paid to agents until you add what the product costs you.</div><button type="button" class="btn sm primary" data-tab="cost">Add costs</button></div>` : ''}
+      ${held.length && !finance ? `<div class="notice warn cost-note">${icon('alert')}<div><b>Commission of ${held.length} order${held.length === 1 ? '' : 's'} waits for your cost.</b> ${money(held.reduce((t, o) => t + o.amount, 0))} is not paid to agents until you add what the product costs you.</div><button type="button" class="btn sm primary" data-tab="cost">Add costs</button></div>` : ''}
       ${reviews.open.length ? `<div class="notice warn cost-note">${icon('briefcase')}<div><b>${reviews.open.length === 1 ? '1 order is' : `${reviews.open.length} orders are`} for the lead of another agent.</b> The commission waits until you decide who gets it.</div><button type="button" class="btn sm primary" data-tab="check">Review</button></div>` : ''}
       <div class="chips" id="payTabs" role="tablist" style="margin:16px 0 14px"></div>
       <div id="pfbox"></div><div id="pfsum"></div><div id="payList"></div></div>`;
@@ -2941,16 +2948,16 @@
       wait() {
         const rows = wait.orders.filter((o) => o.split.some((x) => agentOk(x.agent_id)));
         shown = rows;
-        const ready = rows.filter(ripe);
-        const state = (o) => (o.status !== 'delivered' ? '<span class="badge info">Not delivered yet</span>' : o.checking ? '<span class="badge bad">Lead of another agent</span>' : o.held ? '<span class="badge bad">Your cost is missing</span>' : ripe(o) ? '<span class="badge ok">Ready to approve</span>'
+        const ready = finance ? [] : rows.filter(ripe);
+        const state = (o) => (o.status !== 'delivered' ? '<span class="badge info">Not delivered yet</span>' : o.checking ? '<span class="badge bad">Lead of another agent</span>' : o.held ? `<span class="badge bad">${finance ? 'Waits for the admin' : 'Your cost is missing'}</span>` : ripe(o) ? '<span class="badge ok">Ready to approve</span>'
           : `<span class="badge warn">${wait.auto ? 'By itself on' : 'Refunds until'} ${niceDay(o.due)}</span>`);
-        const act = (o) => (o.checking ? '<button class="btn sm primary" data-tab="check">Review</button>' : o.held ? '<button class="btn sm ghost" data-tab="cost">Add cost</button>' : o.status === 'delivered' ? `<button class="btn sm ${ripe(o) ? 'primary' : 'ghost'}" data-approve="${o.id}">${ripe(o) ? 'Approve' : 'Approve now'}</button>` : '');
+        const act = (o) => (finance ? '' : o.checking ? '<button class="btn sm primary" data-tab="check">Review</button>' : o.held ? '<button class="btn sm ghost" data-tab="cost">Add cost</button>' : o.status === 'delivered' ? `<button class="btn sm ${ripe(o) ? 'primary' : 'ghost'}" data-approve="${o.id}">${ripe(o) ? 'Approve' : 'Approve now'}</button>` : '');
         const split = (o) => o.split.map((x) => `${esc(x.name)} <span class="muted">${ROLE[x.role]}</span> <b class="tnum">${money(x.amount)}</b>`).join('<br>');
         return rows.length ? `${ready.length > 1 ? `<div class="notice" style="margin-bottom:14px;align-items:center">${icon('check')}<div style="flex:1">${ready.length} orders are past the ${wait.days} days for refunds.</div><button class="btn sm primary" data-approve="${ready.map((o) => o.id).join()}">Approve all ${ready.length}</button></div>` : ''}
-          <div class="table-wrap d-only"><table class="t"><thead><tr><th>Order</th><th>Customer</th><th>Who gets it</th><th class="num">Commission</th><th>Approval</th><th></th></tr></thead><tbody>
-            ${rows.map((o) => `<tr><td><b>${esc(o.order_no)}</b><div class="small muted">${o.delivered_at ? `Delivered ${TN.fmtDate(o.delivered_at)}` : `Paid ${TN.fmtDate(o.paid_at)}`}</div></td><td>${esc(o.customer_name)}<div class="small muted">${money(o.total - o.refunded)}</div></td>
+          <div class="table-wrap d-only"><table class="t"><thead><tr><th>Order</th>${finance ? '' : '<th>Customer</th>'}<th>Who gets it</th><th class="num">Commission</th><th>Approval</th><th></th></tr></thead><tbody>
+            ${rows.map((o) => `<tr><td><b>${esc(o.order_no)}</b><div class="small muted">${o.delivered_at ? `Delivered ${TN.fmtDate(o.delivered_at)}` : `Paid ${TN.fmtDate(o.paid_at)}`}</div></td>${finance ? '' : `<td>${esc(o.customer_name)}<div class="small muted">${money(o.total - o.refunded)}</div></td>`}
               <td class="small">${split(o)}</td><td class="num"><b>${money(o.amount)}</b></td><td>${state(o)}</td><td class="num">${act(o)}</td></tr>`).join('')}</tbody></table></div>
-          <div class="m-list m-only">${rows.map((o) => `<div class="m-item"><div class="grow"><b>${esc(o.order_no)}</b><small>${esc(o.customer_name)}</small><div class="small" style="margin:6px 0">${split(o)}</div>${state(o)}</div>
+          <div class="m-list m-only">${rows.map((o) => `<div class="m-item"><div class="grow"><b>${esc(o.order_no)}</b>${finance ? '' : `<small>${esc(o.customer_name)}</small>`}<div class="small" style="margin:6px 0">${split(o)}</div>${state(o)}</div>
             <div class="end"><b class="tnum">${money(o.amount)}</b><div style="margin-top:8px">${act(o)}</div></div></div>`).join('')}</div>`
           : empty('clock', 'Nothing is waiting', 'Commission of paid orders shows here until it is approved.');
       },
@@ -3005,7 +3012,7 @@
     };
     const csv = {
       pay: ['agents-to-pay', ['Agent', 'Code', 'District', 'Ready to pay', 'Approved for later', 'Payout day', 'Pending', 'Paid so far', 'Bank details'], (a) => [a.name, a.agent_code, a.district, a.stats.available, a.stats.soon, a.stats.soon_at, a.stats.pending, a.stats.paid, a.bank_details]],
-      wait: ['commission-waiting', ['Order', 'Customer', 'Paid', 'Delivered', 'Approved on', 'Commission', 'Who gets it'], (o) => [o.order_no, o.customer_name, o.paid_at, o.delivered_at, o.due, o.amount, o.split.map((x) => `${x.name} ${x.amount}`).join('; ')]],
+      wait: ['commission-waiting', ['Order', 'Customer', 'Paid', 'Delivered', 'Approved on', 'Commission', 'Who gets it'], (o) => [o.order_no, o.customer_name || '', o.paid_at, o.delivered_at, o.due, o.amount, o.split.map((x) => `${x.name} ${x.amount}`).join('; ')]],
       check: ['commission-to-review', ['Order', 'Product', 'Customer', 'Phone', 'Sold by', 'Business', 'Lead of', 'Lead since', 'Follow-ups', 'Commission'], (x) => [x.order_no, x.product_name, x.customer_name, x.phone, x.seller, x.business, x.owner, x.lead_at, x.follows, x.seller_split.reduce((t, y) => t + y.amount, 0)]],
       cost: ['missing-costs', ['Product', 'Plan', 'Price', 'Orders without cost', 'Orders waiting'], (c) => [c.product_name, c.plan_name, c.price, c.orders, c.waiting]],
       hist: ['payouts', ['Date', 'Agent', 'Code', 'Amount', 'Method', 'Reference', 'Note', 'Recorded by', 'Undone', 'Why undone'], (p) => [p.created_at, p.agent_name, p.agent_code, p.amount, p.method, p.ref, p.note, p.who, p.undone_at, p.undone_note]],
@@ -3089,11 +3096,28 @@
         const a = byIdP.get(Number(hit('settle').dataset.settle));
         askForm({ title: `${a.name} owes ${money(-a.stats.balance)}`, ok: 'Save',
           body: `<p style="margin:0">An order was refunded after its commission was paid. You can also leave it: the next commission fills it up by itself.</p>
-            ${field('What happened', '<select class="select" id="sw"><option value="returned">The agent gave the money back</option><option value="forgiven">We let it go</option></select>')}
+            ${field('What happened', `<select class="select" id="sw"><option value="returned">The agent gave the money back</option>${finance ? '' : '<option value="forgiven">We let it go</option>'}</select>`)}
             ${field('Amount', `<input class="input" id="sa" type="number" min="1" max="${-a.stats.balance}" value="${-a.stats.balance}">`)}${field('Note', '<input class="input" id="sn" maxlength="200">', '(optional, the agent sees it)')}`,
           save: async (el) => { await api(`/api/admin/agents/${a.id}/settle`, { method: 'POST', body: { way: $('#sw', el).value, amount: $('#sa', el).value, note: $('#sn', el).value } }); toast('Saved'); } });
       }
     });
+  }
+
+  // ============================================================ MY ACCOUNT (a finance account: its own password and sign-in code)
+  const passwordForm = `<form class="card" id="pw"><h3>Your password</h3><div style="display:grid;gap:12px">
+        ${field('Current password', '<input class="input" type="password" name="current" autocomplete="current-password">')}
+        ${field('New password', '<input class="input" type="password" name="password" autocomplete="new-password" minlength="8">', '(8+ characters)')}
+        <div><button class="btn ghost">Update password</button></div></div></form>`;
+  const wirePassword = () => $('#pw').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const f = e.target;
+    try { const r = await api('/api/account/password', { method: 'PUT', body: { current: f.current.value, password: f.password.value } }); toast(r.signed_out ? `Password updated. ${r.signed_out} other device${r.signed_out === 1 ? '' : 's'} signed out` : 'Password updated'); f.reset(); security.badge(); }
+    catch (ex) { toast(ex.message, 'error'); }
+  });
+  async function account(view) {
+    view.innerHTML = `<div class="my-account"><div id="mySign"></div>${passwordForm}</div>`;
+    wirePassword();
+    await security.mine($('#mySign'));
   }
 
   // ============================================================ MESSAGES
@@ -3277,16 +3301,13 @@
             <li>Vercel &rarr; this project &rarr; Settings &rarr; Environment Variables: add <code>TURNSTILE_SITE_KEY</code> and <code>TURNSTILE_SECRET_KEY</code>.</li>
             <li>Redeploy (Deployments &rarr; &hellip; &rarr; Redeploy). This card then shows <b>On</b>. To turn it off, delete the two keys and redeploy.</li>
           </ol></details>`}</div>
-      <div class="card" id="admins"><div class="card-title"><h3>Admin accounts</h3><button type="button" class="btn sm brand" id="addAdmin">${icon('plus', 'sm')}Add admin</button></div>
-        <p class="small muted" style="margin:0 0 10px">People who can sign in to this admin panel, each with their own email and password.</p>
+      <div class="card" id="admins"><div class="card-title"><h3>Office accounts</h3><button type="button" class="btn sm brand" id="addAdmin">${icon('plus', 'sm')}Add account</button></div>
+        <p class="small muted" style="margin:0 0 10px">People who can sign in to this admin panel, each with their own email and password. An admin can do everything. A finance account only pays the agents.</p>
         <div id="adminList"><div class="skel" style="height:60px"></div></div></div>
       <form class="card" id="qf"><div class="card-title"><h3>Checkout questions</h3><button type="button" class="btn sm ghost" id="qAdd">${icon('plus', 'sm')}Add question</button></div>
         <p class="small muted" style="margin:0 0 14px">Customers tap an answer or type their own. You see the answers in the order.</p>
         <div id="qList"></div><button class="btn primary" style="margin-top:14px">Save questions</button></form>
-      <form class="card" id="pw"><h3>Your password</h3><div style="display:grid;gap:12px">
-        ${field('Current password', '<input class="input" type="password" name="current" autocomplete="current-password">')}
-        ${field('New password', '<input class="input" type="password" name="password" autocomplete="new-password" minlength="8">', '(8+ characters)')}
-        <div><button class="btn ghost">Update password</button></div></div></form></div></div>`;
+      ${passwordForm}</div></div>`;
     // Email: is Gmail connected? If not, the steps to connect it.
     mailInfo = null;
     getMail().then((mi) => {
@@ -3360,7 +3381,7 @@
     const loadAdmins = async () => {
       const list = await api('/api/admin/admins');
       $('#adminList').innerHTML = `<div class="list-rows">${list.map((x) => `<div><span class="avatar">${esc(TN.initials(x.name))}</span>
-          <div style="flex:1;min-width:0"><b>${esc(x.name)}</b>${x.me ? ' <span class="badge brand">You</span>' : ''}<div class="small muted" style="overflow-wrap:anywhere">${esc(x.email)}</div></div>
+          <div style="flex:1;min-width:0"><b>${esc(x.name)}</b>${x.me ? ' <span class="badge brand">You</span>' : ''}${x.role === 'finance' ? ' <span class="badge info">Finance</span>' : ''}<div class="small muted" style="overflow-wrap:anywhere">${esc(x.email)}</div></div>
           <button type="button" class="btn sm ghost" data-ed="${x.id}">${icon('edit', 'sm')}Edit</button>
           ${x.me ? '' : `<button type="button" class="btn sm ghost icon-btn" data-rm="${x.id}" aria-label="Remove ${esc(x.name)}" title="Remove">${icon('trash', 'sm')}</button>`}</div>`).join('')}</div>`;
       return list;
@@ -3370,16 +3391,19 @@
       const me = x && x.me;
       const mi = await getMail();
       const m = TN.modal({
-        title: x ? `Edit ${x.name}` : 'Add admin',
+        title: x ? `Edit ${x.name}` : 'Add account',
         body: `<form class="form-grid" id="adf">
           ${field('Full name', `<input class="input" name="name" value="${esc(x ? x.name : '')}" required>`)}
           ${field('Email', `<input class="input" name="email" type="email" value="${esc(x ? x.email : '')}" autocomplete="off" required>`, '(used to sign in)')}
+          ${me ? '' : `<div class="field"><span>What this person can do</span>
+            <label class="pick"><input type="radio" name="role" value="finance" ${x && x.role === 'finance' ? 'checked' : ''}><span><b>Finance</b><small>Only pays the agents: payouts, bank details and the ledger. Cannot approve commission, or see customers, orders or settings.</small></span></label>
+            <label class="pick"><input type="radio" name="role" value="admin" ${x && x.role === 'admin' ? 'checked' : ''}><span><b>Admin</b><small>Everything in this panel</small></span></label></div>`}
           ${me ? '<p class="small muted" style="margin:0">Change your own password in "Your password" on the Settings page.</p>'
             : x ? `${field('Set new password', '<input class="input" id="apw" type="text" minlength="8" autocomplete="new-password" placeholder="Leave empty to keep current">')}
               ${mi.configured ? `<div><button type="button" class="btn sm ghost" id="adlink">${icon('mail', 'sm')}Email a set-password link</button></div>` : ''}`
               : inviteFields(mi, 'them')}
           <div class="form-error" id="aderr" hidden></div><button hidden></button></form>`,
-        foot: `<button type="button" class="btn ghost" data-close>Cancel</button><button type="button" class="btn primary" id="adsave">${x ? 'Save' : 'Create admin'}</button>`,
+        foot: `<button type="button" class="btn ghost" data-close>Cancel</button><button type="button" class="btn primary" id="adsave">${x ? 'Save' : 'Create account'}</button>`,
       });
       const f = $('#adf', m.el);
       if (!x && !mi.configured) {
@@ -3389,6 +3413,8 @@
       const save = async () => {
         const err = $('#aderr', m.el); err.hidden = true;
         const body = { name: f.name.value.trim(), email: f.email.value.trim() };
+        if (!me) body.role = f.role.value;
+        if (!me && !body.role) { err.textContent = 'Choose what this person can do'; err.hidden = false; return; }
         const pw = $('#apw', m.el);
         if (pw && pw.value) body.password = pw.value;
         if (!x) body.send_invite = $('#inv', m.el) ? $('#inv', m.el).checked : false;
@@ -3396,7 +3422,7 @@
         TN.setBusy(btn, true, 'Saving');
         try {
           const r = await api(x ? `/api/admin/admins/${x.id}` : '/api/admin/admins', { method: x ? 'PUT' : 'POST', body });
-          if (x) toast('Admin saved'); else createdToast('Admin', r, body.email);
+          if (x) toast('Saved'); else createdToast('Account', r, body.email);
           m.close(); admins = await loadAdmins();
           if (me && user) { user.name = body.name; user.email = body.email; }
         } catch (ex) { err.textContent = ex.message; err.hidden = false; TN.setBusy(btn, false); }
@@ -3412,8 +3438,8 @@
       const rm = e.target.closest('[data-rm]');
       if (!rm) return;
       const x = admins.find((y) => y.id === Number(rm.dataset.rm));
-      if (!(await TN.confirmBox(`Remove ${x.name} (${x.email})? They will no longer be able to sign in to the admin panel.`, { okText: 'Remove admin', danger: true }))) return;
-      try { await api(`/api/admin/admins/${x.id}`, { method: 'DELETE' }); toast('Admin removed'); admins = await loadAdmins(); }
+      if (!(await TN.confirmBox(`Remove ${x.name} (${x.email})? They will no longer be able to sign in to the admin panel.`, { okText: 'Remove account', danger: true }))) return;
+      try { await api(`/api/admin/admins/${x.id}`, { method: 'DELETE' }); toast('Account removed'); admins = await loadAdmins(); }
       catch (ex) { toast(ex.message, 'error'); }
     });
     $('#pickTheme').onclick = () => {
@@ -3468,11 +3494,6 @@
       try { await api('/api/admin/settings', { method: 'PUT', body }); smsInfo = null; loadCaps().catch(() => {}); toast('Settings saved'); TN.setCurrency(body.currency); TN.applyPalette(body.palette); savedPalette = body.palette; settings = { ...settings, ...body }; }
       catch (ex) { toast(ex.message, 'error'); }
     });
-    $('#pw').addEventListener('submit', async (e) => {
-      e.preventDefault();
-      const f = e.target;
-      try { const r = await api('/api/account/password', { method: 'PUT', body: { current: f.current.value, password: f.password.value } }); toast(r.signed_out ? `Password updated. ${r.signed_out} other device${r.signed_out === 1 ? '' : 's'} signed out` : 'Password updated'); f.reset(); security.badge(); }
-      catch (ex) { toast(ex.message, 'error'); }
-    });
+    wirePassword();
   }
 })();

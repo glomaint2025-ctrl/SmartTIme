@@ -113,7 +113,7 @@ function route(method, pattern, opts, handler) {
   if (typeof opts === 'function') { handler = opts; opts = {}; }
   const keys = [];
   const re = new RegExp('^' + pattern.replace(/:(\w+)/g, (_, k) => { keys.push(k); return '([^/]+)'; }) + '/?$');
-  routes.push({ method, pattern, re, keys, handler, role: opts.role, raw: opts.raw, bodyLimit: opts.bodyLimit || 64 * 1024 });
+  routes.push({ method, pattern, re, keys, handler, role: opts.role, finance: opts.finance === true, raw: opts.raw, bodyLimit: opts.bodyLimit || 64 * 1024 });
 }
 
 // ---------------------------------------------------------------- auth
@@ -164,9 +164,9 @@ async function startSession(u, req, how = '') {
   await db.prepare('INSERT INTO sessions (token, user_id, expires_at, last_at, device, ip, place) VALUES (?,?,?,?,?,?,?)')
     .run(token, u.id, Date.now() + SESSION_DAYS * 86400000, Date.now(), sec.deviceName(req), clientIp(req), sec.placeOf(req));
   await sec.tidyTries();
-  await sec.writeLog(req, clientIp(req), { user: u, kind: 'signin', code: 'signin', device_id: devId, level: !known && u.role === 'admin' ? 'warn' : '',
+  await sec.writeLog(req, clientIp(req), { user: u, kind: 'signin', code: 'signin', device_id: devId, level: !known && u.role !== 'agent' ? 'warn' : '',
     what: `Signed in${how ? ` ${how}` : ''}${known ? '' : ' from a new device'}` });
-  if (!known && u.role === 'admin') {
+  if (!known && u.role !== 'agent') {
     await alertAdmins('alert_device', req, `${u.name} signed in from a new device`, [['Account', `${u.name} (${u.email})`]],
       'If this was not you or your team, open Security, sign that device out and change the password.');
   }
@@ -214,7 +214,7 @@ async function wrongPassword(req, u, t) {
   await sec.logWrong(req, clientIp(req), u);
   if (!(u ? t.account >= 5 : t.ip >= 10)) return;
   try {
-    if (!(await sec.oncePerHour(u && u.role === 'admin' ? `wrong:${u.id}` : 'wrong:other'))) return;
+    if (!(await sec.oncePerHour(u && u.role !== 'agent' ? `wrong:${u.id}` : 'wrong:other'))) return;
   } catch (e) { console.error(e.message); return; }
   await alertAdmins('alert_tries', req, u ? `Many wrong passwords for ${u.name}` : 'Many wrong passwords on the sign-in page',
     [['Account', u ? `${u.name} (${u.email})` : 'Emails that have no account'], ['Wrong tries', `${u ? t.account : t.ip} in 15 minutes`]],
@@ -851,7 +851,7 @@ const hiddenPhone = (m) => (m ? `0${m.slice(0, 2)} ••• ${m.slice(-4)}` : '
 const stepKey = (token) => `step:${sec.hash(`step:${token}`)}`;
 const backupHash = (userId, code) => sec.hash(`backup:${userId}:${code}`);
 async function signIn(u, req, how = '') {
-  if (u.role !== 'admin' || !u.two_step_phone) return startSession(u, req, how);
+  if (u.role === 'agent' || !u.two_step_phone) return startSession(u, req, how);
   const token = crypto.randomBytes(32).toString('hex');
   await db.prepare('DELETE FROM signin_steps WHERE expires_at < ?').run(Date.now());
   await db.prepare('INSERT INTO signin_steps (token_hash, user_id, how, expires_at) VALUES (?,?,?,?)').run(stepKey(token), u.id, how, Date.now() + STEP_MINUTES * 60000);
@@ -1034,7 +1034,7 @@ function signInLink(u, pw) {
 async function sendInvite(u, tempPassword = '') {
   const store = await storeName();
   const loginUrl = `${mail.siteUrl()}/login`;
-  const roleLabel = u.role === 'admin' ? 'an admin account' : ROLE_NAME[u.level] ? `a ${ROLE_NAME[u.level]} account` : 'an agent account';
+  const roleLabel = u.role === 'admin' ? 'an admin account' : u.role === 'finance' ? 'a finance account' : ROLE_NAME[u.level] ? `a ${ROLE_NAME[u.level]} account` : 'an agent account';
   const extra = u.role === 'agent' && u.agent_code ? mail.p(`Your agent code: <b>${mail.esc(u.agent_code)}</b>`) : '';
   if (tempPassword) {
     const intro = `We are pleased to let you know that your ${store} account is ready. Please use the details below to sign in.`;
@@ -3682,17 +3682,21 @@ const cleanEmail = (v) => {
 async function emailFree(email, exceptId = 0) {
   if (await db.prepare('SELECT 1 FROM users WHERE lower(email) = lower(?) AND id <> ?').get(email, exceptId)) throw bad('An account with this email already exists');
 }
+// People of the office: an admin can do everything, a finance account only pays the agents.
+const OFFICE = { admin: 'admin', finance: 'finance account' };
+const officeRole = (v) => { if (!Object.hasOwn(OFFICE, v)) throw bad('Choose what this account can do'); return v; };
 route('GET', '/api/admin/admins', { role: 'admin' }, async ({ user }) =>
-  (await db.prepare("SELECT id, name, email, created_at FROM users WHERE role = 'admin' ORDER BY id").all()).map((a) => ({ ...a, me: a.id === user.id })));
+  (await db.prepare("SELECT id, name, email, role, created_at FROM users WHERE role <> 'agent' ORDER BY id").all()).map((a) => ({ ...a, me: a.id === user.id })));
 
 route('POST', '/api/admin/admins', { role: 'admin' }, async ({ body, log }) => {
   const name = str(body.name, { min: 2, max: 80, name: 'Name' });
   const email = cleanEmail(body.email);
+  const role = officeRole(body.role || 'admin');
   const { pw, invite } = invitePassword(body);
   await emailFree(email);
-  const info = await db.prepare("INSERT INTO users (role, name, email, password_hash, status) VALUES ('admin', ?, ?, ?, 'active')").run(name, email, hashPassword(pw));
+  const info = await db.prepare("INSERT INTO users (role, name, email, password_hash, status) VALUES (?, ?, ?, ?, 'active')").run(role, name, email, hashPassword(pw));
   const id = Number(info.lastInsertRowid);
-  await log({ kind: 'users', what: `Added the admin ${name}`, now: email, level: 'warn' });
+  await log({ kind: 'users', what: `Added the ${OFFICE[role]} ${name}`, now: email, level: 'warn' });
   return { id, ...(await inviteResult(id, invite)) };
 });
 
@@ -3704,18 +3708,30 @@ route('GET', '/api/admin/sms', { role: 'admin' }, async () => ({ ...sms.smsStatu
 
 route('PUT', '/api/admin/admins/:id', { role: 'admin' }, async ({ body, params, user, req, log }) => {
   const id = Number(params.id);
-  const a = await db.prepare("SELECT * FROM users WHERE id = ? AND role = 'admin'").get(id);
-  if (!a) throw new HttpError(404, 'Admin not found');
+  const a = await db.prepare("SELECT * FROM users WHERE id = ? AND role <> 'agent'").get(id);
+  if (!a) throw new HttpError(404, 'Account not found');
+  const role = body.role !== undefined ? officeRole(body.role) : a.role;
+  if (role !== a.role && id === user.id) throw bad('You cannot change what your own account can do. Ask another admin to do it.');
   const name = body.name !== undefined ? str(body.name, { min: 2, max: 80, name: 'Name' }) : a.name;
   const email = body.email !== undefined ? cleanEmail(body.email) : a.email;
   await emailFree(email, id);
   await db.prepare('UPDATE users SET name = ?, email = ? WHERE id = ?').run(name, email, id);
   await logChanges(log, 'users', name, { name: 'name', email: 'email' }, a, { name, email });
+  if (role !== a.role) {
+    await tx(async () => {
+      await db.prepare("UPDATE users SET role = ? WHERE id = ? AND role <> 'agent'").run(role, id);
+      // Two admins can change each other at the same moment.
+      if (!(await db.prepare("SELECT 1 FROM users WHERE role = 'admin' AND status = 'active'").get())) throw bad('One admin has to stay');
+    });
+    await endSessions(id);
+    const can = { admin: 'Everything', finance: 'Only payouts' };
+    await log({ kind: 'users', what: `Changed what ${name} can do`, old: can[a.role], now: can[role], level: 'warn' });
+  }
   // A new password for another admin (your own is changed with your current password, below).
   if (body.password && id !== user.id) {
     if (String(body.password).length < 8) throw bad('Password must be at least 8 characters');
     await changePassword(id, String(body.password));
-    await log({ kind: 'users', code: 'reset', what: `Set a new password for the admin ${name}`, level: 'warn' });
+    await log({ kind: 'users', code: 'reset', what: `Set a new password for the ${OFFICE[role]} ${name}`, level: 'warn' });
   }
   return { ok: true };
 });
@@ -3725,10 +3741,11 @@ route('DELETE', '/api/admin/admins/:id', { role: 'admin' }, async ({ params, use
   if (id === user.id) throw bad('You cannot remove your own account. Ask another admin to do it.');
   const name = await nameOf('users', id);
   await tx(async () => {
-    if (!(await db.prepare("SELECT 1 FROM users WHERE id = ? AND role = 'admin'").get(id))) throw new HttpError(404, 'Admin not found');
-    await db.prepare("DELETE FROM users WHERE id = ? AND role = 'admin'").run(id);
+    const x = await db.prepare("DELETE FROM users WHERE id = ? AND role <> 'agent' RETURNING role").get(id);
+    if (!x) throw new HttpError(404, 'Account not found');
+    if (!(await db.prepare("SELECT 1 FROM users WHERE role = 'admin' AND status = 'active'").get())) throw bad('One admin has to stay');
   });
-  await log({ kind: 'users', what: `Removed the admin ${name}`, now: 'Removed', level: 'warn' });
+  await log({ kind: 'users', what: `Removed the account of ${name} from the office`, now: 'Removed', level: 'warn' });
   return { ok: true };
 });
 
@@ -3810,11 +3827,17 @@ route('DELETE', '/api/admin/agents/:id/plans/:pid', { role: 'admin' }, async ({ 
 });
 
 // ---------------------------------------------------------------- admin: payouts
-route('GET', '/api/admin/payouts', { role: 'admin' }, async () =>
+// Finance sees what is needed to pay an agent: no phone, email, sales or prices.
+route('GET', '/api/admin/payouts/agents', { role: 'admin', finance: true }, async () => {
+  const agents = await db.prepare("SELECT id, name, agent_code, district, status, level, parent_id, bank_details, bank_checked FROM users WHERE role = 'agent' ORDER BY id DESC").all();
+  const stats = await agentStatsMany(agents.map((a) => a.id));
+  return agents.map((a) => ({ ...a, stats: stats.get(a.id) }));
+});
+route('GET', '/api/admin/payouts', { role: 'admin', finance: true }, async () =>
   await db.prepare(`SELECT p.*, u.name AS agent_name, u.agent_code FROM payouts p JOIN users u ON u.id = p.agent_id ORDER BY p.id DESC LIMIT 500`).all());
 
 const isBank = (method) => /^bank/i.test(method);
-route('POST', '/api/admin/payouts', { role: 'admin' }, async ({ body, user, req, log }) => {
+route('POST', '/api/admin/payouts', { role: 'admin', finance: true }, async ({ body, user, req, log }) => {
   const agentId = int(body.agent_id, { min: 1, name: 'Agent' });
   const amount = int(body.amount, { min: 1, name: 'Amount' });
   const method = str(body.method, { max: 40, name: 'Method' });
@@ -3855,7 +3878,7 @@ route('POST', '/api/admin/payouts', { role: 'admin' }, async ({ body, user, req,
 });
 
 // A payout recorded by mistake is undone, never deleted: the amount goes back to the agent's balance with a line of its own.
-route('POST', '/api/admin/payouts/:id/undo', { role: 'admin' }, async ({ params, body, user, req, log }) => {
+route('POST', '/api/admin/payouts/:id/undo', { role: 'admin', finance: true }, async ({ params, body, user, req, log }) => {
   const why = str(body.note, { min: 3, max: 200, name: 'Reason' });
   const p = await tx(async () => {
     const x = await db.prepare('SELECT p.*, u.name FROM payouts p JOIN users u ON u.id = p.agent_id WHERE p.id = ?').get(Number(params.id));
@@ -3872,7 +3895,7 @@ route('POST', '/api/admin/payouts/:id/undo', { role: 'admin' }, async ({ params,
 
 // ---------------------------------------------------------------- admin: commission and its ledger
 // Orders the customer paid for whose commission is not approved yet. due = the day it is approved by itself.
-route('GET', '/api/admin/commissions', { role: 'admin' }, async () => {
+route('GET', '/api/admin/commissions', { role: 'admin', finance: true }, async ({ user }) => {
   await syncLedger();
   const r = ledger.rules(await getSettings());
   const rows = await db.prepare(`SELECT o.id, o.order_no, o.customer_name, o.status, o.total, o.refunded, o.paid_at, o.delivered_at, substr(COALESCE(o.delivered_at, o.updated_at), 1, 10) AS day,
@@ -3886,7 +3909,9 @@ route('GET', '/api/admin/commissions', { role: 'admin' }, async () => {
     x.split.push({ role, amount, name, agent_id });
   }
   const today = localNow().slice(0, 10);
-  return { orders: [...by.values()], today, days: r.days, auto: r.auto, payday: ledger.nextPayday(today, r.payday), min: r.min, max: r.max };
+  // Finance does not need to know who the customer is.
+  const orders = [...by.values()].map(({ customer_name, total, refunded, ...x }) => (user.role === 'admin' ? { ...x, customer_name, total, refunded } : x));
+  return { orders, today, days: r.days, auto: r.auto, payday: ledger.nextPayday(today, r.payday), min: r.min, max: r.max };
 });
 route('POST', '/api/admin/commissions/approve', { role: 'admin' }, async ({ body, user, log }) => {
   const ids = [...new Set((Array.isArray(body.orders) ? body.orders : []).slice(0, 500).map((x) => int(x, { min: 1, name: 'Order' })))];
@@ -3938,7 +3963,7 @@ route('POST', '/api/admin/costs', { role: 'admin' }, async ({ body, log }) => {
   return { ok: true, count: notes.length, orders };
 });
 // Every line of the ledger (or of one agent), newest first.
-route('GET', '/api/admin/ledger', { role: 'admin' }, async ({ query }) => {
+route('GET', '/api/admin/ledger', { role: 'admin', finance: true }, async ({ query }) => {
   await syncLedger();
   const id = Number(query.get('agent')) || 0;
   const rows = await db.prepare(`SELECT x.*, u.name AS agent_name, u.agent_code FROM (${LEDGER_ROWS} ${id ? 'WHERE l.agent_id = ?' : ''}) x JOIN users u ON u.id = x.agent_id
@@ -3946,9 +3971,10 @@ route('GET', '/api/admin/ledger', { role: 'admin' }, async ({ query }) => {
   return { rows, limited: rows.length >= 2000 };
 });
 // An agent who was paid for an order that was refunded later: they gave the money back, or the store lets it go.
-route('POST', '/api/admin/agents/:id/settle', { role: 'admin' }, async ({ params, body, user, req, log }) => {
+route('POST', '/api/admin/agents/:id/settle', { role: 'admin', finance: true }, async ({ params, body, user, req, log }) => {
   const id = Number(params.id);
   const amount = int(body.amount, { min: 1, name: 'Amount' });
+  if (body.way === 'forgiven' && user.role !== 'admin') throw new HttpError(403, 'Only an admin can let the money go');
   const way = body.way === 'forgiven' ? 'Let go by the store' : 'Paid back by the agent';
   const note = str(body.note, { max: 200, name: 'Note' });
   await tx(async () => {
@@ -4203,7 +4229,7 @@ route('PUT', '/api/admin/questions', { role: 'admin' }, async ({ body, log }) =>
 const LOG_KINDS = ['signin', 'orders', 'products', 'payouts', 'users', 'training', 'settings'];
 const ALERTS = { alert_device: 'An admin signs in from a new device', alert_tries: 'There are many wrong passwords', alert_money: 'Bank details, payouts or refunds change', alert_errors: 'Something breaks on the site' };
 const LOG_COLUMNS = 'id, at, user_id, who, kind, what, old_value, new_value, n, level, device, ip, place';
-const roleOf = (u) => (u.role === 'admin' ? 'Admin' : ROLE_NAME[u.level] || 'Agent');
+const roleOf = (u) => (u.role === 'admin' ? 'Admin' : u.role === 'finance' ? 'Finance' : ROLE_NAME[u.level] || 'Agent');
 const isDay = (v) => /^\d{4}-\d{2}-\d{2}$/.test(v || '');
 
 async function liveSessions(req, userId = 0) {
@@ -4232,7 +4258,7 @@ route('GET', '/api/admin/security/overview', { role: 'admin' }, async ({ user })
 
 route('GET', '/api/admin/security/users', { role: 'admin' }, async ({ user }) => {
   const [users, last, dev] = await Promise.all([
-    db.prepare("SELECT id, name, email, role, level, status, agent_code FROM users ORDER BY CASE role WHEN 'admin' THEN 0 ELSE 1 END, name").all(),
+    db.prepare("SELECT id, name, email, role, level, status, agent_code FROM users ORDER BY CASE role WHEN 'admin' THEN 0 WHEN 'finance' THEN 1 ELSE 2 END, name").all(),
     db.prepare("SELECT DISTINCT ON (user_id) user_id, at FROM audit_log WHERE code = 'signin' AND user_id IS NOT NULL ORDER BY user_id, id DESC").all(),
     db.prepare('SELECT user_id, COUNT(*) AS n FROM sessions WHERE expires_at > ? GROUP BY user_id').all(Date.now()),
   ]);
@@ -4245,7 +4271,7 @@ route('GET', '/api/admin/security/users/:id', { role: 'admin' }, async ({ params
   const u = await db.prepare('SELECT * FROM users WHERE id = ?').get(Number(params.id));
   if (!u) throw new HttpError(404, 'User not found');
   const last = await db.prepare("SELECT at, place, device FROM audit_log WHERE user_id = ? AND code = 'signin' ORDER BY id DESC LIMIT 1").get(u.id);
-  return { id: u.id, name: u.name, email: u.email, role: roleOf(u), admin: u.role === 'admin', two_step: !!u.two_step_phone, status: u.status, me: u.id === user.id, last: last || null,
+  return { id: u.id, name: u.name, email: u.email, role: roleOf(u), admin: u.role !== 'agent', two_step: !!u.two_step_phone, status: u.status, me: u.id === user.id, last: last || null,
     devices: await liveSessions(req, u.id), log: await db.prepare(`SELECT ${LOG_COLUMNS} FROM audit_log WHERE user_id = ? ORDER BY id DESC LIMIT 8`).all(u.id), mail_on: mail.mailStatus().configured };
 });
 
@@ -4327,12 +4353,12 @@ async function newBackupCodes(userId) {
   return codes.map((c) => `${c.slice(0, 4)}-${c.slice(4)}`);
 }
 const cleanMobile = (p) => { const m = lkMobile(p); if (!m) throw bad('Please enter a valid mobile number'); return m; };
-route('GET', '/api/admin/security/two-step', { role: 'admin' }, async ({ user }) => ({
+route('GET', '/api/admin/security/two-step', { role: 'admin', finance: true }, async ({ user }) => ({
   on: !!user.two_step_phone, phone: hiddenPhone(user.two_step_phone), sms_on: sms.smsStatus().configured,
   my_phone: lkMobile(user.phone) ? `0${lkMobile(user.phone)}` : '',
   codes_left: Number((await db.prepare('SELECT COUNT(*) AS n FROM backup_codes WHERE user_id = ?').get(user.id)).n),
 }));
-route('POST', '/api/admin/security/two-step/start', { role: 'admin' }, async ({ body, user, req }) => {
+route('POST', '/api/admin/security/two-step/start', { role: 'admin', finance: true }, async ({ body, user, req }) => {
   if (!sms.smsStatus().configured) throw bad('SMS is not connected, so a code can\'t be sent.');
   const mobile = cleanMobile(body.phone);
   await askPassword(req, user, body.password);
@@ -4341,7 +4367,7 @@ route('POST', '/api/admin/security/two-step/start', { role: 'admin' }, async ({ 
   if (!out.sent) throw new HttpError(503, `${out.error}. Nothing was changed.`);
   return { phone: `0${mobile}` };
 });
-route('POST', '/api/admin/security/two-step/confirm', { role: 'admin' }, async ({ body, user, req, log }) => {
+route('POST', '/api/admin/security/two-step/confirm', { role: 'admin', finance: true }, async ({ body, user, req, log }) => {
   const mobile = cleanMobile(body.phone);
   const use = await checkPhoneCode(`on:${user.id}:${mobile}`, body.code);
   const codes = await tx(async () => {
@@ -4355,7 +4381,7 @@ route('POST', '/api/admin/security/two-step/confirm', { role: 'admin' }, async (
   await alertAdmins('', req, `${user.name}: ${what.toLowerCase()}`, [['Account', `${user.name} (${user.email})`], ['Phone', hiddenPhone(mobile)]], 'If this was not you or your team, change the password now.');
   return { codes, phone: hiddenPhone(mobile), signed_out: n };
 });
-route('POST', '/api/admin/security/two-step/codes', { role: 'admin' }, async ({ body, user, req, log }) => {
+route('POST', '/api/admin/security/two-step/codes', { role: 'admin', finance: true }, async ({ body, user, req, log }) => {
   if (!user.two_step_phone) throw bad('Turn on the code at sign in first.');
   await askPassword(req, user, body.password);
   const codes = await tx(() => newBackupCodes(user.id));
@@ -4363,8 +4389,9 @@ route('POST', '/api/admin/security/two-step/codes', { role: 'admin' }, async ({ 
   return { codes };
 });
 // Your own, or another admin's who lost their phone and backup codes ({ user_id }).
-route('POST', '/api/admin/security/two-step/off', { role: 'admin' }, async ({ body, user, req, log }) => {
-  const u = body.user_id ? await db.prepare("SELECT * FROM users WHERE id = ? AND role = 'admin'").get(Number(body.user_id) || 0) : user;
+route('POST', '/api/admin/security/two-step/off', { role: 'admin', finance: true }, async ({ body, user, req, log }) => {
+  const u = body.user_id ? await db.prepare("SELECT * FROM users WHERE id = ? AND role <> 'agent'").get(Number(body.user_id) || 0) : user;
+  if (body.user_id && user.role !== 'admin') throw new HttpError(403, 'You do not have access to this');
   if (!u) throw new HttpError(404, 'User not found');
   await askPassword(req, user, body.password);
   if (!u.two_step_phone) return { ok: true };
@@ -4554,7 +4581,7 @@ async function handler(req, res) {
     const user = await getUser(req);
     if (r.role) {
       if (!user) throw new HttpError(401, 'Please sign in');
-      if (r.role !== 'any' && user.role !== r.role) throw new HttpError(403, 'You do not have access to this');
+      if (r.role !== 'any' && user.role !== r.role && !(r.finance && user.role === 'finance')) throw new HttpError(403, 'You do not have access to this');
       if (user.status !== 'active') throw new HttpError(403, 'Your account is not active yet');
     }
 

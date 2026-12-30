@@ -7,7 +7,7 @@
   const KINDS = { signin: 'Sign in', orders: 'Orders', products: 'Products', payouts: 'Payouts', users: 'Users', training: 'Training', settings: 'Settings' };
   const STATUS = { active: ['Active', 'ok'], pending: ['Waiting', 'warn'], suspended: ['Suspended', 'bad'] };
 
-  TN.security = function ({ shell, dateSpan, datePresets, downloadCsv }) {
+  TN.security = function ({ shell, dateSpan, datePresets, downloadCsv, finance }) {
     let tab = 'overview';
     let logFilter = {}; // filters to open the log with
     let turn = 0; // the newest screen drawn; answers for an older one are dropped
@@ -208,7 +208,7 @@
 
     // ---------- Protection
     async function protection(out, mine) {
-      const [r, t] = await Promise.all([api('/api/admin/security/alerts'), api('/api/admin/security/two-step')]);
+      const [r, t] = await Promise.all([finance ? null : api('/api/admin/security/alerts'), api('/api/admin/security/two-step')]);
       if (!mine()) return;
       const always = (t, s) => `<div class="sec-row"><span class="sec-ic ok">${icon('shield')}</span><div><b>${t}</b><small>${s}</small></div>${pill('Always on', 'ok')}</div>`;
       out.innerHTML = `<div class="sec-two"><section class="card"><div class="card-title"><h3>Sign in</h3></div>
@@ -218,9 +218,9 @@
             ${t.on ? pill('On', 'ok') : t.sms_on ? '<button type="button" class="btn sm primary" data-two="phone">Turn on</button>' : ''}</div>
           ${t.on ? `${t.codes_left < 3 ? `<div class="notice warn">${icon('alert')}<div>${t.codes_left ? `Only ${many(t.codes_left, 'backup code')} left.` : 'You have no backup codes left.'} Make new ones, so you can sign in without your phone.</div></div>` : ''}
           <div class="sec-acts"><button type="button" class="btn sm ghost" data-two="codes">New backup codes (${t.codes_left} left)</button><button type="button" class="btn sm ghost" data-two="phone">Change phone</button><button type="button" class="btn sm ghost" data-two="off">Turn off</button></div>` : ''}</section>
-        <section class="card"><div class="card-title"><h3>Email the admins when</h3></div>
+        ${finance ? '' : `<section class="card"><div class="card-title"><h3>Email the admins when</h3></div>
           ${r.mail_on ? '' : `<div class="notice warn" style="margin-bottom:8px">${icon('alert')}<div>Gmail is not connected, so these emails can't be sent. <a href="#settings">Connect it in Settings</a>.</div></div>`}
-          ${r.alerts.map((a) => `<label class="sec-row sec-switch"><span>${esc(a.label)}</span><input type="checkbox" role="switch" data-alert="${esc(a.key)}" ${a.on ? 'checked' : ''}></label>`).join('')}</section></div>`;
+          ${r.alerts.map((a) => `<label class="sec-row sec-switch"><span>${esc(a.label)}</span><input type="checkbox" role="switch" data-alert="${esc(a.key)}" ${a.on ? 'checked' : ''}></label>`).join('')}</section>`}</div>`;
       out.addEventListener('change', onAlert);
       out.addEventListener('click', (e) => { const b = e.target.closest('[data-two]'); if (b) TWO[b.dataset.two](t); });
     }
@@ -329,7 +329,9 @@
       });
       return draw();
     }
-    async function badge() { try { setBadge(await api('/api/admin/security/overview')); } catch { /* later */ } }
-    return { view, badge };
+    // Only the person's own sign in, for a finance account.
+    function mine(el) { tab = 'protection'; el.innerHTML = '<div id="secOut"></div>'; return draw(); }
+    async function badge() { if (finance) return; try { setBadge(await api('/api/admin/security/overview')); } catch { /* later */ } }
+    return { view, badge, mine };
   };
 })();

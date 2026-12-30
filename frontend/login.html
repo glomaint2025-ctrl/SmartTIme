@@ -85,7 +85,7 @@
 
   const me = await TN.loadMe();
   const next = new URLSearchParams(location.search).get('next');
-  const home = (u) => (next && next.startsWith('/') && !next.startsWith('//') ? next : u.role === 'admin' ? '/admin' : '/agent');
+  const home = (u) => (next && next.startsWith('/') && !next.startsWith('//') ? next : u.role === 'agent' ? '/agent' : '/admin');
   let pendingUser = null;
   function hideForm() {
     $('#form').hidden = $('#googleBtn').hidden = $('.auth-divider').hidden = true;

@@ -501,7 +501,7 @@
   // ---------------------------------------------------------------- store chrome
   function storeHeader(active, s, user) {
     // Customers never sign in, so there is no "Sign in" here. Agents sign in from the footer or "Become an agent".
-    const acct = user && user.role === 'admin' ? { href: '/admin', label: 'Admin' } : user && user.role === 'agent' ? { href: '/agent', label: 'Dashboard' } : null;
+    const acct = !user ? null : user.role === 'agent' ? { href: '/agent', label: 'Dashboard' } : { href: '/admin', label: 'Admin' };
     const link = (href, label, key) => `<a href="${href}" class="${active === key || (active === 'product' && key === 'shop') ? 'active' : ''}">${label}</a>`;
     const links = link('/', 'Home', 'home') + link('/products', 'Products', 'shop') + link('/track', 'My orders', 'track') + link('/register', 'Become an agent', 'agent');
     return `<header class="site-header" id="siteHeader"><div class="wrap">

@@ -430,6 +430,10 @@ ALTER TABLE orders ADD COLUMN IF NOT EXISTS team TEXT NOT NULL DEFAULT '';
 ${SALE_TEAM}`;
 // The shares nobody had when the order was sold (splitCommission in server.js): JSON { of, list: [{ role, amount }] }, of = the commission that did go to agents.
 // They stay with the company, or go to one agent who really helped with the sale (helper = 1 on that commission line).
+// A finance account only pays the agents (the routes marked finance: true in backend/server.js). It is a role of its own, so anything made for
+// admins stays closed to it.
+const ADD_FINANCE = `ALTER TABLE users DROP CONSTRAINT IF EXISTS users_role_check;
+ALTER TABLE users ADD CONSTRAINT users_role_check CHECK (role IN ('admin','finance','agent'))`;
 const ADD_OPEN = `ALTER TABLE orders ADD COLUMN IF NOT EXISTS open_share TEXT NOT NULL DEFAULT '';
 ALTER TABLE order_commissions ADD COLUMN IF NOT EXISTS helper INTEGER NOT NULL DEFAULT 0`;
 // An order for a customer who is the lead of another agent waits for a decision of the office (backend/src/checks.js). moved = that commission went to another agent.
@@ -807,6 +811,7 @@ ${ADD_LEADS};
 ${ADD_PLACE};
 ${ADD_CHECKS};
 ${ADD_OPEN};
+${ADD_FINANCE};
 ${ADD_SECURITY}`;
 const TABLES = ['users', 'sessions', 'categories', 'products', 'plans', 'agent_overrides', 'orders', 'order_items', 'license_keys', 'payouts', 'settings', 'order_commissions', 'files', 'password_tokens', 'conversations', 'messages', 'message_reads', 'tries', 'audit_log', 'phone_codes', 'refunds', 'ledger', 'subs', 'materials', 'material_done'];
 // Every table of the shop, in the order they are made. Read from the schema itself, so a backup can't forget a new one.
@@ -944,6 +949,7 @@ function init() {
         try { await query('SELECT customer_district, team FROM orders LIMIT 1'); } catch (e) { if (e.code !== '42703') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_PLACE}`); }
         try { await query('SELECT 1 FROM order_checks LIMIT 1'); } catch (e) { if (e.code !== '42P01') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_CHECKS}`); }
         try { await query('SELECT helper FROM order_commissions LIMIT 1'); } catch (e) { if (e.code !== '42703') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_OPEN}`); }
+        if (!(await query("SELECT 1 FROM pg_constraint WHERE conname = 'users_role_check' AND pg_get_constraintdef(oid) LIKE '%finance%'")).rows.length) await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_FINANCE}`);
       }
     }
     if (!ready) {
