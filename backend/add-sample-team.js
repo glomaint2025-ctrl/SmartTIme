@@ -46,7 +46,7 @@ const LOGINS_FILE = process.env.LOGINS_FILE || path.join(__dirname, '..', 'LOGIN
   const lvl = (n) => agents.filter((a) => a.level === n).length;
   const k = have.get('agent1@technest.lk');
   const n = have.get('agent2@technest.lk');
-  console.log(`\n  Added ${added} agents. Now: ${agents.length} agents (${lvl(1)} District Managers, ${lvl(2)} Business Agents, ${lvl(3)} Sales Partners).`);
+  console.log(`\n  Added ${added} agents. Now: ${agents.length} agents (${lvl(1)} Business Development Managers, ${lvl(2)} Team Leaders, ${lvl(3)} Sales Partners).`);
   console.log(`  ${k.name}: team of ${k.team_size}. ${n.name}: team of ${n.team_size}.`);
   console.log(`  Logins written to ${LOGINS_FILE}`);
   await call('POST', '/api/auth/logout', {});

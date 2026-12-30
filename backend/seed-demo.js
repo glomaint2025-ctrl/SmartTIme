@@ -4,8 +4,8 @@
  *   - 1 admin
  *   - 12 sample products from backend/src/catalog.js (software, websites, downloads)
  *   - the demo video (../platform-demo.mp4, if present) on the Business Website product
- *   - Agent 1 (Kamal) with 10 Business Agents, each of whom has 5 Sales Partners
- *   - Agent 2 (Nimali) with 2 Business Agents
+ *   - Agent 1 (Kamal) with 10 Team Leaders, each of whom has 5 Sales Partners
+ *   - Agent 2 (Nimali) with 2 Team Leaders
  * Every login has a fixed password. They are all written to LOGINS.txt.
  * Agent codes come from the email, so every database loaded with this script gets the same codes.
  *

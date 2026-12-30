@@ -155,7 +155,7 @@
         <div class="stack" style="min-width:0">
           ${ups.length ? `<div class="card"><div class="card-title"><h3>${ups.length > 1 ? 'Your leaders' : 'Need help?'}</h3><a href="#messages" class="link-arrow small">Messages ${icon('arrowRight', 'sm')}</a></div>
             <div class="list-rows">${ups.map((c) => `<div>${c.kind === 'store' ? `<span class="avatar msg-av store">${icon('store', 'sm')}</span>` : `<span class="avatar msg-av lv-${c.level}">${esc(TN.initials(c.name))}</span>`}
-              <div style="flex:1;min-width:0"><b>${esc(c.name)}</b><div class="small muted">${c.role === 'store' ? 'The store (admin)' : c.role === 'leader' ? 'Your leader' : 'Your District Manager'}${c.district ? ` &middot; ${esc(c.district)}` : ''}</div></div>
+              <div style="flex:1;min-width:0"><b>${esc(c.name)}</b><div class="small muted">${c.role === 'store' ? 'The store (admin)' : c.role === 'leader' ? 'Your leader' : 'Your Business Development Manager'}${c.district ? ` &middot; ${esc(c.district)}` : ''}</div></div>
               ${c.phone ? `<a class="btn icon-btn sm ghost" href="tel:${esc(c.phone)}" aria-label="Call ${esc(c.name)}" title="Call">${icon('phoneCall', 'sm')}</a>` : ''}
               <button type="button" class="btn sm ${c.unread ? 'brand' : 'ghost'}" data-chat="${esc(c.key)}">${icon('chat', 'sm')}Message${c.unread ? ` (${c.unread})` : ''}</button></div>`).join('')}</div></div>` : ''}
           ${d.to_leaders && d.to_leaders.length ? `<div class="card"><div class="card-title"><h3>From your sales to your leaders</h3><a href="#orders" class="link-arrow small">Each order ${icon('arrowRight', 'sm')}</a></div>
@@ -320,7 +320,7 @@
             ${p.custom ? '<span class="badge brand" style="margin-left:0;margin-top:4px">Special rate for you</span>' : ''}</div></div></td>
           <td>${stock(p)}</td>
           <td class="num"><b>${cost(p)}</b>${p.compare_price ? `<div class="price-old">${money(p.compare_price)}</div>` : ''}</td>
-          <td class="num"><span class="comm"><b>${money(p.my_share)}</b><small>${p.upline_share ? `of ${money(p.commission)} &middot; ${money(p.upline_share)} to your team leaders` : rateLabel(p)}</small>${renewLine(p)}</span></td>
+          <td class="num"><span class="comm"><b>${money(p.my_share)}</b><small>${p.upline_share ? `of ${money(p.commission)} &middot; ${money(p.upline_share)} to your leaders` : rateLabel(p)}</small>${renewLine(p)}</span></td>
           <td class="num">${actions(p)}</td></tr>`).join('')}</tbody></table></div>
         <div class="m-list m-only">${rows.map((p) => `<div class="m-item" style="flex-wrap:wrap">${TN.media(p)}
           <div class="grow">${name(p)}<small style="display:block">${stock(p)}</small>
@@ -684,8 +684,8 @@
   }
 
   // ------------------------------------------------------------ messages
-  // Chat with the store, your leader, your District Manager, and your own team. The store (admin) can read every chat.
-  const ROLE_LABEL = { store: 'The store (admin)', leader: 'Your leader', main: 'Your District Manager', sub: 'In your team', subsub: 'In your team' };
+  // Chat with the store, your leader, your Business Development Manager, and your own team. The store (admin) can read every chat.
+  const ROLE_LABEL = { store: 'The store (admin)', leader: 'Your leader', main: 'Your Business Development Manager', sub: 'In your team', subsub: 'In your team' };
   let openChatWith = null; // set by "Message" buttons elsewhere, opened when the Messages page loads
   let chatDraft = ''; // text to put in the message box (e.g. "Please change my phone number to ...")
   const goChat = (key, draft = '') => { openChatWith = String(key); chatDraft = draft; if (location.hash === '#messages') shell.refresh(); else location.hash = 'messages'; };
@@ -721,7 +721,7 @@
     };
     const renderEmpty = () => {
       $('#mmain').innerHTML = `<div class="msg-empty">${icon('chat', 'lg')}<b>Choose who to message</b>
-        <span class="small muted">The store, your leader${user.level === 3 ? ' and your District Manager' : user.level === 2 ? ' (your District Manager)' : ''}${canHaveTeam ? ', and your own team' : ''}. The store can see all chats.</span></div>`;
+        <span class="small muted">The store, your leader${user.level === 3 ? ' and your Business Development Manager' : user.level === 2 ? ' (your Business Development Manager)' : ''}${canHaveTeam ? ', and your own team' : ''}. The store can see all chats.</span></div>`;
     };
     const open = async (key, quiet) => {
       cur = key;

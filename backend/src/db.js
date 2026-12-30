@@ -110,7 +110,7 @@ const ADD_CODES = "ALTER TABLE products ADD COLUMN IF NOT EXISTS code TEXT NOT N
 const ADD_ASSIGNED = 'ALTER TABLE orders ADD COLUMN IF NOT EXISTS assigned_to INTEGER REFERENCES users(id) ON DELETE SET NULL';
 // When the person ticked that they agree to the Terms and the Privacy Policy ('' = before there was a tick, or added by an admin).
 const ADD_AGREED = "ALTER TABLE orders ADD COLUMN IF NOT EXISTS agreed_at TEXT NOT NULL DEFAULT ''; ALTER TABLE users ADD COLUMN IF NOT EXISTS agreed_at TEXT NOT NULL DEFAULT ''";
-// What somebody asked for on the sign-up form: the role (1 District Manager, 2 Business Agent, 3 Sales Partner, 0 = not said) and their leader's agent code.
+// What somebody asked for on the sign-up form: the role (1 Business Development Manager, 2 Team Leader, 3 Sales Partner, 0 = not said) and their leader's agent code.
 const ADD_WISH = "ALTER TABLE users ADD COLUMN IF NOT EXISTS want_level INTEGER NOT NULL DEFAULT 0; ALTER TABLE users ADD COLUMN IF NOT EXISTS want_code TEXT NOT NULL DEFAULT ''";
 // The commission ledger (backend/src/ledger.js), refunds, and what a payout needs: the bank's reference, who paid, and undoing it without deleting it.
 // LEDGER_FILL writes the lines for what was earned and paid before the ledger existed, so nobody's balance changes.
@@ -473,7 +473,7 @@ CREATE TABLE IF NOT EXISTS users (
   commission_rate DOUBLE PRECISION,
   bank_details TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL DEFAULT (${T}),
-  -- Agent teams: parent_id = the agent who brought them in; level 1 = District Manager, 2 = Business Agent, 3 = Sales Partner.
+  -- Agent teams: parent_id = the agent who brought them in; level 1 = Business Development Manager, 2 = Team Leader, 3 = Sales Partner.
   parent_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
   level INTEGER NOT NULL DEFAULT 1
 );

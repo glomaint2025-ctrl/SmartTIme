@@ -29,7 +29,7 @@ For testing only, `npm run seed` wipes the database and loads a sample team and 
 
 ### Accounts
 
-Anyone can apply to become an agent at `/register`. Applications remain pending until the admin approves them in **Admin → Agents**; applicants can sign in with their chosen password after approval. The admin creates team-member accounts and assigns their team leader. Everyone signs in at `/login`.
+Anyone can apply to become an agent at `/register`. Applications remain pending until the admin approves them in **Admin → Agents**; applicants can sign in with their chosen password after approval. The admin creates team-member accounts and assigns their leader. Everyone signs in at `/login`.
 
 Start over with an empty database:
 
@@ -57,9 +57,11 @@ npm run reset
 
 ### Agent teams
 
-- A **District Manager** (level 1) can have up to **10 Business Agents**, and each **Business Agent** (level 2) up to **5 Sales Partners**.
-  Sales Partners (level 3) cannot have a team. The admin builds the teams by picking the team leader in **Add agent**.
-- A sale's commission is **split**: the seller's team leader gets **20%** of it and the top leader **10%**; the seller keeps
+- A **Business Development Manager** (level 1) can have up to **10 Team Leaders**, and each **Team Leader** (level 2) up to **5 Sales Partners**.
+  Sales Partners (level 3) cannot have a team. The admin builds the teams by picking the leader in **Add agent**.
+- A district can have any number of managers. A team is made by its leaders, not by its district, so its people can live anywhere.
+  The map in **Admin → Districts** counts each active person once, in the district where they live.
+- A sale's commission is **split**: the seller's direct leader gets **20%** of it and the top leader **10%**; the seller keeps
   the rest. The customer price and your cost don't change. Change the % and the 10 / 5 limits in **Admin → Settings → Agent teams**.
 - The split is saved with each order, so changing the settings later does not change past orders.
   A suspended leader gets no share; it stays with the seller.

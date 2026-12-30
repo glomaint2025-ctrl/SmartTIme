@@ -352,7 +352,7 @@
 
   // ---------------------------------------------------------------- product UI
   // The names of the three agent levels, the same as ROLE_NAME in backend/server.js. More than one: add an "s".
-  const LEVEL_NAME = { 1: 'District Manager', 2: 'Business Agent', 3: 'Sales Partner' };
+  const LEVEL_NAME = { 1: 'Business Development Manager', 2: 'Team Leader', 3: 'Sales Partner' };
   const TYPE_LABEL = { software: 'Software', website: 'Website', digital: 'Download' };
   const TYPE_ICON = { software: 'key', website: 'globe', digital: 'download' };
   // ---- product cover art (used until the admin uploads a real photo)

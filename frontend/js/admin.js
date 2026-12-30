@@ -24,7 +24,7 @@
       ...searchCache.orders.filter((x) => has(x.order_no, x.customer_name, x.phone, x.email)).slice(0, 5).map((x) => ({
         group: 'Orders', icon: 'receipt', label: `${x.order_no} · ${x.customer_name}`, sub: `${money(x.total)} · ${TN.STATUS_LABEL[x.status] || x.status}`, go: () => goSearch('orders', x.order_no) })),
       ...searchCache.agents.filter((x) => has(x.name, x.email, x.phone, x.agent_code)).slice(0, 5).map((x) => ({
-        group: 'Agents', icon: 'users', label: x.name, sub: `${x.agent_code}${x.parent_name ? ` · under ${x.parent_name}` : ' · team leader'}`, go: () => goSearch('agents', x.agent_code) })),
+        group: 'Agents', icon: 'users', label: x.name, sub: `${x.agent_code}${x.parent_name ? ` · under ${x.parent_name}` : ' · manager'}`, go: () => goSearch('agents', x.agent_code) })),
       ...searchCache.products.filter((x) => has(x.name, x.brand)).slice(0, 5).map((x) => ({
         group: 'Products', icon: 'tag', label: x.name, sub: `${TN.TYPE_LABEL[x.type]} · ${x.brand}`, go: () => goSearch('products', x.name) })),
     ];
@@ -765,7 +765,7 @@
                 <a class="btn sm brand" target="_blank" rel="noopener" href="https://wa.me/${waPhone(o.phone)}?text=${encodeURIComponent(waText)}">${icon('whatsapp', 'sm')}WhatsApp order link</a>
                 <button class="btn sm ghost" data-copy-link>${icon('link', 'sm')}Copy order link</button></div></div>
             <div class="card" style="padding:18px"><h3>Agent commission</h3>${o.agent_name ? `<b>${esc(o.agent_name)}</b> <span class="code-pill" style="font-size:12px;padding:3px 8px">${esc(o.agent_code)}</span>
-              <div class="list-rows small" style="margin-top:8px">${o.splits.map((x) => `<div><span style="flex:1">${esc(x.name)} <span class="muted">&middot; ${x.role === 'seller' ? 'seller' : x.role === 'parent' ? 'team leader' : 'top leader'}</span></span>${x.gross !== x.amount ? `<s class="muted tnum">${money(x.gross)}</s>` : ''}<b class="tnum">${money(x.amount)}</b></div>`).join('')}</div>
+              <div class="list-rows small" style="margin-top:8px">${o.splits.map((x) => `<div><span style="flex:1">${esc(x.name)} <span class="muted">&middot; ${x.role === 'seller' ? 'seller' : x.role === 'parent' ? 'direct leader' : 'top leader'}</span></span>${x.gross !== x.amount ? `<s class="muted tnum">${money(x.gross)}</s>` : ''}<b class="tnum">${money(x.amount)}</b></div>`).join('')}</div>
               <p class="small muted" style="margin:6px 0 0">Total ${money(o.total_commission - o.comm_back)}. ${o.status === 'cancelled' ? 'The order is cancelled, so nothing is paid.' : o.status === 'refunded' ? 'The commission was taken back.'
                 : o.status === 'awaiting_payment' ? 'Pending when the payment is confirmed.' : o.splits.every((x) => x.ok) ? 'Approved.' : o.status === 'delivered' ? 'Pending: approved when the time for refunds is over (Payouts page).' : 'Pending until the order is delivered.'}</p>` : '<p class="muted small" style="margin:0">Direct sale, no commission.</p>'}</div>
           </div></div>`,
@@ -1797,25 +1797,26 @@
     const lead = r.want_code && all.find((a) => a.agent_code === r.want_code);
     return { lead, text: r.want_level ? `Wants to be a <b>${LEVEL_NAME[r.want_level]}</b>${lead ? ` under <b>${esc(lead.name)}</b> (${esc(lead.agent_code)}${lead.district !== r.district ? `, ${esc(lead.district || 'no district')}` : ''})` : r.want_level > 1 ? ', gave no leader' : ''}` : 'Public application' };
   };
-  // Approve someone. A person who applied by themselves becomes the District Manager, or goes under the leader chosen here.
+  // Approve someone. A person who applied by themselves becomes a manager with their own team, or goes under the leader chosen here.
+  // Somebody whose leader was suspended meanwhile also needs a new one.
   async function approveAgent(r, all, onDone) {
     const [mi, si] = await Promise.all([getMail(), getSms()]);
-    const alone = r.level === 1;
-    const manager = alone && all.find((a) => a.level === 1 && a.status === 'active' && a.district === r.district && a.id !== r.id);
+    const asked = all.find((a) => a.id === r.parent_id);
+    const alone = r.level === 1 || !asked || asked.status !== 'active';
     const leaders = alone ? all.filter((a) => a.id !== r.id && a.status === 'active' && a.team_limit > a.team_size)
       .sort((x, y) => (y.district === r.district) - (x.district === r.district) || x.level - y.level || x.name.localeCompare(y.name)) : [];
-    // The place they asked for is chosen already. Nobody becomes a District Manager by accident: without a leader, one has to be picked.
+    // The place they asked for is chosen already. Nobody becomes a manager by accident, and no leader is guessed from the district: the admin picks one.
     const wish = wishOf(r, all);
-    const pick = r.want_level > 1 ? (wish.lead || (r.want_level === 2 && manager) || null) : null;
+    const pick = r.want_level > 1 ? (wish.lead || null) : null;
     const picked = pick && leaders.includes(pick) ? pick.id : 0;
-    const choose = !picked && (manager || r.want_level > 1);
+    const choose = !picked && r.want_level !== 1;
     const opt = (a) => `<option value="${a.id}"${a.id === picked ? ' selected' : ''}>${LEVEL_NAME[a.level + 1]} under ${esc(a.name)} (${esc(a.district || 'no district')}, ${a.team_size}/${a.team_limit})</option>`;
     const m = TN.modal({
       title: `Approve ${r.name}?`,
       body: `<div class="form-grid"><p style="margin:0">${esc(r.name)} (${esc(r.email)}) becomes an active agent${r.district ? ` in ${esc(r.district)}` : ''} and can start selling.</p>
         ${alone && r.want_level ? `<p style="margin:0">${wish.text}.${pick && !picked ? ` ${esc(pick.name)} has no free place or is not active.` : ''}</p>` : ''}
-        ${alone ? field('Place', `<select class="select" id="aplace">${choose ? '<option value="x" selected>Choose a place</option>' : ''}${manager ? '' : `<option value="">District Manager of ${esc(r.district || '(no district)')}</option>`}${leaders.map(opt).join('')}</select>`) : ''}
-        ${manager ? `<p class="small muted" style="margin:0">${esc(r.district)} already has a District Manager: ${esc(manager.name)}.</p>` : ''}
+        ${alone ? field('Place', `<select class="select" id="aplace">${choose ? '<option value="x" selected>Choose a place</option>' : ''}${r.level === 1 ? '<option value="">Business Development Manager, own team</option>' : ''}${leaders.map(opt).join('')}</select>`) : ''}
+        ${asked && alone ? `<p class="small muted" style="margin:0">Their leader, ${esc(asked.name)}, is not active. Choose another one.</p>` : ''}
         ${inviteFields(mi, 'them')}${smsCheck(si)}<div class="form-error" id="aperr" hidden></div></div>`,
       foot: '<button type="button" class="btn ghost" data-close>Cancel</button><button type="button" class="btn primary" id="apok">Approve</button>',
     });
@@ -1848,13 +1849,13 @@
       <div class="chips" id="lvChips" style="margin-bottom:14px"></div>
       <div class="toolbar"><div class="input-group">${icon('search', 'sm')}<input class="input" id="q" type="search" placeholder="Search any agent: name, email, phone or code" aria-label="Search agents"></div>
         <label class="dist-filter">${icon('pin', 'sm')}<span class="sr-only">District</span><select class="select" id="dist" aria-label="Filter by district"></select></label>
-        <div class="tt-switch" role="group" aria-label="Show"><button type="button" data-mode="leaders" aria-pressed="${mode === 'leaders'}">${icon('crown', 'sm')}Team leaders</button>
+        <div class="tt-switch" role="group" aria-label="Show"><button type="button" data-mode="leaders" aria-pressed="${mode === 'leaders'}">${icon('crown', 'sm')}Managers</button>
           <button type="button" data-mode="all" aria-pressed="${mode === 'all'}">${icon('users', 'sm')}Everyone</button></div></div>
       <div id="afbox"></div><div id="afsum"></div>
       <div class="lv-note"><p class="small muted" id="modeNote"></p>${LEVEL_KEY}</div>
       <div id="list"></div>`;
     const afb = filterBar($('#afbox'), [
-      { key: 'level', label: 'Level', all: 'Any level', options: [['1', 'District Managers'], ['2', 'Business Agents'], ['3', 'Sales Partners']] },
+      { key: 'level', label: 'Level', all: 'Any level', options: [['1', 'Business Development Managers'], ['2', 'Team Leaders'], ['3', 'Sales Partners']] },
       { key: 'sales', label: 'Sales', all: 'Any', options: [['yes', 'Has sales'], ['no', 'No sales yet']] },
       { key: 'balance', label: 'Balance', all: 'Any', options: [['owed', 'Has a balance to pay'], ['zero', 'Nothing to pay']] },
       { key: 'joined', label: 'Joined', type: 'date' },
@@ -1939,7 +1940,7 @@
       }
     });
 
-    // Only District Managers (team leaders) are listed. A leader shows when they, or anyone in their team, match
+    // Only Business Development Managers (team leaders) are listed. A leader shows when they, or anyone in their team, match
     // the filter/search; matching team members appear as buttons that open their own profile.
     function render() {
       renderReqs();
@@ -1954,7 +1955,7 @@
       const teamHas = (r, f) => statusOk(r, f) || teamOf.get(r.id).some((a) => statusOk(a, f));
       $('#chips').innerHTML = [['', 'All'], ['pending', 'Waiting approval'], ['active', 'Active'], ['suspended', 'Suspended']]
         .map(([k, l]) => `<button class="chip ${filter === k ? 'active' : ''}" data-f="${k}">${l} <span class="count">${roots.filter((r) => teamHas(r, k)).length}</span></button>`).join('');
-      $('#lvChips').innerHTML = [['', 'All levels', list.length], ['1', 'District Managers', list.filter((a) => a.level === 1).length], ['2', 'Business Agents', list.filter((a) => a.level === 2).length], ['3', 'Sales Partners', list.filter((a) => a.level === 3).length]]
+      $('#lvChips').innerHTML = [['', 'All levels', list.length], ['1', 'Business Development Managers', list.filter((a) => a.level === 1).length], ['2', 'Team Leaders', list.filter((a) => a.level === 2).length], ['3', 'Sales Partners', list.filter((a) => a.level === 3).length]]
         .map(([k, l, n]) => `<button type="button" class="chip ${af.level === k ? 'active' : ''}" data-lv="${k}">${k ? `<i class="lv-dot lv-${k}"></i>` : ''}${l} <span class="count">${n}</span></button>`).join('');
       // District list with how many agents (any level) are in each; districts with nobody yet come last.
       const perDist = new Map();
@@ -1995,7 +1996,7 @@
         return;
       }
 
-      $('#modeNote').textContent = 'District Managers. Open one to see their team; people in a team who match your search or filters show under their leader.';
+      $('#modeNote').textContent = 'Managers and their teams. Open one to see the team; people in a team who match your search or filters show under their leader.';
       const rows = [];
       const anyFilter = s || filter || dist || extraOn();
       for (const r of roots) {
@@ -2022,11 +2023,11 @@
         const n2 = team.filter((a) => a.level === 2).length;
         const n3 = team.filter((a) => a.level === 3).length;
         return `<b>${team.length}</b> ${team.length === 1 ? 'person' : 'people'}
-          <div class="lvl-mini">${n2 ? `<span class="kind kind-2 sm">${n2} ${n2 === 1 ? 'Business Agent' : 'Business Agents'}</span>` : ''}${n3 ? `<span class="kind kind-3 sm">${n3} ${n3 === 1 ? 'Sales Partner' : 'Sales Partners'}</span>` : ''}</div>
+          <div class="lvl-mini">${n2 ? `<span class="kind kind-2 sm">${n2} ${n2 === 1 ? 'Team Leader' : 'Team Leaders'}</span>` : ''}${n3 ? `<span class="kind kind-3 sm">${n3} ${n3 === 1 ? 'Sales Partner' : 'Sales Partners'}</span>` : ''}</div>
           <div class="small muted">${money(team.reduce((t, a) => t + a.sales, 0))} team sales</div>`;
       };
 
-      $('#list').innerHTML = `<div class="table-wrap d-only"><table class="t"><thead><tr><th>Team leader</th><th>Code</th><th>Team</th><th class="num">Own sales</th><th class="num">Earned</th><th class="num">Balance</th><th>Status</th><th></th></tr></thead><tbody>
+      $('#list').innerHTML = `<div class="table-wrap d-only"><table class="t"><thead><tr><th>Manager</th><th>Code</th><th>Team</th><th class="num">Own sales</th><th class="num">Earned</th><th class="num">Balance</th><th>Status</th><th></th></tr></thead><tbody>
         ${rows.map(({ r, team, hits }) => `<tr class="clickable" data-manage="${r.id}"><td><div class="row" style="align-items:flex-start"><div class="avatar lv-1">${esc(TN.initials(r.name))}</div><div><b>${esc(r.name)}</b>
           ${distTag(r)}<div class="small muted">${esc(r.phone)}${r.city ? ` &middot; ${esc(r.city)}` : ''}</div>${hitChips(hits)}</div></div></td>
           <td><span class="code-pill" style="font-size:12px;padding:3px 8px">${esc(r.agent_code)}</span>${r.commission_rate != null ? `<div class="small muted" style="margin-top:4px">${r.commission_rate}% on all</div>` : ''}${r.overrides ? `<div class="small muted">${r.overrides} custom plan${r.overrides === 1 ? '' : 's'}</div>` : ''}</td>
@@ -2240,7 +2241,7 @@
     const m = TN.modal({
       title: 'Add agent',
       body: `<div class="form-grid">
-        ${field('Team / Role', `<select class="select" id="apar"><option value="">District Manager (one for each district)</option>${uplines.map((a) => `<option value="${a.id}">${LEVEL_NAME[a.level + 1]} under ${esc(a.name)} (${a.team_size}/${a.team_limit})</option>`).join('')}</select>`)}
+        ${field('Team / Role', `<select class="select" id="apar"><option value="">Business Development Manager, own team</option>${uplines.map((a) => `<option value="${a.id}">${LEVEL_NAME[a.level + 1]} under ${esc(a.name)} (${a.team_size}/${a.team_limit})</option>`).join('')}</select>`)}
         <div class="grid-2">${field('Full name', '<input class="input" id="an">')}${field('Mobile number', '<input class="input" id="ap" type="tel">')}</div>
         ${field('Email', '<input class="input" id="ae" type="email" autocomplete="off">', '(they sign in with it)')}
         <div class="grid-2">${field('District', `<select class="select" id="ad">${districtOptions('')}</select>`)}${field('City / town', '<input class="input" id="ac">')}</div>
@@ -2277,8 +2278,8 @@
 
   // The three kinds of agent. Level decides where they sit in a team.
   const KIND = {
-    1: { name: LEVEL_NAME[1], hint: 'Level 1', ic: 'crown', many: 'District Managers' },
-    2: { name: LEVEL_NAME[2], hint: 'Level 2', ic: 'users', many: 'Business Agents' },
+    1: { name: LEVEL_NAME[1], hint: 'Level 1', ic: 'crown', many: 'Business Development Managers' },
+    2: { name: LEVEL_NAME[2], hint: 'Level 2', ic: 'users', many: 'Team Leaders' },
     3: { name: LEVEL_NAME[3], hint: 'Level 3', ic: 'user', many: 'Sales Partners' },
   };
   const kindName = (lvl) => (KIND[lvl] || KIND[1]).name;
@@ -2312,9 +2313,9 @@
     const byDepth = [1, 2].map((d) => below.filter((x) => x.depth === d).length);
     const levelSplit = [byDepth[0] ? `${byDepth[0]} ${KIND[lvl + 1].many}` : '', byDepth[1] ? `${byDepth[1]} ${KIND[lvl + 2].many}` : ''].filter(Boolean).join(' · ');
 
-    // Where this agent sits: District Manager > Business Agent > Sales Partner, with their own step lit up.
+    // Where this agent sits: Business Development Manager > Team Leader > Sales Partner, with their own step lit up.
     const ladder = `<div class="ap-ladder" aria-label="Agent level">${[1, 2, 3].map((n) => `<div class="step ${n === lvl ? 'on' : n < lvl ? 'past' : ''}">
-        <span class="dot">${n}</span><div><b>${kindName(n)}</b><small>${n === 1 ? 'Up to ' + (Number(settings.team_limit_l1) || 10) + ' Business Agents' : n === 2 ? 'Up to ' + (Number(settings.team_limit_l2) || 5) + ' Sales Partners' : 'No team'}</small></div></div>`).join('')}</div>`;
+        <span class="dot">${n}</span><div><b>${kindName(n)}</b><small>${n === 1 ? 'Up to ' + (Number(settings.team_limit_l1) || 10) + ' Team Leaders' : n === 2 ? 'Up to ' + (Number(settings.team_limit_l2) || 5) + ' Sales Partners' : 'No team'}</small></div></div>`).join('')}</div>`;
 
     const head = `<div class="ap-head lvl-${lvl}">
         <div class="ap-top">
@@ -2371,7 +2372,7 @@
                 ${dl('Email', esc(a.email))}${dl('Phone', esc(a.phone) || '<span class="muted">Not set</span>')}
                 ${dl('District', esc(a.district) || '<span class="muted">Not set</span>')}${dl('City / town', esc(a.city) || '<span class="muted">Not set</span>')}
                 ${dl('Status', TN.statusPill(a.status))}
-                ${dl('Team leader', parent ? esc(parent.name) : '<span class="muted">None (top of team)</span>')}${dl('Team size', a.team_limit ? `${a.team_size} of ${a.team_limit} direct` : '<span class="muted">Cannot add subs</span>')}
+                ${dl('Leader', parent ? esc(parent.name) : '<span class="muted">None (top of team)</span>')}${dl('Team size', a.team_limit ? `${a.team_size} of ${a.team_limit} direct` : '<span class="muted">Cannot add subs</span>')}
               </dl>
               ${a.bank_details ? `<div class="notice" style="margin-top:12px;padding:10px 12px;white-space:pre-line">${icon('bank', 'sm')}<div><b>Bank details</b><br>${esc(a.bank_details)}</div></div>` : ''}
             </div>
@@ -2858,7 +2859,7 @@
     };
     const empty = (ic, title, text) => `<div class="empty card"><div class="ei">${icon(ic, 'lg')}</div><b>${title}</b>${text}</div>`;
     const who = (a) => `<b>${esc(a.name)}</b><div class="small muted">${esc(a.agent_code)}${a.district ? ` &middot; ${esc(a.district)}` : ''}</div>`;
-    const ROLE = { seller: 'seller', parent: 'team leader', grandparent: 'top leader' };
+    const ROLE = { seller: 'seller', parent: 'direct leader', grandparent: 'top leader' };
     let shown = [];
     const draw = {
       pay() {
@@ -3151,10 +3152,10 @@
         ${field('Bank details for customers', `<textarea class="textarea" name="bank_details" placeholder="Account name&#10;Bank and branch&#10;Account number">${esc(s.bank_details)}</textarea>`, '(shown at checkout and on the order page)')}
         <div class="card" style="padding:16px"><h3 style="margin-bottom:6px">Agent teams</h3>
           <p class="small muted" style="margin:0 0 12px">When somebody in a team sells, part of their commission goes up to the agents above them. The customer price and your cost do not change.</p>
-          <div class="grid-2">${field('Team leader gets', `<input class="input" name="team_parent_pct" type="number" min="0" max="90" step="0.5" value="${esc(s.team_parent_pct)}">`, '(% of the seller\'s commission)')}
+          <div class="grid-2">${field('Direct leader gets', `<input class="input" name="team_parent_pct" type="number" min="0" max="90" step="0.5" value="${esc(s.team_parent_pct)}">`, '(% of the seller\'s commission)')}
             ${field('Top leader gets', `<input class="input" name="team_grand_pct" type="number" min="0" max="90" step="0.5" value="${esc(s.team_grand_pct)}">`, '(% when a Sales Partner sells)')}</div>
-          <div class="grid-2" style="margin-top:12px">${field('Business Agents per District Manager', `<input class="input" name="team_limit_l1" type="number" min="0" value="${esc(s.team_limit_l1)}">`)}
-            ${field('Sales Partners per Business Agent', `<input class="input" name="team_limit_l2" type="number" min="0" value="${esc(s.team_limit_l2)}">`)}</div>
+          <div class="grid-2" style="margin-top:12px">${field('Team Leaders per Business Development Manager', `<input class="input" name="team_limit_l1" type="number" min="0" value="${esc(s.team_limit_l1)}">`)}
+            ${field('Sales Partners per Team Leader', `<input class="input" name="team_limit_l2" type="number" min="0" value="${esc(s.team_limit_l2)}">`)}</div>
           <p class="small muted" style="margin:10px 0 0" id="teamEx"></p></div>
         <div class="card" style="padding:16px"><h3 style="margin-bottom:6px">Commission and payouts</h3>
           <p class="small muted" style="margin:0 0 12px">Commission is pending when the customer pays. It is approved after the delivery, when the time for refunds is over.</p>
@@ -3354,7 +3355,7 @@
       const c = 1000;
       const r = (pct) => money(Math.round((c * pct) / 100));
       $('#teamEx').innerHTML = p1 + p2 > 90 ? '<span style="color:var(--bad)">The two shares together can be at most 90%.</span>'
-        : `Example, a sale with ${money(c)} commission:<br>&bull; Business Agent sells: seller ${r(100 - p1)}, their leader ${r(p1)}.<br>&bull; Sales Partner sells: seller ${r(100 - p1 - p2)}, their leader ${r(p1)}, top leader ${r(p2)}.`;
+        : `Example, a sale with ${money(c)} commission:<br>&bull; Team Leader sells: seller ${r(100 - p1)}, their leader ${r(p1)}.<br>&bull; Sales Partner sells: seller ${r(100 - p1 - p2)}, their leader ${r(p1)}, top leader ${r(p2)}.`;
     };
     $('#sf').addEventListener('input', teamExample);
     teamExample();

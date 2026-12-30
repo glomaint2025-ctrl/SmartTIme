@@ -3,7 +3,7 @@
 (function () {
   'use strict';
   const { icon, esc, $, api, toast, money } = TN;
-  const LEVEL = { 1: 'District Manager', 2: 'Business Agent', 3: 'Sales Partner' };
+  const LEVEL = { 1: 'Business Development Manager', 2: 'Team Leader', 3: 'Sales Partner' };
   const STATUS = { active: '', pending: 'waiting for approval', suspended: 'suspended' };
   const row = (tone, ic, title, lines, end = '') => `<div class="sec-row"><span class="sec-ic ${tone}">${icon(ic)}</span><div><b>${title}</b>${lines.map((l) => `<small>${l}</small>`).join('')}</div>${end}</div>`;
 

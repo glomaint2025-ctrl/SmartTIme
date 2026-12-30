@@ -2529,7 +2529,7 @@ html:is([lang="si"], [lang="ta"]) :is(h1, h2, h3, h4) { line-height: 1.35; }
 .legal ul { margin: 0 0 10px; padding-left: 22px; list-style: disc; }
 
 /* Admin: district network */
-#page, .ds-grid { --ds-vacant: #c9d1dc; --ds-pending: #ee9a35; --ds-agents: #a8c5f5; --ds-active: #2563d9; --ds-full: #1c8f55; }
+#page, .ds-grid { --ds-vacant: #c9d1dc; --ds-pending: #ee9a35; --ds-few: #9cc3f7; --ds-more: #1d55c4; --ds-many: #1c8f55; }
 .ds-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-bottom: 16px; }
 @media (max-width: 560px) { .ds-stats > :last-child:nth-child(odd) { grid-column: 1 / -1; } }
 .ds-of { font-size: .55em; font-weight: 600; color: var(--ink-3); }
@@ -2542,9 +2542,9 @@ html:is([lang="si"], [lang="ta"]) :is(h1, h2, h3, h4) { line-height: 1.35; }
 .ds-map path:hover { opacity: .82; } .ds-map path.dim { opacity: .22; }
 .ds-map path:focus-visible { stroke: var(--ink); stroke-width: 3; outline: none; }
 .ds-map text { font-size: 11px; font-weight: 600; text-anchor: middle; pointer-events: none; fill: #14213a; }
-.ds-map text.on-active, .ds-map text.on-full { fill: #fff; }
+.ds-map text.on-more, .ds-map text.on-many { fill: #fff; } .ds-count { font-size: 13px; font-weight: 800; }
 .ds-vacant { fill: var(--ds-vacant); background: var(--ds-vacant); } .ds-pending { fill: var(--ds-pending); background: var(--ds-pending); }
-.ds-agents { fill: var(--ds-agents); background: var(--ds-agents); } .ds-active { fill: var(--ds-active); background: var(--ds-active); } .ds-full { fill: var(--ds-full); background: var(--ds-full); }
+.ds-few { fill: var(--ds-few); background: var(--ds-few); } .ds-more { fill: var(--ds-more); background: var(--ds-more); } .ds-many { fill: var(--ds-many); background: var(--ds-many); }
 .ds-key { display: flex; flex-wrap: wrap; gap: 8px 16px; margin-top: 14px; }
 .ds-pill { display: inline-flex; align-items: center; gap: 7px; font-size: 13px; white-space: nowrap; } .ds-pill i { width: 11px; height: 11px; border-radius: 50%; flex: none; }
 .ds-row { display: flex; align-items: center; gap: 12px; width: 100%; padding: 11px 8px; border: 0; border-top: 1px solid var(--line); background: none; color: var(--ink); text-align: left; cursor: pointer; font: inherit; }
@@ -2552,7 +2552,6 @@ html:is([lang="si"], [lang="ta"]) :is(h1, h2, h3, h4) { line-height: 1.35; }
 .ds-who { flex: 1; min-width: 0; } .ds-who b, .ds-who small, .ds-num b, .ds-num small { display: block; } .ds-who b { overflow-wrap: anywhere; }
 .ds-who small, .ds-num small { color: var(--ink-3); font-size: 12px; } .ds-num { width: 52px; text-align: right; font-variant-numeric: tabular-nums; } .ds-num.wide { width: 96px; }
 .ds-warn { display: flex; gap: 10px; align-items: flex-start; width: 100%; margin: 0 0 12px; padding: 11px 13px; border: 0; border-radius: 12px; background: var(--warn-soft); color: var(--ink); font: inherit; font-size: 14px; text-align: left; } button.ds-warn { cursor: pointer; }
-.ds-bar { display: grid; grid-template-columns: 1fr auto; gap: 5px 10px; margin-bottom: 12px; font-size: 14px; } .ds-bar i { grid-column: 1 / -1; height: 7px; border-radius: 4px; background: var(--surface-2); overflow: hidden; } .ds-bar u { display: block; height: 100%; background: var(--ds-active); border-radius: 4px; }
 .ds-facts { display: flex; flex-wrap: wrap; gap: 12px 28px; margin: 18px 0; } .ds-facts dt { color: var(--ink-3); font-size: 13px; } .ds-facts dd { margin: 0; font-size: 18px; font-weight: 700; } .ds-late { font-size: 13px; font-weight: 600; color: var(--bad); }
 #dsSide h4 { margin: 20px 0 6px; font-size: 15px; }
 .ds-person { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px 0; border-top: 1px solid var(--line); }
