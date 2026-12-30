@@ -8,6 +8,9 @@
   const ROLE = { 1: 'District Manager', 2: 'Business Agent', 3: 'Sales Partner' };
   const pill = (state) => `<span class="ds-pill"><i class="ds-${state}"></i>${STATE[state]}</span>`;
   const plural = (n, one, more) => `${n} ${n === 1 ? one : more}`;
+  // Monthly and yearly plans that run now. The sales dates do not change them.
+
+  const running = (x) => `${plural(x.plans, 'plan', 'plans')}, ${money(x.monthly)} a month`;
 
   TN.districts = function ({ shell, dateSpan, datePresets, openAgent, approve }) {
     async function view(el) {
@@ -45,9 +48,11 @@
       }
       function drawStats() {
         const sum = (k) => data.districts.reduce((t, d) => t + d[k], 0);
+        const rest = data.unknown.plans + data.direct;
         const withManager = data.districts.filter((d) => d.managers).length;
         $('#dsStats').innerHTML = [['pin', 'Districts with a manager', withManager, 25], ['users', 'Business Agents', sum('agents'), 25 * data.cap.agents], ['users', 'Sales Partners', sum('partners'), 25 * data.cap.partners], ['clock', 'Applications waiting', sum('pending') + data.unknown.pending, 0]]
-          .map(([ic, label, n, of]) => TN.statCard({ label, ic, value: `${n}${of ? ` <span class="ds-of">/ ${of.toLocaleString('en-US')}</span>` : ''}` })).join('');
+          .map(([ic, label, n, of]) => TN.statCard({ label, ic, value: `${n}${of ? ` <span class="ds-of">/ ${of.toLocaleString('en-US')}</span>` : ''}` })).join('')
+          + TN.statCard({ label: 'Income every month', ic: 'refresh', value: money(sum('monthly')), sub: `${plural(sum('plans'), 'running plan', 'running plans')}${rest ? `, ${rest} more outside the districts` : ''}` });
       }
       function drawList() {
         const rows = data.districts.filter((d) => !state || d.state === state);
@@ -55,7 +60,7 @@
         const lost = u.managers + u.agents + u.partners + u.pending + u.suspended;
         $('#dsSide').innerHTML = `<div class="card-title"><h3>Districts <span class="count">${rows.length}</span></h3></div>
           ${lost ? `<button type="button" class="ds-warn" data-open="none">${icon('pin', 'sm')}<span>${plural(lost, 'agent has', 'agents have')} no district, so the map does not count them.</span></button>` : ''}
-          ${rows.length ? `<div class="ds-list">${rows.map((d) => `<button type="button" class="ds-row" data-open="${esc(d.name)}"><span class="ds-who"><b>${esc(d.name)}</b><small>${d.managers > 1 ? `${d.managers} managers, only 1 allowed` : d.managers ? esc(d.manager[0].name) : 'No manager'}</small></span>
+          ${rows.length ? `<div class="ds-list">${rows.map((d) => `<button type="button" class="ds-row" data-open="${esc(d.name)}"><span class="ds-who"><b>${esc(d.name)}</b><small>${d.managers > 1 ? `${d.managers} managers, only 1 allowed` : d.managers ? esc(d.manager[0].name) : 'No manager'}</small>${d.plans ? `<small>${running(d)}</small>` : ''}</span>
             <span class="ds-num"><b>${d.agents}</b><small>agents</small></span><span class="ds-num"><b>${d.partners}</b><small>partners</small></span>
             <span class="ds-num wide"><b>${money(d.sales)}</b><small>sales</small></span>${pill(d.state)}</button>`).join('')}</div>` : '<p class="muted">No district has this status.</p>'}`;
       }
@@ -69,7 +74,7 @@
         const person = (p) => {
           const outside = p.parent && p.parent_district !== p.district ? ` (${p.parent_district || 'no district'})` : '';
           return `<div class="ds-person"><button type="button" class="ds-link" data-code="${esc(p.agent_code)}"><span class="avatar lv-${p.level}">${esc(TN.initials(p.name))}</span>
-              <span class="ds-who"><b>${esc(p.name)}</b><small>${ROLE[p.level] || 'Agent'}${p.parent ? ` · under ${esc(p.parent)}${esc(outside)}` : ''}</small></span></button>
+              <span class="ds-who"><b>${esc(p.name)}</b><small>${ROLE[p.level] || 'Agent'}${p.parent ? ` · under ${esc(p.parent)}${esc(outside)}` : ''}</small>${p.plans ? `<small>${running(p)}</small>` : ''}</span></button>
             <span class="ds-num wide"><b>${money(p.sales)}</b><small>${plural(p.orders, 'order', 'orders')}</small></span>
             ${p.status === 'suspended' ? '<span class="badge bad">Suspended</span>' : ''}
             ${name !== 'none' && p.status === 'active' && p.level > 1 && d.managers < 2 ? `<button type="button" class="btn sm ghost" data-manager="${p.id}">Make manager</button>` : ''}
@@ -80,7 +85,8 @@
           ${name === 'none' ? '<p class="muted">Open each person and choose their district.</p>' : `
           ${d.managers > 1 ? `<p class="ds-warn">${icon('users', 'sm')}<span>${d.managers} people are managers here, and only 1 is allowed. Keep one, and put the others under a leader.</span></p>` : ''}
           ${bar('District Manager', d.managers, 1)}${bar('Business Agents', d.agents, d.cap.agents)}${bar('Sales Partners', d.partners, d.cap.partners)}`}
-          <dl class="ds-facts"><div><dt>Sales</dt><dd>${money(d.sales)}</dd></div><div><dt>Paid orders</dt><dd>${d.orders}</dd></div><div><dt>Commission to pay</dt><dd>${money(d.owed)}</dd></div></dl>
+          <dl class="ds-facts"><div><dt>Sales</dt><dd>${money(d.sales)}</dd></div><div><dt>Paid orders</dt><dd>${d.orders}</dd></div><div><dt>Commission to pay</dt><dd>${money(d.owed)}</dd></div>
+            <div><dt>Running plans</dt><dd>${d.plans}${d.late ? ` <small class="ds-late">${d.late} overdue</small>` : ''}</dd></div><div><dt>Income every month</dt><dd>${money(d.monthly)}</dd></div></dl>
           ${waiting.length ? `<h4>Applications <span class="count">${waiting.length}</span></h4>${waiting.map((p) => `<div class="ds-person"><span class="avatar lv-${p.level}">${esc(TN.initials(p.name))}</span>
             <span class="ds-who"><b>${esc(p.name)}</b><small>${p.parent ? `Asked by ${esc(p.parent)}` : p.want_level ? `Wants to be a ${ROLE[p.want_level]}` : 'Applied on the site'} · ${TN.timeAgo(p.created_at)}</small></span><button type="button" class="btn sm primary" data-approve="${p.id}">Approve</button></div>`).join('')}` : ''}
           <h4>Team <span class="count">${team.length}</span></h4>${team.length ? team.map(person).join('') : '<p class="muted">Nobody here yet.</p>'}`;

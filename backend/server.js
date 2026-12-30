@@ -2598,33 +2598,40 @@ route('PUT', '/api/admin/agents/:id', { role: 'admin' }, async ({ body, params, 
 // agents = people who sell but no manager, vacant = nobody.
 const districtState = (d, cap) => (d.managers ? (d.agents >= cap.agents && d.partners >= cap.partners ? 'full' : 'active') : d.pending ? 'pending' : d.agents + d.partners ? 'agents' : 'vacant');
 // Sales are paid orders of agents in that district, in the chosen dates. Commission to pay is everything earned and not paid yet.
+// Plans are the monthly and yearly plans that run now, whatever the dates; monthly = what they bring in a month (a yearly plan counts as one twelfth, as in Reports).
 async function districtData(query) {
   const [from, to] = ['from', 'to'].map((k) => (isDay(query.get(k)) ? query.get(k) : ''));
-  const [people, ts, sales] = await Promise.all([
+  await tx(() => startPlans());
+  const [people, ts, sales, running] = await Promise.all([
     db.prepare(`SELECT u.id, u.name, u.agent_code, u.level, u.status, u.district, u.created_at, u.parent_id, u.want_level, p.name parent, p.district parent_district
       FROM users u LEFT JOIN users p ON p.id = u.parent_id WHERE u.role = 'agent' ORDER BY u.level, u.name`).all(),
     teamSettings(),
     db.prepare(`SELECT o.agent_id id, COUNT(*) n, SUM(${REV}) s FROM orders o WHERE ${PAID} AND o.agent_id IS NOT NULL
       AND (? = '' OR substr(o.created_at, 1, 10) >= ?) AND (? = '' OR substr(o.created_at, 1, 10) <= ?) GROUP BY o.agent_id`).all(from, from, to, to),
+    db.prepare(`SELECT seller_id id, COUNT(*) n, COUNT(*) FILTER (WHERE next_at < ?) late, SUM(price / (CASE billing WHEN 'year' THEN 12.0 ELSE 1.0 END))::float8 m
+      FROM subs WHERE status = 'active' GROUP BY seller_id`).all(localNow().slice(0, 10)),
   ]);
   const money = await agentStatsMany(people.map((x) => x.id));
   const S = new Map(sales.map((x) => [x.id, x]));
+  const R = new Map(running.map((x) => [x.id, x]));
   const cap = { agents: ts.l1, partners: ts.l1 * ts.l2 };
-  for (const x of people) Object.assign(x, { orders: S.get(x.id)?.n || 0, sales: S.get(x.id)?.s || 0, owed: Math.max(0, money.get(x.id)?.balance || 0) });
+  for (const x of people) Object.assign(x, { orders: S.get(x.id)?.n || 0, sales: S.get(x.id)?.s || 0, owed: Math.max(0, money.get(x.id)?.balance || 0),
+    plans: R.get(x.id)?.n || 0, late: R.get(x.id)?.late || 0, monthly: R.get(x.id)?.m || 0 });
   const districts = [...DISTRICTS, ''].map((name) => {
     const all = people.filter((x) => (x.district || '') === name);
     const on = (level) => all.filter((x) => x.level === level && x.status === 'active').length;
     const sum = (k) => all.reduce((t, x) => t + x[k], 0);
     const managers = all.filter((x) => x.level === 1 && x.status === 'active').map((x) => ({ id: x.id, name: x.name, code: x.agent_code }));
     const d = { name, managers: managers.length, manager: managers, agents: on(2), partners: on(3), pending: all.filter((x) => x.status === 'pending').length,
-      suspended: all.filter((x) => x.status === 'suspended').length, orders: sum('orders'), sales: sum('sales'), owed: sum('owed') };
+      suspended: all.filter((x) => x.status === 'suspended').length, orders: sum('orders'), sales: sum('sales'), owed: sum('owed'), plans: sum('plans'), late: sum('late'), monthly: Math.round(sum('monthly')) };
     return { ...d, state: name ? districtState(d, cap) : '' };
   });
-  return { people, cap, districts };
+  for (const x of people) x.monthly = Math.round(x.monthly);
+  return { people, cap, districts, direct: R.get(null)?.n || 0 }; // direct = running plans that no agent sold
 }
 route('GET', '/api/admin/districts', { role: 'admin' }, async ({ query }) => {
-  const { cap, districts } = await districtData(query);
-  return { cap, districts: districts.filter((d) => d.name), unknown: districts.find((d) => !d.name) };
+  const { cap, districts, direct } = await districtData(query);
+  return { cap, direct, districts: districts.filter((d) => d.name), unknown: districts.find((d) => !d.name) };
 });
 route('GET', '/api/admin/districts/:name', { role: 'admin' }, async ({ params, query }) => {
   const name = params.name === 'none' ? '' : cleanDistrict(decodeURIComponent(params.name));

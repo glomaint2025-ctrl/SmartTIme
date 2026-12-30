@@ -2531,6 +2531,7 @@ html:is([lang="si"], [lang="ta"]) :is(h1, h2, h3, h4) { line-height: 1.35; }
 /* Admin: district network */
 #page, .ds-grid { --ds-vacant: #c9d1dc; --ds-pending: #ee9a35; --ds-agents: #a8c5f5; --ds-active: #2563d9; --ds-full: #1c8f55; }
 .ds-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-bottom: 16px; }
+@media (max-width: 560px) { .ds-stats > :last-child:nth-child(odd) { grid-column: 1 / -1; } }
 .ds-of { font-size: .55em; font-weight: 600; color: var(--ink-3); }
 .ds-filters { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 16px; } .ds-filters label { flex: 1 1 150px; max-width: 240px; }
 .ds-grid { display: grid; gap: 16px; align-items: start; } .ds-grid > * { min-width: 0; }
@@ -2552,7 +2553,7 @@ html:is([lang="si"], [lang="ta"]) :is(h1, h2, h3, h4) { line-height: 1.35; }
 .ds-who small, .ds-num small { color: var(--ink-3); font-size: 12px; } .ds-num { width: 52px; text-align: right; font-variant-numeric: tabular-nums; } .ds-num.wide { width: 96px; }
 .ds-warn { display: flex; gap: 10px; align-items: flex-start; width: 100%; margin: 0 0 12px; padding: 11px 13px; border: 0; border-radius: 12px; background: var(--warn-soft); color: var(--ink); font: inherit; font-size: 14px; text-align: left; } button.ds-warn { cursor: pointer; }
 .ds-bar { display: grid; grid-template-columns: 1fr auto; gap: 5px 10px; margin-bottom: 12px; font-size: 14px; } .ds-bar i { grid-column: 1 / -1; height: 7px; border-radius: 4px; background: var(--surface-2); overflow: hidden; } .ds-bar u { display: block; height: 100%; background: var(--ds-active); border-radius: 4px; }
-.ds-facts { display: flex; flex-wrap: wrap; gap: 12px 28px; margin: 18px 0; } .ds-facts dt { color: var(--ink-3); font-size: 13px; } .ds-facts dd { margin: 0; font-size: 18px; font-weight: 700; }
+.ds-facts { display: flex; flex-wrap: wrap; gap: 12px 28px; margin: 18px 0; } .ds-facts dt { color: var(--ink-3); font-size: 13px; } .ds-facts dd { margin: 0; font-size: 18px; font-weight: 700; } .ds-late { font-size: 13px; font-weight: 600; color: var(--bad); }
 #dsSide h4 { margin: 20px 0 6px; font-size: 15px; }
 .ds-person { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px 0; border-top: 1px solid var(--line); }
 .ds-link { display: flex; align-items: center; gap: 12px; flex: 1 1 200px; min-width: 0; padding: 0; border: 0; background: none; color: var(--ink); text-align: left; font: inherit; cursor: pointer; } .ds-link:hover b { text-decoration: underline; }
