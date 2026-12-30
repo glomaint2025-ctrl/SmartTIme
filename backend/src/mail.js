@@ -47,6 +47,7 @@ async function signedBy() {
 }
 const SIGN = '<!--signed-->'; // where layout() leaves room for it
 
+const hooks = { failed: null }; // called with the reason when Gmail does not take an email (set in server.js)
 // Send one email. Never throws: returns { sent: true } or { sent: false, error }.
 async function sendMail({ to, subject, text, html, fromName = 'Store', attachments }) {
   const st = mailStatus();
@@ -70,6 +71,7 @@ async function sendMail({ to, subject, text, html, fromName = 'Store', attachmen
     const msg = /Invalid login|BadCredentials|535/i.test(e.message) ? 'Gmail did not accept the address or App password'
       : /timeout|ETIMEDOUT|ECONNREFUSED|ENOTFOUND/i.test(e.message) ? 'Could not reach Gmail. Try again later'
         : 'The email could not be sent';
+    if (hooks.failed) await hooks.failed(msg);
     return { sent: false, error: msg };
   }
 }
@@ -95,4 +97,4 @@ const button = (href, label, showLink = true) => `<p style="margin:18px 0"><a hr
 // [[name, value]] in a box, one under the other.
 const details = (rows) => `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f3f4f6;border-radius:12px;padding:8px 16px;margin:0 0 6px">${rows.map(([k, v]) => `<tr><td style="padding:8px 0"><span style="font-size:12px;color:#6b7280">${esc(k)}</span><br><b style="font-size:16px;word-break:break-all">${esc(v)}</b></td></tr>`).join('')}</table>`;
 
-module.exports = { mailStatus, signedBy, siteUrl, sendMail, layout, p, button, details, esc };
+module.exports = { hooks, mailStatus, signedBy, siteUrl, sendMail, layout, p, button, details, esc };

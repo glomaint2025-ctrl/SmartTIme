@@ -24,6 +24,7 @@ const REASONS = {
   2010: 'The Dialog package cannot be used for this', 2012: 'Dialog does not know the sender name "{from}". In Vercel, set DIALOG_ESMS_MASK to an approved name from your Dialog eSMS account, with the same capital letters, then redeploy',
 };
 
+const hooks = { failed: null }; // called with the reason when Dialog does not take an SMS (set in server.js)
 // Send one SMS to a Sri Lankan mobile (9 digits, like 771234567). Never throws: { sent: true } or { sent: false, error }.
 // The key is part of the address, so the address is never written to the log.
 async function sendSms(mobile, text) {
@@ -40,9 +41,12 @@ async function sendSms(mobile, text) {
     const code = (await r.text()).trim().replace(/^"|"$/g, '');
     if (r.ok && code === '1') return { sent: true };
     console.error('SMS not sent. Dialog answered', r.status, /^\d{1,6}$/.test(code) ? code : '(not a code)');
-    return { sent: false, error: (REASONS[code] || '').replace('{from}', st.from) || `Dialog could not send the SMS${/^\d{1,6}$/.test(code) ? ` (code ${code})` : ''}` };
+    const error = (REASONS[code] || '').replace('{from}', st.from) || `Dialog could not send the SMS${/^\d{1,6}$/.test(code) ? ` (code ${code})` : ''}`;
+    if (hooks.failed) await hooks.failed(error);
+    return { sent: false, error };
   } catch (e) {
     console.error('SMS not sent:', e.name);
+    if (hooks.failed) await hooks.failed('Could not reach Dialog');
     return { sent: false, error: 'Could not reach Dialog. Try again later' };
   }
 }
@@ -57,4 +61,4 @@ function parts(t) {
 // The same message written in several ways, the best one first: the first that costs the fewest SMS.
 const cheapest = (ways) => { const least = Math.min(...ways.map(parts)); return ways.find((t) => parts(t) === least); };
 
-module.exports = { smsStatus, sendSms, plain, parts, cheapest };
+module.exports = { hooks, smsStatus, sendSms, plain, parts, cheapest };

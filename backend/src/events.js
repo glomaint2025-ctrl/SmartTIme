@@ -294,7 +294,7 @@ module.exports = (kit) => {
         await saveEvent(link, e, raw, x);
         return x;
       }) || await run(link, e).then(async (x) => { await saveEvent(link, e, raw, x); return x; });
-      if (link.mode === 'live' && r.status === 'done' && !r.duplicate) await retry(link).catch((x) => console.error('Waiting events:', x.message));
+      if (link.mode === 'live' && r.status === 'done' && !r.duplicate) await retry(link).catch((x) => { console.error('Waiting events:', x.message); return kit.problem(x, link.name); });
       return answer(link, r);
     } catch (x) {
       const status = x.status || 500;

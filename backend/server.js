@@ -14,6 +14,7 @@ const extEvents = require('./src/events');
 const remind = require('./src/remind');
 const reports = require('./src/reports');
 const backup = require('./src/backup');
+const problems = require('./src/problems');
 const mail = require('./src/mail');
 const sms = require('./src/sms');
 const robot = require('./src/robot');
@@ -111,7 +112,7 @@ function route(method, pattern, opts, handler) {
   if (typeof opts === 'function') { handler = opts; opts = {}; }
   const keys = [];
   const re = new RegExp('^' + pattern.replace(/:(\w+)/g, (_, k) => { keys.push(k); return '([^/]+)'; }) + '/?$');
-  routes.push({ method, re, keys, handler, role: opts.role, raw: opts.raw, bodyLimit: opts.bodyLimit || 64 * 1024 });
+  routes.push({ method, pattern, re, keys, handler, role: opts.role, raw: opts.raw, bodyLimit: opts.bodyLimit || 64 * 1024 });
 }
 
 // ---------------------------------------------------------------- auth
@@ -1134,6 +1135,7 @@ async function orderEmail(orderId, kind, back = 0, nextDay = '') {
     return await mail.sendMail({ to: o.email, fromName: store, subject: `${T.subject} | ${store}`, text: T.text, html: mail.layout(store, T.title, T.html) });
   } catch (e) {
     console.error('Order email failed:', e.message);
+    await problems.note('job', { error: e, where: 'Email to a customer' });
     return { sent: false, error: 'The email could not be sent' };
   }
 }
@@ -1150,6 +1152,7 @@ async function orderSms(orderId) {
     return await sms.sendSms(mobile, await smsLetter(`${said}\n${link}`, `${said}\n${noHttps(link)}`));
   } catch (e) {
     console.error('Order SMS failed:', e.message);
+    await problems.note('job', { error: e, where: 'SMS to a customer' });
     return { sent: false, error: 'The SMS could not be sent' };
   }
 }
@@ -1554,7 +1557,7 @@ route('GET', '/api/admin/notifications', { role: 'admin' }, async ({ user }) => 
   ].sort((a, b) => String(b.t).localeCompare(String(a.t))).slice(0, 40);
   const commissions = (await db.prepare(toApproveSql(await getSettings())).get()).n;
   const no_cost = (await db.prepare(heldSql(await getSettings())).get()).n;
-  return { wait: { ...wait, backup: await backupState(), unread, commissions, no_cost, low_keys: keysRunningOut(plans, counts).slice(0, 8) }, feed };
+  return { wait: { ...wait, backup: await backupState(), errors: (await db.prepare(`SELECT COUNT(*) AS n FROM problems WHERE ${problems.OPEN}`).get()).n, unread, commissions, no_cost, low_keys: keysRunningOut(plans, counts).slice(0, 8) }, feed };
 });
 
 route('GET', '/api/admin/overview', { role: 'admin' }, async ({ query }) => {
@@ -2264,7 +2267,7 @@ async function remindOne(sub, key) {
   const now = await remind.claim(sub, key, localNow());
   if (!now) return null;
   let r;
-  try { r = await sendReminder(now); } catch (e) { console.error('Reminder failed:', e.message); r = { sent: false, error: 'The reminder could not be sent' }; }
+  try { r = await sendReminder(now); } catch (e) { console.error('Reminder failed:', e.message); await problems.note('job', { error: e, where: 'Payment reminder' }); r = { sent: false, error: 'The reminder could not be sent' }; }
   if (!r.sent) await remind.giveBack(sub, key, r.error);
   else if (r.error) await db.prepare('UPDATE subs SET remind_error = ? WHERE id = ?').run(r.error, sub.id);
   return r;
@@ -2295,11 +2298,45 @@ async function remindAll() {
 const remindText = (r) => `${r.sent} sent (${r.emails} email, ${r.texts} SMS)${r.failed ? `, ${r.failed} failed` : ''}${r.left ? `, ${r.left} left for the next run` : ''}`;
 route('GET', '/api/cron/reminders', async ({ req, log }) => {
   if (!remind.allowed(req)) throw new HttpError(401, 'Not allowed');
-  await events.retryAll().catch((e) => console.error('Waiting events:', e.message));
+  await events.retryAll().catch((e) => { console.error('Waiting events:', e.message); return problems.note('job', { error: e, where: 'Waiting events' }); });
+  await problems.tidy();
   const r = await remindAll();
   if (r.sent || r.failed) await log({ user: null, who: 'SmartTime, by itself', kind: 'orders', what: 'Payment reminders to customers', now: remindText(r) });
   return r;
 });
+// ---------------------------------------------------------------- errors of the site (backend/src/problems.js)
+problems.setup({ on: () => sec.alertOn('alert_errors'), send: emailAdmins });
+mail.hooks.failed = (why) => problems.note('mail', { what: why, where: 'Gmail' });
+sms.hooks.failed = (why) => problems.note('sms', { what: why, where: 'Dialog' });
+// For a watcher outside (UptimeRobot): 200 when the site and its database answer.
+for (const m of ['GET', 'HEAD']) route(m, '/api/health', async () => { await db.prepare('SELECT 1 AS ok').get(); return { ok: true }; });
+// From frontend/js/watch.js, without sign-in. What comes in is only text: it is cleaned, cut and counted.
+route('POST', '/api/problems', { bodyLimit: 4096 }, async ({ req, body }) => {
+  const what = typeof body.what === 'string' ? body.what : '';
+  const page = /^\/[a-z]{0,20}$/.test(body.page) ? body.page : '';
+  const file = /^\/[\w./-]{0,60}$/.test(body.file) ? body.file : '';
+  if (!what || !page || !await sec.countTry('problem', clientIp(req), { max: 10 })) return { ok: true };
+  await problems.note('browser', { what, where: `Page ${page}`, detail: file ? `${file}:${Math.trunc(Number(body.line)) || 0}` : '', device: sec.deviceName(req) });
+  return { ok: true };
+});
+route('GET', '/api/admin/problems', { role: 'admin' }, async () => ({ mail_on: mail.mailStatus().configured, alert_on: await sec.alertOn('alert_errors'), health: `${mail.siteUrl()}/api/health`,
+  list: await db.prepare(`SELECT id, kind, what, spot, detail, device, n, back, fixed, mail_ms > 0 AS told, first_at, last_at, ${problems.OPEN} AS open FROM problems ORDER BY fixed, last_ms DESC LIMIT 100`).all() }));
+route('PUT', '/api/admin/problems/:id', { role: 'admin' }, async ({ params, body, log }) => {
+  if (typeof body.fixed !== 'boolean') throw bad('Choose fixed or not');
+  const p = await db.prepare('UPDATE problems SET fixed = ? WHERE id = ? RETURNING what').get(body.fixed ? 1 : 0, Number(params.id) || 0);
+  if (!p) throw new HttpError(404, 'Error not found');
+  await log({ kind: 'settings', what: body.fixed ? 'Marked an error as fixed' : 'Opened an error again', now: p.what });
+  return { ok: true };
+});
+route('POST', '/api/admin/problems/test', { role: 'admin' }, async ({ user }) => {
+  if (!mail.mailStatus().configured) throw bad('Email is not set up yet');
+  const store = await storeName();
+  const text = 'This is only a test. When something breaks on the site, an email like this comes to every admin.';
+  const out = await mail.sendMail({ to: user.email, fromName: store, subject: `Test: error emails work | ${store}`, text, html: mail.layout(store, 'Error emails work', mail.p(text)) });
+  if (!out.sent) throw bad(out.error);
+  return { to: user.email };
+});
+
 // ---------------------------------------------------------------- backups (backend/src/backup.js)
 // Every night: a locked copy of all tables, put back in a test, and sent to the store's own Gmail. So it is not only where the live data is.
 const BACKUP_MAIL_MAX = 17 * 1024 * 1024; // Gmail takes 25 MB, and an attachment grows by a third
@@ -2568,6 +2605,7 @@ route('POST', '/api/admin/subs/:id/stop', { role: 'admin' }, async ({ params, bo
 
 // ---------------------------------------------------------------- payments from other products (backend/src/events.js, guide: frontend/integration.html)
 const events = extEvents({
+  problem: (error, name) => problems.note('job', { error, where: `Waiting events of ${name}` }),
   HttpError, newOrderNo, paidPlanName, startPlans, renewalOrder, changeOrder, refundOrder, planChoices, syncLedger, rupees,
   localTime: (d) => LOCAL_FMT.format(d).replace('T', ' '), today: () => localNow().slice(0, 10),
   // What the first payment of this plan pays, by the same rules as an order in the shop, and what each renewal will pay.
@@ -2725,6 +2763,7 @@ async function assignedEmail(o, to, by) {
         .map(([k, v]) => `<tr><td style="padding:3px 14px 3px 0;color:#6b7280;vertical-align:top">${k}</td><td style="padding:3px 0"><b>${mail.esc(v)}</b></td></tr>`).join('')}</table>` + mail.button(link, 'Open orders')) });
   } catch (e) {
     console.error('Assignment email failed:', e.message);
+    await problems.note('job', { error: e, where: 'Email about an assigned order' });
     return { sent: false, error: 'The email could not be sent' };
   }
 }
@@ -3826,7 +3865,7 @@ route('PUT', '/api/admin/questions', { role: 'admin' }, async ({ body, log }) =>
 // ---------------------------------------------------------------- admin: security
 // The audit log can only be read here: there is no route that changes or deletes a line.
 const LOG_KINDS = ['signin', 'orders', 'products', 'payouts', 'users', 'training', 'settings'];
-const ALERTS = { alert_device: 'An admin signs in from a new device', alert_tries: 'There are many wrong passwords', alert_money: 'Bank details, payouts or refunds change' };
+const ALERTS = { alert_device: 'An admin signs in from a new device', alert_tries: 'There are many wrong passwords', alert_money: 'Bank details, payouts or refunds change', alert_errors: 'Something breaks on the site' };
 const LOG_COLUMNS = 'id, at, user_id, who, kind, what, old_value, new_value, n, level, device, ip, place';
 const roleOf = (u) => (u.role === 'admin' ? 'Admin' : ROLE_NAME[u.level] || 'Agent');
 const isDay = (v) => /^\d{4}-\d{2}-\d{2}$/.test(v || '');
@@ -4146,13 +4185,14 @@ async function serveDbFile(req, res, name) {
 async function handler(req, res) {
   const url = new URL(req.url, 'http://localhost');
   let pathname;
+  let where = 'The site';
   try { pathname = decodeURIComponent(url.pathname); } catch { pathname = '/'; }
   res.setHeader('X-Frame-Options', 'SAMEORIGIN');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
 
   const fileMatch = /^\/api\/files\/([\w.-]+)$/.exec(pathname);
   if (fileMatch && (req.method === 'GET' || req.method === 'HEAD')) {
-    try { if (await serveDbFile(req, res, fileMatch[1])) return; } catch (e) { console.error(e); }
+    try { if (await serveDbFile(req, res, fileMatch[1])) return; } catch (e) { console.error(e); await problems.note('server', { error: e, where: 'A photo or video' }); }
     return sendJson(res, 404, { error: 'File not found' });
   }
 
@@ -4171,6 +4211,7 @@ async function handler(req, res) {
     }
     if (!match) throw new HttpError(404, 'Not found');
     const { r, m } = match;
+    where = `${r.method} ${r.pattern}`; // the pattern, so no order number or token goes into an error
     const params = {};
     r.keys.forEach((k, i) => { params[k] = m[i + 1]; });
 
@@ -4211,7 +4252,10 @@ async function handler(req, res) {
     sendJson(res, status, out === undefined ? { ok: true } : out, headers);
   } catch (e) {
     const status = e.status || 500;
-    if (status === 500) console.error(e);
+    if (status === 500) {
+      console.error(e);
+      await problems.note('server', { error: e, where, device: sec.deviceName(req) });
+    }
     if (res.headersSent) { res.destroy(); return; } // half a file: cut the line, so the browser does not take it for a whole one
     sendJson(res, status, { error: status === 500 ? 'Something went wrong. Please try again.' : e.message });
   }
@@ -4224,6 +4268,7 @@ async function hostedHandler(req, res) {
       await init();
     } catch (e) {
       console.error(e);
+      await problems.down(e);
       return sendJson(res, 503, { error: 'The database is not reachable right now. Please try again in a minute.' });
     }
   }
@@ -4232,6 +4277,12 @@ async function hostedHandler(req, res) {
 module.exports = hostedHandler;
 module.exports.handler = handler;
 module.exports.start = init;
+
+// Mistakes that no request waits for.
+if (process.env.VERCEL || require.main === module) {
+  process.on('unhandledRejection', (e) => { console.error(e); problems.note('server', { error: e instanceof Error ? e : new Error(String(e)), where: 'In the background' }); });
+  process.on('uncaughtException', async (e) => { console.error(e); await problems.note('server', { error: e, where: 'In the background' }); process.exit(1); });
+}
 
 if (process.env.VERCEL) {
   // Vercel runs this file as a Node service and sends every request to the server it listens with.

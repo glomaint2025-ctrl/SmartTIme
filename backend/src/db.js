@@ -39,7 +39,7 @@ const als = new AsyncLocalStorage();
 // "?" placeholders -> $1, $2, ... (the shop's SQL never uses a literal "?").
 const toPg = (sql) => { let i = 0; return sql.replace(/\?/g, () => `$${++i}`); };
 // Tables with an id column: INSERTs return it as lastInsertRowid.
-const ID_TABLES = new Set(['users', 'categories', 'products', 'plans', 'license_keys', 'orders', 'order_items', 'payouts', 'order_commissions', 'conversations', 'messages', 'tries', 'refunds', 'subs', 'materials', 'backups']);
+const ID_TABLES = new Set(['users', 'categories', 'products', 'plans', 'license_keys', 'orders', 'order_items', 'payouts', 'order_commissions', 'conversations', 'messages', 'tries', 'refunds', 'subs', 'materials', 'backups', 'problems']);
 
 const isTransientPoolErr = (e) => !!e && (
   e.code === '53300' || e.code === 'ECONNRESET' || e.code === 'ETIMEDOUT'
@@ -401,6 +401,24 @@ const ADD_BACKUPS = `CREATE TABLE IF NOT EXISTS backups (
   created_at TEXT NOT NULL DEFAULT (${T})
 );
 ALTER TABLE backups ENABLE ROW LEVEL SECURITY`;
+// Errors of the site (backend/src/problems.js): the same error is one row with a count.
+const ADD_PROBLEMS = `CREATE TABLE IF NOT EXISTS problems (
+  id SERIAL PRIMARY KEY,
+  key TEXT NOT NULL UNIQUE,
+  kind TEXT NOT NULL,
+  what TEXT NOT NULL,
+  spot TEXT NOT NULL DEFAULT '',
+  detail TEXT NOT NULL DEFAULT '',
+  device TEXT NOT NULL DEFAULT '',
+  n INTEGER NOT NULL DEFAULT 1,
+  back INTEGER NOT NULL DEFAULT 0,
+  fixed INTEGER NOT NULL DEFAULT 0,
+  mail_ms BIGINT NOT NULL DEFAULT 0,
+  last_ms BIGINT NOT NULL DEFAULT 0,
+  first_at TEXT NOT NULL DEFAULT (${T}),
+  last_at TEXT NOT NULL DEFAULT (${T})
+);
+ALTER TABLE problems ENABLE ROW LEVEL SECURITY`;
 // Security: who is signed in (device, place, last use), the audit log, and counted tries (wrong passwords and so on).
 // Row Level Security is switched on here too, so Supabase's public API can never read these tables.
 const ADD_SECURITY = `
@@ -659,6 +677,7 @@ ${ADD_EVENTS};
 ${ADD_RECEIVED};
 ${ADD_DISCOUNTS};
 ${ADD_BACKUPS};
+${ADD_PROBLEMS};
 ${ADD_WISH};
 ${ADD_SECURITY}`;
 const TABLES = ['users', 'sessions', 'categories', 'products', 'plans', 'agent_overrides', 'orders', 'order_items', 'license_keys', 'payouts', 'settings', 'order_commissions', 'files', 'password_tokens', 'conversations', 'messages', 'message_reads', 'tries', 'audit_log', 'phone_codes', 'refunds', 'ledger', 'subs', 'materials', 'material_done'];
@@ -789,6 +808,7 @@ function init() {
         try { await query('SELECT 1 FROM order_payments LIMIT 1'); } catch (e) { if (e.code !== '42P01') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_RECEIVED}`); }
         try { await query('SELECT 1 FROM discounts LIMIT 1'); } catch (e) { if (e.code !== '42P01') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_DISCOUNTS}`); }
         try { await query('SELECT 1 FROM backups LIMIT 1'); } catch (e) { if (e.code !== '42P01') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_BACKUPS}`); }
+        try { await query('SELECT 1 FROM problems LIMIT 1'); } catch (e) { if (e.code !== '42P01') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_PROBLEMS}`); }
       }
     }
     if (!ready) {
@@ -894,6 +914,7 @@ const DEFAULT_SETTINGS = {
   alert_device: '1',
   alert_tries: '1',
   alert_money: '1',
+  alert_errors: '1',
 };
 
 // Agents saved before districts existed: fill the district in from their city when it is clear (e.g. Negombo -> Gampaha).

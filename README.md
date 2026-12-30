@@ -128,6 +128,14 @@ Test a file on your PC, at any time (it uses a temporary database and never the 
 3. In Vercel, put the new address in `DATABASE_URL` (and `SUPABASE_URL`, `SUPABASE_SERVICE_KEY`), and redeploy.
 4. Orders made after the backup are not in it: look for them in your bank and in the order emails.
 
+## When something breaks
+
+Errors are caught by themselves: on the server, in the nightly jobs, on visitors' screens (`frontend/js/watch.js`), and emails or SMS that can't be sent.
+**Admin → Settings → Errors** shows each one once, with a count and the place in the code. The admins get an email the first time, then at most once a day.
+Errors on visitors' screens count from the third time. Customer details, keys and links are taken out before anything is saved. The code is `backend/src/problems.js`.
+- When the database does not answer, the email goes to the store's own Gmail.
+- When the whole site is down it can't send anything. Let a free watcher (UptimeRobot, every 5 minutes) open `/api/health`: 200 = the site and its database answer.
+
 ## Before going live
 
 - **Change the admin password** (Admin → Settings), or add an admin with your real email and remove the default one.
