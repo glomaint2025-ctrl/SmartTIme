@@ -2724,3 +2724,4 @@ html[data-test-site]:not(:has(.test-strip)) body::before { content: 'Test site, 
 .cr-side small, .cr-side b, .cr-side span { display: block; overflow-wrap: anywhere; } .cr-side small { color: var(--ink-3); } .cr-side p { margin: 8px 0 0; font-size: 13.5px; }
 .cr-foot { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
 @media (max-width: 560px) { .cr-two { grid-template-columns: 1fr; } .cr-foot .btn { min-height: 44px; } }
+.open-share .linkish { display: block; margin-top: 4px; min-height: 28px; text-align: left; }

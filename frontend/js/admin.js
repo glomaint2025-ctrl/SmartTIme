@@ -782,7 +782,8 @@
                 <a class="btn sm brand" target="_blank" rel="noopener" href="https://wa.me/${waPhone(o.phone)}?text=${encodeURIComponent(waText)}">${icon('whatsapp', 'sm')}WhatsApp order link</a>
                 <button class="btn sm ghost" data-copy-link>${icon('link', 'sm')}Copy order link</button></div></div>
             <div class="card" style="padding:18px"><h3>Agent commission</h3>${o.agent_name ? `<b>${esc(o.agent_name)}</b> <span class="code-pill" style="font-size:12px;padding:3px 8px">${esc(o.agent_code)}</span>
-              <div class="list-rows small" style="margin-top:8px">${o.splits.map((x) => `<div><span style="flex:1">${esc(x.name)} <span class="muted">&middot; ${x.role === 'seller' ? 'seller' : x.role === 'parent' ? 'direct leader' : 'top leader'}</span></span>${x.gross !== x.amount ? `<s class="muted tnum">${money(x.gross)}</s>` : ''}<b class="tnum">${money(x.amount)}</b></div>`).join('')}</div>
+              <div class="list-rows small" style="margin-top:8px">${o.splits.map((x) => `<div><span style="flex:1">${esc(x.name)} <span class="muted">&middot; ${x.helper ? 'helped with the sale' : x.role === 'seller' ? 'seller' : x.role === 'parent' ? 'leader' : 'top leader'}</span></span>${x.gross !== x.amount ? `<s class="muted tnum">${money(x.gross)}</s>` : ''}<b class="tnum">${money(x.amount)}</b></div>`).join('')}
+                ${o.open.map((x) => `<div class="open-share"><span style="flex:1">${x.role === 'parent' ? 'Team Leader' : 'Manager'} share <span class="muted">&middot; stays with the company</span>${canRefund ? `<button type="button" class="linkish" data-helper="${x.role}">Give it to a helper</button>` : ''}</span><b class="tnum muted">${money(x.amount)}</b></div>`).join('')}</div>
               <p class="small muted" style="margin:6px 0 0">Total ${money(o.total_commission - o.comm_back)}. ${o.status === 'cancelled' ? 'The order is cancelled, so nothing is paid.' : o.status === 'refunded' ? 'The commission was taken back.'
                 : o.status === 'awaiting_payment' ? 'Pending when the payment is confirmed.' : o.splits.every((x) => x.ok) ? 'Approved.' : o.status === 'delivered' ? 'Pending: approved when the time for refunds is over (Payouts page).' : 'Pending until the order is delivered.'}</p>` : '<p class="muted small" style="margin:0">Direct sale, no commission.</p>'}</div>
           </div></div>`,
@@ -810,6 +811,24 @@
         } catch (ex) { s.value = o.customer_district; toast(ex.message, 'error'); }
         s.disabled = false;
       };
+      $$('[data-helper]', m.el).forEach((b) => { b.onclick = async () => {
+        const share = o.open.find((x) => x.role === b.dataset.helper);
+        TN.setBusy(b, true);
+        let people;
+        try { people = (await api('/api/admin/agents')).filter((a) => a.status === 'active' && a.id !== o.agent_id && !o.splits.some((x) => x.agent_id === a.id)).sort((x, y) => x.name.localeCompare(y.name)); }
+        catch (ex) { toast(ex.message, 'error'); TN.setBusy(b, false); return; }
+        m.close();
+        askForm({ title: `Who helped with ${o.order_no}?`, ok: 'Give the share',
+          body: `<p style="margin:0">${money(share.amount)} stays with the company, because nobody has this post above the seller. Give it only to an agent who really helped to make this sale. Coming to a meeting is not enough.</p>
+            ${field('Agent', `<select class="select" id="hpA"><option value="">Choose the agent</option>${people.map((a) => `<option value="${a.id}">${esc(a.name)} (${esc(a.agent_code)})</option>`).join('')}</select>`)}
+            ${field('What they did', '<input class="input" id="hpR" maxlength="200" placeholder="e.g. Did the demo and closed the sale">', '(only the office sees it)')}
+            <p class="small muted" style="margin:0">It is for this order only and cannot be changed afterwards.</p>`,
+          save: async (el) => {
+            if (!$('#hpA', el).value) throw new Error('Choose the agent');
+            const r = await api(`/api/admin/orders/${o.id}/helper`, { method: 'POST', body: { role: share.role, agent_id: $('#hpA', el).value, reason: $('#hpR', el).value } });
+            toast(`${r.name} gets ${money(r.amount)}`);
+          } });
+      }; });
       $('[data-copy-link]', m.el).onclick = () => TN.copyText(fullLink);
       if (o.status === 'awaiting_payment') $('[data-discount]', m.el).onclick = () => { m.close(); discountForm(o); };
       if (canRefund) $('[data-refund]', m.el).onclick = () => { m.close(); refundForm(o); };
@@ -2335,13 +2354,17 @@
     if (settings.team_parent_pct == null) {
       try {
         const s = await api('/api/admin/settings');
-        for (const k of ['team_parent_pct', 'team_grand_pct', 'team_limit_l1', 'team_limit_l2']) settings[k] = s[k];
+        for (const k of ['team_parent_pct', 'team_grand_pct', 'team_limit_l1', 'team_limit_l2', 'empty_share']) settings[k] = s[k];
       } catch { /* show the profile without share lines */ }
     }
     const p1 =Number(settings.team_parent_pct) || 0;
     const p2 = Number(settings.team_grand_pct) || 0;
     const parent = byId.get(a.parent_id);
     const grand = parent ? byId.get(parent.parent_id) : null;
+    // The share each post gets. In the old way it goes by who is directly above, not by the post.
+    const byPost = settings.empty_share !== 'seller';
+    const upPct = (x, near) => (byPost ? ((x.level || 1) === 1 ? p2 : p1) : near ? p1 : p2);
+    const downPct = byPost && lvl === 1 ? p2 : p1;
     // How many people sit at each level under this agent.
     const below = descendants(a.id, kids);
     const byDepth = [1, 2].map((d) => below.filter((x) => x.depth === d).length);
@@ -2380,10 +2403,10 @@
 
     // Team share lines change with the level: leaders receive, level 3 only gives.
     const shareLines = [
-      lvl < 3 && p1 ? `<li>${icon('arrowDown', 'sm')}<span>Gets <b>${p1}%</b> of the commission of each ${LEVEL_NAME[lvl + 1]} under them.</span></li>` : '',
+      lvl < 3 && downPct ? `<li>${icon('arrowDown', 'sm')}<span>Gets <b>${downPct}%</b> of the commission of each ${LEVEL_NAME[lvl + 1]} under them.</span></li>` : '',
       lvl === 1 && p2 ? `<li>${icon('arrowDown', 'sm')}<span>Gets <b>${p2}%</b> of the commission of each Sales Partner below.</span></li>` : '',
-      parent && p1 ? `<li>${icon('arrowUp', 'sm')}<span><b>${p1}%</b> of ${first}'s commission goes to ${esc(parent.name)}.</span></li>` : '',
-      grand && p2 ? `<li>${icon('arrowUp', 'sm')}<span><b>${p2}%</b> goes to ${esc(grand.name)}.</span></li>` : '',
+      parent && upPct(parent, true) ? `<li>${icon('arrowUp', 'sm')}<span><b>${upPct(parent, true)}%</b> of ${first}'s commission goes to ${esc(parent.name)}.</span></li>` : '',
+      grand && upPct(grand) ? `<li>${icon('arrowUp', 'sm')}<span><b>${upPct(grand)}%</b> goes to ${esc(grand.name)}.</span></li>` : '',
     ].join('');
     const dl = (k, v) => `<div><dt>${k}</dt><dd>${v}</dd></div>`;
 
@@ -2898,7 +2921,7 @@
     };
     const empty = (ic, title, text) => `<div class="empty card"><div class="ei">${icon(ic, 'lg')}</div><b>${title}</b>${text}</div>`;
     const who = (a) => `<b>${esc(a.name)}</b><div class="small muted">${esc(a.agent_code)}${a.district ? ` &middot; ${esc(a.district)}` : ''}</div>`;
-    const ROLE = { seller: 'seller', parent: 'direct leader', grandparent: 'top leader' };
+    const ROLE = { seller: 'seller', parent: 'direct leader', grandparent: 'top leader', helper: 'helped' };
     let shown = [];
     const draw = {
       pay() {
@@ -3220,8 +3243,8 @@
         ${field('Bank details for customers', `<textarea class="textarea" name="bank_details" placeholder="Account name&#10;Bank and branch&#10;Account number">${esc(s.bank_details)}</textarea>`, '(shown at checkout and on the order page)')}
         <div class="card" style="padding:16px"><h3 style="margin-bottom:6px">Agent teams</h3>
           <p class="small muted" style="margin:0 0 12px">When somebody in a team sells, part of their commission goes up to the agents above them. The customer price and your cost do not change.</p>
-          <div class="grid-2">${field('Direct leader gets', `<input class="input" name="team_parent_pct" type="number" min="0" max="90" step="0.5" value="${esc(s.team_parent_pct)}">`, '(% of the seller\'s commission)')}
-            ${field('Top leader gets', `<input class="input" name="team_grand_pct" type="number" min="0" max="90" step="0.5" value="${esc(s.team_grand_pct)}">`, '(% when a Sales Partner sells)')}</div>
+          <div class="grid-2">${field('Team Leader gets', `<input class="input" name="team_parent_pct" type="number" min="0" max="90" step="0.5" value="${esc(s.team_parent_pct)}">`, '(% of the seller\'s commission)')}
+            ${field('Business Development Manager gets', `<input class="input" name="team_grand_pct" type="number" min="0" max="90" step="0.5" value="${esc(s.team_grand_pct)}">`, '(% of the seller\'s commission)')}</div>
           <div class="grid-2" style="margin-top:12px">${field('Team Leaders per Business Development Manager', `<input class="input" name="team_limit_l1" type="number" min="0" value="${esc(s.team_limit_l1)}">`)}
             ${field('Sales Partners per Team Leader', `<input class="input" name="team_limit_l2" type="number" min="0" value="${esc(s.team_limit_l2)}">`)}</div>
           <p class="small muted" style="margin:10px 0 0" id="teamEx"></p></div>
@@ -3230,7 +3253,7 @@
           <div class="grid-2">${field('Days for refunds', `<input class="input" name="refund_days" type="number" min="0" max="90" value="${esc(s.refund_days)}">`, '(after the delivery)')}
             ${field('Approved', sel('commission_approval', [['auto', 'By itself after those days'], ['admin', 'When an admin approves it']]))}</div>
           <div class="grid-2" style="margin-top:12px">${field('Payout days', sel('payout_days', [['15,last', '15th and last day of the month'], ['1,15', '1st and 15th of the month'], ['last', 'Last day of the month'], ['', 'Any day']]))}
-            ${field('No leader above the seller', sel('vacant_share', [['seller', 'The seller keeps that share'], ['company', 'The company keeps that share']]))}</div>
+            ${field('Share of an empty post', sel('empty_share', [['company', 'The company keeps it'], ['seller', 'The seller keeps it']]))}</div>
           <div class="grid-2" style="margin-top:12px">${field('Smallest payout', `<input class="input" name="payout_min" type="number" min="0" value="${esc(s.payout_min)}">`, '(0 = any amount)')}
             ${field('Largest payout', `<input class="input" name="payout_max" type="number" min="0" value="${esc(s.payout_max)}">`, '(0 = no limit)')}</div>
           <div class="grid-2" style="margin-top:12px">${field('Months renewals pay commission', `<input class="input" name="renewal_months" type="number" min="0" max="120" value="${esc(s.renewal_months)}">`, '(from the first payment, 0 = always)')}</div>
@@ -3423,6 +3446,7 @@
       const c = 1000;
       const r = (pct) => money(Math.round((c * pct) / 100));
       $('#teamEx').innerHTML = p1 + p2 > 90 ? '<span style="color:var(--bad)">The two shares together can be at most 90%.</span>'
+        : f.empty_share.value !== 'seller' ? `Example, a sale with ${money(c)} commission:<br>&bull; Sales Partner sells: seller ${r(100 - p1 - p2)}, Team Leader ${r(p1)}, manager ${r(p2)}.<br>&bull; Team Leader sells: seller ${r(100 - p1 - p2)}, manager ${r(p2)}, company ${r(p1)}.<br>&bull; Manager sells: seller ${r(100 - p1 - p2)}, company ${r(p1 + p2)}.<br>An agent who really helped can get the company's part: open the order and press Give it to a helper.`
         : `Example, a sale with ${money(c)} commission:<br>&bull; Team Leader sells: seller ${r(100 - p1)}, their leader ${r(p1)}.<br>&bull; Sales Partner sells: seller ${r(100 - p1 - p2)}, their leader ${r(p1)}, top leader ${r(p2)}.`;
     };
     $('#sf').addEventListener('input', teamExample);
@@ -3439,7 +3463,7 @@
       const f = e.target;
       const body = Object.fromEntries(['store_name', 'currency', 'tagline', 'whatsapp', 'hotline', 'company', 'address', 'contact_phone', 'bank_details',
         'team_parent_pct', 'team_grand_pct', 'team_limit_l1', 'team_limit_l2',
-        'refund_days', 'commission_approval', 'payout_days', 'vacant_share', 'payout_min', 'payout_max', 'renewal_months', 'comm_cap_first', 'comm_cap_renew', 'remind_days', 'remind_by'].map((k) => [k, f[k].value]));
+        'refund_days', 'commission_approval', 'payout_days', 'empty_share', 'payout_min', 'payout_max', 'renewal_months', 'comm_cap_first', 'comm_cap_renew', 'remind_days', 'remind_by'].map((k) => [k, f[k].value]));
       body.palette = f.palette.value;
       try { await api('/api/admin/settings', { method: 'PUT', body }); smsInfo = null; loadCaps().catch(() => {}); toast('Settings saved'); TN.setCurrency(body.currency); TN.applyPalette(body.palette); savedPalette = body.palette; settings = { ...settings, ...body }; }
       catch (ex) { toast(ex.message, 'error'); }

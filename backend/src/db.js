@@ -428,6 +428,10 @@ const SALE_TEAM = `UPDATE orders o SET team = (SELECT json_agg(json_build_object
 const ADD_PLACE = `ALTER TABLE orders ADD COLUMN IF NOT EXISTS customer_district TEXT NOT NULL DEFAULT '';
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS team TEXT NOT NULL DEFAULT '';
 ${SALE_TEAM}`;
+// The shares nobody had when the order was sold (splitCommission in server.js): JSON { of, list: [{ role, amount }] }, of = the commission that did go to agents.
+// They stay with the company, or go to one agent who really helped with the sale (helper = 1 on that commission line).
+const ADD_OPEN = `ALTER TABLE orders ADD COLUMN IF NOT EXISTS open_share TEXT NOT NULL DEFAULT '';
+ALTER TABLE order_commissions ADD COLUMN IF NOT EXISTS helper INTEGER NOT NULL DEFAULT 0`;
 // An order for a customer who is the lead of another agent waits for a decision of the office (backend/src/checks.js). moved = that commission went to another agent.
 const ADD_CHECKS = `ALTER TABLE order_commissions ADD COLUMN IF NOT EXISTS moved INTEGER NOT NULL DEFAULT 0;
 CREATE TABLE IF NOT EXISTS order_checks (
@@ -802,6 +806,7 @@ ${ADD_APPLICANTS};
 ${ADD_LEADS};
 ${ADD_PLACE};
 ${ADD_CHECKS};
+${ADD_OPEN};
 ${ADD_SECURITY}`;
 const TABLES = ['users', 'sessions', 'categories', 'products', 'plans', 'agent_overrides', 'orders', 'order_items', 'license_keys', 'payouts', 'settings', 'order_commissions', 'files', 'password_tokens', 'conversations', 'messages', 'message_reads', 'tries', 'audit_log', 'phone_codes', 'refunds', 'ledger', 'subs', 'materials', 'material_done'];
 // Every table of the shop, in the order they are made. Read from the schema itself, so a backup can't forget a new one.
@@ -938,6 +943,7 @@ function init() {
         try { await query('SELECT 1 FROM meetings LIMIT 1'); } catch (e) { if (e.code !== '42P01') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_LEADS}`); }
         try { await query('SELECT customer_district, team FROM orders LIMIT 1'); } catch (e) { if (e.code !== '42703') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_PLACE}`); }
         try { await query('SELECT 1 FROM order_checks LIMIT 1'); } catch (e) { if (e.code !== '42P01') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_CHECKS}`); }
+        try { await query('SELECT helper FROM order_commissions LIMIT 1'); } catch (e) { if (e.code !== '42703') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_OPEN}`); }
       }
     }
     if (!ready) {
@@ -1023,13 +1029,13 @@ const DEFAULT_SETTINGS = {
   team_limit_l1: '10',
   team_limit_l2: '5',
   // Commission: when it is approved (days after the delivery, by itself or by an admin), when it is paid (see RULES in ledger.js) and how much
-  // at a time (0 = no limit), and who gets a leader's share when there is no leader: 'seller' or 'company'.
+  // at a time (0 = no limit), and who gets the share of an empty post above the seller: 'company', or 'seller' as it was before (then it was the setting vacant_share).
   refund_days: '7',
   commission_approval: 'auto',
   payout_days: '15,last',
   payout_min: '0',
   payout_max: '0',
-  vacant_share: 'seller',
+  empty_share: 'company',
   // Plans paid every month or year: renewals pay commission for this many months after the first payment (0 = no end).
   renewal_months: '12',
   // Reminders before the next payment of a plan: how many days before ('' = off), and by 'both' (email and SMS) or 'email'.
@@ -1074,7 +1080,7 @@ async function getSettings() {
   if (out.store_name === 'TechNest' || out.store_name === 'Gloma Nest') out.store_name = 'SmartTime';
   // The first version had a shorter company name and no address: a save from then gets the full ones.
   if (out.company === 'Gloma International') { delete out.company; if (!out.address) delete out.address; }
-  for (const k of ['company', 'address', 'contact_phone', 'questions', 'refund_days', 'commission_approval', 'payout_days', 'payout_min', 'payout_max', 'vacant_share', 'renewal_months', 'comm_cap_first', 'comm_cap_renew', 'remind_days', 'remind_by', 'lead_days']) if (out[k] === undefined) out[k] = DEFAULT_SETTINGS[k]; // added later
+  for (const k of ['company', 'address', 'contact_phone', 'questions', 'refund_days', 'commission_approval', 'payout_days', 'payout_min', 'payout_max', 'empty_share', 'renewal_months', 'comm_cap_first', 'comm_cap_renew', 'remind_days', 'remind_by', 'lead_days']) if (out[k] === undefined) out[k] = DEFAULT_SETTINGS[k]; // added later
   // Same for the first tagline, unless the admin typed their own.
   if (out.tagline === 'Software, websites and digital tools. Delivered fast.') out.tagline = DEFAULT_SETTINGS.tagline;
   return out;

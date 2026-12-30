@@ -272,7 +272,7 @@ async function pricingAgent(user, ref) {
 
 // ---------------------------------------------------------------- agent teams
 // Level 1 = Business Development Manager, 2 = Team Leader, 3 = Sales Partner (ROLE_NAME below). A sale's commission is shared:
-// the parent gets team_parent_pct %, the grandparent team_grand_pct %, the seller keeps the rest.
+// the Team Leader gets team_parent_pct %, the manager team_grand_pct %, the seller has the rest. An empty post above the seller: see splitCommission.
 async function teamSettings() {
   const s = (await getSettings());
   return { p1: Number(s.team_parent_pct) || 0, p2: Number(s.team_grand_pct) || 0, l1: Number(s.team_limit_l1) || 0, l2: Number(s.team_limit_l2) || 0,
@@ -289,13 +289,30 @@ async function splitCommission(seller, total, ts, up) {
   up = up || await uplineFor(seller);
   const out = [];
   let rest = total;
-  // No leader there, or a suspended one: that share stays with the seller or with the company (Settings, vacant_share).
+  if (ts.vacant === 'company') {
+    // Each share belongs to a post: Team Leader (role parent) and manager (role grandparent). Somebody who sells has the seller's share only, never two.
+    // A post that is empty, or above nobody because the seller has it: that share is open and stays with the company (out.open), see giveHelper.
+    // up.levels = the levels at the first sale, for a renewal.
+    const level = (a) => (up.levels && up.levels.get(a.id)) || a.level || 1;
+    const open = [];
+    for (const [lv, role, pct] of [[2, 'parent', ts.p1], [1, 'grandparent', ts.p2]]) {
+      const amount = Math.round(total * pct / 100);
+      if (!(amount > 0)) continue;
+      const who = level(seller) > lv ? [up.parent, up.grand].find((a) => a && a.status === 'active' && level(a) === lv) : null;
+      if (who) out.push({ agent_id: who.id, role, amount }); else open.push({ role, amount });
+      rest -= amount;
+    }
+    if (rest > 0) out.unshift({ agent_id: seller.id, role: 'seller', amount: rest });
+    out.open = open;
+    return out;
+  }
+  // As it was before: the person directly above has the first share and the next one the second. Without them the share stays with the seller.
   for (const [who, role, pct] of [[up.parent, 'parent', ts.p1], [up.grand, 'grandparent', ts.p2]]) {
     const share = Math.round(total * pct / 100);
     if (!(share > 0)) continue;
-    const active = who && who.status === 'active';
-    if (active) out.push({ agent_id: who.id, role, amount: share });
-    if (active || ts.vacant === 'company') rest -= share;
+    if (!who || who.status !== 'active') continue;
+    out.push({ agent_id: who.id, role, amount: share });
+    rest -= share;
   }
   if (rest > 0) out.unshift({ agent_id: seller.id, role: 'seller', amount: rest });
   return out;
@@ -670,8 +687,7 @@ route('POST', '/api/orders', { bodyLimit: 8 * 1024 * 1024 }, async ({ body, user
       await ins.run(orderId, p.id, pl.id, p.name, paidPlanName(pl), pj(p.images, [])[0] || '', p.category_icon || 'box', p.type, p.delivery_mode,
         q, pr.price, pl.cost_price, pl.cost_free, pr.commission, p.requirements_prompt ? requirements : '', pl.billing, ...renew);
     }
-    const insC = db.prepare('INSERT INTO order_commissions (order_id, agent_id, role, amount) VALUES (?,?,?,?)');
-    for (const x of split) await insC.run(orderId, x.agent_id, x.role, x.amount);
+    await saveSplit(orderId, split);
     await markSale(orderId, { district: custDistrict });
     if (code) await db.prepare('SELECT id FROM discounts WHERE code = ? FOR UPDATE').get(code); // the last use of a code is given once
     const off = code ? await discountOff(code, lines.map((x) => ({ product_id: x.p.id, amount: x.pr.price * x.q })), customer.phone) : 0;
@@ -1245,7 +1261,7 @@ route('GET', '/api/agent/dashboard', { role: 'agent' }, async ({ user }) => {
      JOIN orders o ON o.id = oi.order_id WHERE o.agent_id = ? AND o.status NOT IN ('cancelled','refunded')
      GROUP BY oi.product_name ORDER BY sales DESC LIMIT 5`).all(user.id);
   const recent = await db.prepare(`SELECT o.id, o.order_no, o.customer_name, o.status, o.subtotal, COALESCE(CASE WHEN o.status = 'cancelled' THEN oc.gross ELSE oc.amount END, 0) AS my_share,
-      COALESCE(oc.role, 'seller') AS role, s.name AS seller_name, o.created_at
+      COALESCE(oc.role, 'seller') AS role, COALESCE(oc.helper, 0) AS helper, s.name AS seller_name, o.created_at
      FROM orders o LEFT JOIN ${OC} oc ON oc.order_id = o.id AND oc.agent_id = ? LEFT JOIN users s ON s.id = o.agent_id
      WHERE o.agent_id = ? OR oc.id IS NOT NULL ORDER BY o.id DESC LIMIT 6`).all(user.id, user.id);
   // From this agent's own sales: how much went to their leader and top leader (earned = approved, pending = not yet).
@@ -1253,7 +1269,7 @@ route('GET', '/api/agent/dashboard', { role: 'agent' }, async ({ user }) => {
       COALESCE(SUM(CASE WHEN oc.ok THEN oc.amount END), 0) AS earned,
       COALESCE(SUM(CASE WHEN o.status != 'cancelled' AND NOT oc.ok THEN oc.amount END), 0) AS pending
      FROM ${OC} oc JOIN orders o ON o.id = oc.order_id JOIN users u ON u.id = oc.agent_id
-     WHERE o.agent_id = ? AND oc.role != 'seller' GROUP BY oc.role, u.name ORDER BY oc.role DESC`).all(user.id);
+     WHERE o.agent_id = ? AND oc.role != 'seller' AND oc.helper = 0 GROUP BY oc.role, u.name ORDER BY oc.role DESC`).all(user.id);
   return { user: publicUser(user), stats: await agentStats(user.id), series, top, recent: recent.map(ownCustomer), to_leaders,
     team_sales: teamSales.s, team_size: await teamCount(user.id), team_limit: teamLimit(user, await teamSettings()),
     refund_days: ledger.rules(await getSettings()).days };
@@ -1292,7 +1308,7 @@ route('GET', '/api/agent/team', { role: 'agent' }, async ({ user }) => {
   const parent = await agentRow(user.parent_id);
   return {
     level: user.level, limit: teamLimit(user, ts), used: counts.get(user.id) || 0,
-    parent_pct: ts.p1, grand_pct: ts.p2, upline: parent ? { name: parent.name, phone: parent.phone } : null,
+    parent_pct: ts.vacant === 'company' && user.level === 1 ? ts.p2 : ts.p1, grand_pct: ts.p2, upline: parent ? { name: parent.name, phone: parent.phone } : null,
     members,
   };
 });
@@ -1339,7 +1355,7 @@ route('GET', '/api/agent/products', { role: 'agent' }, async ({ user }) => {
 route('GET', '/api/agent/orders', { role: 'agent' }, async ({ user }) => {
   // Own sales and team sales the agent gets a share of. The customer is shown only for their own sales.
   const orders = await db.prepare(`SELECT o.id, o.order_no, o.customer_name, o.phone, o.status, o.sub_id IS NOT NULL AS renewal, o.sub_change = 1 AS plan_change, ${REV} AS subtotal, o.total, o.discount, o.refunded, CASE WHEN o.status = 'cancelled' THEN o.total_commission ELSE ${COMM} END AS total_commission, o.created_at, COALESCE(oc.ok, false) AS approved, ${ledger.CHECKING} AS checking,
-      COALESCE(CASE WHEN o.status = 'cancelled' THEN oc.gross ELSE oc.amount END, 0) AS my_share, COALESCE(oc.role, 'seller') AS role, s.name AS seller_name
+      COALESCE(CASE WHEN o.status = 'cancelled' THEN oc.gross ELSE oc.amount END, 0) AS my_share, COALESCE(oc.role, 'seller') AS role, COALESCE(oc.helper, 0) AS helper, s.name AS seller_name
      FROM orders o LEFT JOIN ${OC} oc ON oc.order_id = o.id AND oc.agent_id = ? LEFT JOIN users s ON s.id = o.agent_id
      WHERE o.agent_id = ? OR oc.id IS NOT NULL ORDER BY o.id DESC LIMIT 500`).all(user.id, user.id);
   const by = new Map();
@@ -1351,10 +1367,10 @@ route('GET', '/api/agent/orders', { role: 'agent' }, async ({ user }) => {
       if (!by.has(it.order_id)) by.set(it.order_id, []);
       by.get(it.order_id).push(it);
     }
-    for (const s of await db.prepare(`SELECT oc.order_id, oc.agent_id, oc.role, CASE WHEN o.status = 'cancelled' THEN oc.gross ELSE oc.amount END AS amount, u.name
+    for (const s of await db.prepare(`SELECT oc.order_id, oc.agent_id, oc.role, oc.helper, CASE WHEN o.status = 'cancelled' THEN oc.gross ELSE oc.amount END AS amount, u.name
         FROM ${OC} oc JOIN orders o ON o.id = oc.order_id JOIN users u ON u.id = oc.agent_id WHERE oc.order_id = ANY(?) ORDER BY CASE oc.role WHEN 'seller' THEN 0 WHEN 'parent' THEN 1 ELSE 2 END`).all(ids)) {
       if (!splits.has(s.order_id)) splits.set(s.order_id, []);
-      splits.get(s.order_id).push({ name: s.name, role: s.role, amount: s.amount, me: s.agent_id === user.id });
+      splits.get(s.order_id).push({ name: s.name, role: s.helper ? 'helper' : s.role, amount: s.amount, me: s.agent_id === user.id });
     }
   }
   return orders.map((o) => ({ ...ownCustomer(o), items: by.get(o.id) || [], split: splits.get(o.id) || [] }));
@@ -1393,8 +1409,8 @@ route('GET', '/api/agent/notifications', { role: 'agent' }, async ({ user }) => 
     all('SELECT id FROM conversations WHERE a_id = ? OR b_id = ?', user.id, user.id),
     all(`SELECT amount, method, created_at t FROM payouts WHERE agent_id = ? AND undone_at IS NULL AND created_at >= ${since} ORDER BY id DESC LIMIT 40`, user.id),
     // Commission approved after the delivery, and commission taken back (a cancelled order has its own line).
-    all(`SELECT l.kind, l.base, l.amount, o.order_no, l.at t FROM ledger l JOIN orders o ON o.id = l.order_id WHERE l.agent_id = ? AND l.at >= ${since}
-       AND ((l.kind = 'approve' AND l.at > COALESCE(o.delivered_at, '')) OR (l.kind = 'reverse' AND l.refund_id IS NOT NULL)) ORDER BY l.id DESC LIMIT 40`, user.id),
+    all(`SELECT CASE WHEN l.kind = 'earn' THEN 'helped' ELSE l.kind END AS kind, l.base, l.amount, o.order_no, l.at t FROM ledger l JOIN orders o ON o.id = l.order_id LEFT JOIN order_commissions c ON c.id = l.oc_id WHERE l.agent_id = ? AND l.at >= ${since}
+       AND ((l.kind = 'approve' AND l.at > COALESCE(o.delivered_at, '')) OR (l.kind = 'reverse' AND l.refund_id IS NOT NULL) OR (l.kind = 'earn' AND c.helper = 1)) ORDER BY l.id DESC LIMIT 40`, user.id),
     all(`SELECT u.name, u.status, u.created_at t, p.id <> ? AS deeper, p.name parent FROM users u JOIN users p ON p.id = u.parent_id
        WHERE u.role = 'agent' AND (p.id = ? OR p.parent_id = ?) AND u.created_at >= ${since} ORDER BY u.id DESC LIMIT 40`, user.id, user.id, user.id),
     // Sign-ins from a new device, and 5 or more wrong passwords.
@@ -1417,7 +1433,7 @@ route('GET', '/api/agent/notifications', { role: 'agent' }, async ({ user }) => 
   }
   feed.push(...messages.map((m) => ({ kind: 'message', who: m.role === 'admin' ? store : m.name, t: m.t })),
     ...payouts.map((p) => ({ kind: 'payout', amount: p.amount, method: p.method, t: p.t })),
-    ...moves.map((m) => ({ kind: m.kind, order: m.order_no, amount: m.kind === 'approve' ? m.base : -m.amount, t: m.t })),
+    ...moves.map((m) => ({ kind: m.kind, order: m.order_no, amount: m.kind === 'approve' ? m.base : Math.abs(m.amount), t: m.t })),
     ...lessons.map((m) => ({ kind: m.section, what: m.name, t: m.t })),
     ...team.map((m) => ({ kind: 'team', who: m.name, parent: m.deeper ? m.parent : '', pending: m.status === 'pending', t: m.t })),
     ...logs.map((l) => ({ kind: l.code === 'signin' ? 'device' : 'wrong', n: l.n, place: l.place, t: l.t })));
@@ -1431,7 +1447,7 @@ route('GET', '/api/agent/payouts', { role: 'agent' }, async ({ user }) =>
   await db.prepare('SELECT id, amount, method, ref, note, created_at, undone_at FROM payouts WHERE agent_id = ? ORDER BY id DESC').all(user.id));
 
 // The agent's wallet: their own ledger lines only. For a team sale it shows who sold it, never the customer.
-const LEDGER_ROWS = `SELECT l.id, l.agent_id, l.kind, l.amount, l.base, l.ready_at, l.note, l.at, o.order_no, o.sub_id IS NOT NULL AS renewal, oc.role, s.name AS seller, p.method, p.ref,
+const LEDGER_ROWS = `SELECT l.id, l.agent_id, l.kind, l.amount, l.base, l.ready_at, l.note, l.at, o.order_no, o.sub_id IS NOT NULL AS renewal, CASE WHEN oc.helper = 1 THEN 'helper' ELSE oc.role END AS role, s.name AS seller, p.method, p.ref,
     l.who, o.id AS order_id FROM ledger l LEFT JOIN orders o ON o.id = l.order_id LEFT JOIN order_commissions oc ON oc.id = l.oc_id
     LEFT JOIN users s ON s.id = o.agent_id LEFT JOIN payouts p ON p.id = l.payout_id`;
 route('GET', '/api/agent/wallet', { role: 'agent' }, async ({ user }) => {
@@ -2191,7 +2207,7 @@ route('GET', '/api/admin/orders', { role: 'admin' }, async ({ query }) => {
   const splits = new Map();
   if (orders.length) {
     const ids = orders.map((o) => o.id);
-    for (const s of await db.prepare(`SELECT oc.order_id, oc.role, oc.gross, oc.amount, oc.ok, u.name, u.agent_code FROM ${OC} oc JOIN users u ON u.id = oc.agent_id
+    for (const s of await db.prepare(`SELECT oc.order_id, oc.agent_id, oc.role, oc.helper, oc.gross, oc.amount, oc.ok, u.name, u.agent_code FROM ${OC} oc JOIN users u ON u.id = oc.agent_id
         WHERE oc.order_id = ANY(?) ORDER BY oc.id`).all(ids)) {
       if (!splits.has(s.order_id)) splits.set(s.order_id, []);
       splits.get(s.order_id).push(s);
@@ -2207,9 +2223,9 @@ route('GET', '/api/admin/orders', { role: 'admin' }, async ({ query }) => {
   return {
     counts, limited: orders.length >= 2000,
     orders: orders.map((o) => {
-      const { token, ...rest } = o;
+      const { token, open_share, ...rest } = o;
       return { ...rest, link: `/order?no=${o.order_no}&t=${token}`, profit: o.net_profit, cost: o.net_cost,
-        payments: came.filter((x) => x.order_id === o.id), refunds: o.refunded ? backs.filter((x) => x.order_id === o.id) : [], items: by.get(o.id) || [], splits: splits.get(o.id) || [], again: again.filter((x) => x.for_order === o.id) };
+        payments: came.filter((x) => x.order_id === o.id), refunds: o.refunded ? backs.filter((x) => x.order_id === o.id) : [], items: by.get(o.id) || [], splits: splits.get(o.id) || [], open: ledger.openShares(o, splits.get(o.id) || []).filter((x) => !x.given && x.amount > 0), again: again.filter((x) => x.for_order === o.id) };
     }),
   };
 });
@@ -2238,10 +2254,15 @@ async function renewalSplit(sub, amount, n) {
 async function shareSub(sub, total) {
   const seller = await agentRow(sub.seller_id);
   if (!seller || !total) return [];
-  const split = await splitCommission(seller, total, null, { parent: await agentRow(sub.parent_id), grand: await agentRow(sub.grand_id) });
-  return split.filter((x) => x.role !== 'seller' || seller.status === 'active');
+  const first = await db.prepare('SELECT team FROM orders WHERE id = ?').get(sub.order_id);
+  const levels = new Map(pj((first && first.team) || '[]', []).map((x) => [x.id, x.level]));
+  return withoutGone(seller, await splitCommission(seller, total, null, { parent: await agentRow(sub.parent_id), grand: await agentRow(sub.grand_id), levels }));
 }
+// A seller who left gets nothing any more; the leaders do.
+const withoutGone = (seller, split) => Object.assign(split.filter((x) => x.role !== 'seller' || seller.status === 'active'), { open: split.open });
 async function saveSplit(orderId, split) {
+  const of = split.reduce((t, x) => t + x.amount, 0);
+  await db.prepare('UPDATE orders SET open_share = ? WHERE id = ?').run(split.open && split.open.length ? JSON.stringify({ of, list: split.open }) : '', orderId);
   for (const x of split) await db.prepare('INSERT INTO order_commissions (order_id, agent_id, role, amount) VALUES (?,?,?,?)').run(orderId, x.agent_id, x.role, x.amount);
   return split.reduce((t, x) => t + x.amount, 0);
 }
@@ -2747,8 +2768,9 @@ const events = extEvents({
   async splitFor(agentId, total) {
     const agent = await agentRow(agentId);
     if (!agent || !total) return [];
-    return (await splitCommission(agent, total)).filter((x) => x.role !== 'seller' || agent.status === 'active');
+    return withoutGone(agent, await splitCommission(agent, total));
   },
+  saveSplit,
   // An event that could not be used: one email an hour for each product.
   async failed(req, link, e, why, status) {
     if (!mail.mailStatus().configured || !(await sec.oncePerHour(`event:${link.product_id}`))) return;
@@ -2957,6 +2979,36 @@ route('POST', '/api/admin/orders/:id/refund', { role: 'admin' }, async ({ body, 
   await alertAdmins('alert_money', req, `${user.name} refunded order ${out.order_no}`, [['Amount', await rupees(amount)], ['Reason', reason]], 'If this was not you or your team, open Security and check who did it.');
   const em = await orderEmail(id, 'refunded', amount);
   return { ...out, emailed: em.sent, email_error: !em.sent && mail.mailStatus().configured ? em.error : undefined };
+});
+
+// A share that stayed with the company because nobody had that post goes to one agent who really helped with this sale. Only an admin can say so,
+// for this order only, and never to somebody who already has a part of it.
+route('POST', '/api/admin/orders/:id/helper', { role: 'admin' }, async ({ params, body, user, log }) => {
+  if (body.role !== 'parent' && body.role !== 'grandparent') throw bad('Choose the share');
+  const agentId = int(body.agent_id, { min: 1, name: 'Agent' });
+  const why = str(body.reason, { min: 3, max: 200, name: 'What they did' });
+  const out = await tx(async () => {
+    const o = await db.prepare(`SELECT o.*, ${ledger.CHECKING} AS checking FROM orders o WHERE o.id = ?`).get(Number(params.id) || 0);
+    if (!o) throw new HttpError(404, 'Order not found');
+    if (!['paid', 'in_progress', 'delivered'].includes(o.status)) throw bad('Only a paid order has commission to give');
+    if (o.checking) throw bad('Decide first who gets the commission of this order (Payouts, To review)');
+    const agent = await agentRow(agentId);
+    if (!agent || agent.status !== 'active') throw bad('Choose an active agent');
+    const rows = await db.prepare(`SELECT oc.* FROM ${OC} oc WHERE oc.order_id = ?`).all(o.id);
+    const share = ledger.openShares(o, rows).find((x) => x.role === body.role);
+    if (!share || !(share.amount > 0)) throw bad('That share is not open on this order');
+    if (share.given) throw bad('That share was given a moment ago. Open the order again to see it.');
+    if (agent.id === o.agent_id || rows.some((x) => x.agent_id === agent.id)) throw bad(`${agent.name} already has a part of this commission`);
+    await syncLedger(o.id);
+    const oc = Number((await db.prepare('INSERT INTO order_commissions (order_id, agent_id, role, amount, helper) VALUES (?,?,?,?,1)').run(o.id, agent.id, share.role, share.amount)).lastInsertRowid);
+    await ledger.add({ agent_id: agent.id, oc_id: oc, order_id: o.id, kind: 'earn', amount: share.amount });
+    const taken = await ledger.catchUp(o);
+    await syncLedger(o.id); // approved at once when the time for refunds is over already
+    await db.prepare(`UPDATE orders SET total_commission = total_commission + ?, comm_back = comm_back + ?, updated_at = ${NOW} WHERE id = ?`).run(share.amount, taken, o.id);
+    return { ok: true, order_no: o.order_no, name: agent.name, amount: share.amount - taken };
+  });
+  await log({ kind: 'payouts', what: `Gave an open share of order ${out.order_no} to a helper`, old: 'The company', now: `${out.name}, ${await rupees(out.amount)} (${why})`, level: 'warn' });
+  return out;
 });
 
 // The commission of an order that is paid with "got" instead of its full price "list": the same part of it, and never over the limit after your cost.
@@ -3294,7 +3346,7 @@ route('POST', '/api/admin/agents/:id/reject', { role: 'admin' }, async ({ params
 
 // ---------------------------------------------------------------- customer leads and meetings (backend/src/leads.js)
 // Orders for a customer who is the lead of another agent: the commission waits for the office (backend/src/checks.js).
-const checks = require('./src/checks')({ route, HttpError, bad, str, splitCommission, agentRow, syncLedger, startPlans });
+const checks = require('./src/checks')({ route, HttpError, bad, str, splitCommission, saveSplit, agentRow, syncLedger, startPlans });
 const leads = require('./src/leads')({ route, HttpError, bad, str, int, cleanDistrict, localNow, countTry: sec.countTry, mail,
   mailWrap: async (a, rows) => {
     const store = await storeName();
@@ -3824,7 +3876,7 @@ route('GET', '/api/admin/commissions', { role: 'admin' }, async () => {
   await syncLedger();
   const r = ledger.rules(await getSettings());
   const rows = await db.prepare(`SELECT o.id, o.order_no, o.customer_name, o.status, o.total, o.refunded, o.paid_at, o.delivered_at, substr(COALESCE(o.delivered_at, o.updated_at), 1, 10) AS day,
-      ${ledger.HELD} AS held, ${ledger.CHECKING} AS checking, oc.role, oc.amount, u.name, u.id AS agent_id FROM ${OC} oc JOIN orders o ON o.id = oc.order_id JOIN users u ON u.id = oc.agent_id
+      ${ledger.HELD} AS held, ${ledger.CHECKING} AS checking, CASE WHEN oc.helper = 1 THEN 'helper' ELSE oc.role END AS role, oc.amount, u.name, u.id AS agent_id FROM ${OC} oc JOIN orders o ON o.id = oc.order_id JOIN users u ON u.id = oc.agent_id
     WHERE NOT oc.ok AND oc.amount > 0 AND ${PAID} ORDER BY o.delivered_at NULLS LAST, o.id, oc.id`).all();
   const by = new Map();
   for (const { role, amount, name, agent_id, day, ...o } of rows) {
@@ -4112,17 +4164,17 @@ route('PUT', '/api/admin/settings', { role: 'admin' }, async ({ body, user, req,
   if (has('comm_cap_renew')) s.comm_cap_renew = String(num(body.comm_cap_renew || 0, { min: 0, max: 100, name: 'Commission limit of a renewal' }));
   if (has('remind_days')) s.remind_days = remind.TIMES[body.remind_days] ? String(body.remind_days) : '';
   if (has('remind_by')) s.remind_by = body.remind_by === 'email' ? 'email' : 'both';
-  if (has('vacant_share')) s.vacant_share = body.vacant_share === 'company' ? 'company' : 'seller';
+  if (has('empty_share')) s.empty_share = body.empty_share === 'seller' ? 'seller' : 'company';
   if (Number(s.payout_max) && Number(s.payout_min) > Number(s.payout_max)) throw bad('The smallest payout cannot be more than the largest');
   if (Number(s.team_parent_pct) + Number(s.team_grand_pct) > 90) throw bad('The two team shares together can be at most 90%, so the seller always keeps some commission');
   const before = await getSettings();
   const up = db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value');
   await tx(async () => { for (const [k, v] of Object.entries(s)) await up.run(k, v); });
   await logChanges(log, 'settings', '', { store_name: 'store name', tagline: 'tagline', currency: 'currency', whatsapp: 'WhatsApp number', hotline: 'hotline', company: 'company name', address: 'address', contact_phone: 'contact number', palette: 'colour theme',
-    team_parent_pct: "direct leader's share", team_grand_pct: "top leader's share", team_limit_l1: 'limit of Team Leaders per Business Development Manager', team_limit_l2: 'limit of Sales Partners per Team Leader',
+    team_parent_pct: "Team Leader's share", team_grand_pct: "manager's share", team_limit_l1: 'limit of Team Leaders per Business Development Manager', team_limit_l2: 'limit of Sales Partners per Team Leader',
     ...Object.fromEntries([['refund_days', 'days for refunds before commission is approved'], ['commission_approval', 'way commission is approved'], ['payout_days', 'payout days'], ['payout_min', 'smallest payout'],
-      ['payout_max', 'largest payout'], ['vacant_share', 'share of a missing leader'], ['renewal_months', 'months renewals pay commission'], ['comm_cap_first', 'commission limit of a sale'], ['comm_cap_renew', 'commission limit of a renewal'], ['remind_days', 'payment reminders'], ['remind_by', 'way payment reminders are sent']].filter(([k]) => s[k] !== undefined)) }, before, s,
-  (k, v) => (k === 'remind_days' ? remind.TIMES[v] || v : k === 'remind_by' ? (v === 'email' ? 'Email' : 'Email and SMS') : k === 'payout_days' ? ledger.RULES[v] || v : k === 'commission_approval' ? (v === 'admin' ? 'An admin approves' : 'By itself') : k === 'vacant_share' ? (v === 'company' ? 'The company' : 'The seller') : /^comm_cap/.test(k) ? (Number(v) ? `${v}% after your cost` : 'No limit') : /_pct$/.test(k) && v !== '' ? `${v}%` : v));
+      ['payout_max', 'largest payout'], ['empty_share', 'share of an empty post'], ['renewal_months', 'months renewals pay commission'], ['comm_cap_first', 'commission limit of a sale'], ['comm_cap_renew', 'commission limit of a renewal'], ['remind_days', 'payment reminders'], ['remind_by', 'way payment reminders are sent']].filter(([k]) => s[k] !== undefined)) }, before, s,
+  (k, v) => (k === 'remind_days' ? remind.TIMES[v] || v : k === 'remind_by' ? (v === 'email' ? 'Email' : 'Email and SMS') : k === 'payout_days' ? ledger.RULES[v] || v : k === 'commission_approval' ? (v === 'admin' ? 'An admin approves' : 'By itself') : k === 'empty_share' ? (v === 'seller' ? 'The seller' : 'The company') : /^comm_cap/.test(k) ? (Number(v) ? `${v}% after your cost` : 'No limit') : /_pct$/.test(k) && v !== '' ? `${v}%` : v));
   if (s.bank_details !== (before.bank_details || '')) await bankChanged(req, user, log, 'the bank details shown to customers', before.bank_details, s.bank_details);
   return { ok: true };
 });

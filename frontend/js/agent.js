@@ -28,11 +28,11 @@
   const { LEVEL_NAME } = TN;
   const UNDER = LEVEL_NAME[(user.level || 1) + 1]; // who is directly in this agent's team
   // Who an order came from, for team sales.
-  const fromLabel = (o) => (o.role === 'seller' ? '' : `<span class="badge brand">${icon('users', 'sm')}Team sale</span>`);
+  const fromLabel = (o) => (o.role === 'seller' ? '' : o.helper ? `<span class="badge brand">${icon('users', 'sm')}You helped</span>` : `<span class="badge brand">${icon('users', 'sm')}Team sale</span>`);
   // The customer of an own sale. For a team sale only the seller is known here.
   const orderWho = (o) => (o.role === 'seller' ? esc(o.customer_name) : `Sold by ${esc(o.seller_name || 'your team')}`);
   // Who got what from one order's commission: the seller, their leader, the top leader ("You" for this agent).
-  const SPLIT_ROLE = { seller: 'sold it', parent: 'leader', grandparent: 'top leader' };
+  const SPLIT_ROLE = { seller: 'sold it', parent: 'leader', grandparent: 'top leader', helper: 'helped' };
   // Plans paid every month or year: what the agent gets for each next payment.
   const renewLine = (p) => (p.renew_share ? `<small class="renew-line">${p.billing === 'year' ? `Then ${money(p.renew_share)} every year` : `Then ${money(p.renew_share)} every month`}</small>` : '');
   const splitLine = (o) => (o.split && o.split.length > 1 ? `<div class="split-line" title="How this order's commission was shared">
@@ -61,6 +61,7 @@
     lead_accept: ['briefcase', 'ok', 'leads', () => 'The office accepted your customer'], lead_extend: ['briefcase', 'ok', 'leads', () => 'You got more days for a customer'],
     lead_transfer: ['briefcase', 'brand', 'leads', () => 'The office gave you a customer'], lead_lost: ['briefcase', 'warn', 'leads', () => 'The office closed a customer'], lead_answer: ['briefcase', 'info', 'leads', () => 'The office answered your request'],
     check_kept: ['check', 'ok', 'orders', (x) => `The office checked ${x.order}. The sale is yours.`], check_moved: ['refresh', 'warn', 'payouts', (x) => `The office gave the sale ${x.order} to another agent`], check_got: ['wallet', 'ok', 'orders', (x) => `The office gave you the sale ${x.order}`],
+    helped: ['wallet', 'ok', 'payouts', (x) => `You get a share for helping with ${x.order}`],
     device: ['shield', 'warn', 'profile', () => 'Your account was opened on a new device'], wrong: ['shield', 'bad', 'profile', () => 'Many wrong passwords for your account'],
   };
   async function bellItems() {
@@ -137,7 +138,7 @@
     };
 
     const recentOrdersHtml = d.recent.length ? `<div class="list-rows">${d.recent.slice(0, 4).map((o) => `<div>
-      <div style="flex:1;min-width:0"><b>${orderWho(o)}</b> ${fromLabel(o)}<div class="small muted">${esc(o.order_no)} &middot; ${TN.timeAgo(o.created_at)}${o.role !== 'seller' ? ` &middot; ${o.role === 'parent' ? 'you are their leader' : 'you are their top leader'}` : ''}</div></div>
+      <div style="flex:1;min-width:0"><b>${orderWho(o)}</b> ${fromLabel(o)}<div class="small muted">${esc(o.order_no)} &middot; ${TN.timeAgo(o.created_at)}${o.role !== 'seller' ? ` &middot; ${o.helper ? 'you helped with this sale' : o.role === 'parent' ? 'you are their leader' : 'you are their top leader'}` : ''}</div></div>
       <div style="text-align:right"><div class="comm"><b>+${money(o.my_share)}</b></div>${TN.statusPill(o.status)}</div></div>`).join('')}</div>`
       : `<div class="empty" style="padding:24px">${icon('receipt', 'lg')}<b style="margin-top:10px">No orders yet</b>Share your link below to get your first sale.</div>`;
 
@@ -381,7 +382,7 @@
       }
       $('#list').innerHTML = `<div class="table-wrap d-only"><table class="t"><thead><tr><th>Order</th><th>Customer</th><th>Items</th><th class="num">Order value</th><th>Commission shared</th><th class="num">Your share</th><th>Status</th></tr></thead><tbody>
         ${rows.map((o) => `<tr data-no="${esc(o.order_no)}"><td><b style="white-space:nowrap">${esc(o.order_no)}</b><div class="small muted">${TN.fmtDate(o.created_at)}</div></td>
-          <td>${orderWho(o)}<div class="small muted">${o.role === 'seller' ? esc(o.phone) : 'Team sale'}</div></td>
+          <td>${orderWho(o)}<div class="small muted">${o.role === 'seller' ? esc(o.phone) : o.helper ? 'You helped' : 'Team sale'}</div></td>
           <td class="small">${o.items.map((i) => `${esc(i.product_name)} <span class="muted">${esc(i.plan_name)}${i.qty > 1 ? ` &times;${i.qty}` : ''}</span>`).join('<br>')}</td>
           <td class="num">${money(o.subtotal)}<div class="small muted">commission ${money(o.total_commission)}</div></td>
           <td>${splitLine(o) || '<span class="small muted">All yours</span>'}</td>
@@ -834,7 +835,7 @@
       $('#wList').innerHTML = rows.length ? `<div class="list-rows">${rows.map((x) => {
         const [text, ic, tone] = LINE[x.kind];
         const v = x.kind === 'approve' ? x.base : x.amount;
-        return `<div><span class="w-ic tone-${tone}">${icon(ic, 'sm')}</span><div style="flex:1;min-width:0"><b>${x.kind === 'earn' && x.renewal ? 'A customer paid for their plan again' : x.kind === 'earn' && x.seller ? 'Your team made a sale' : text}</b><div class="small muted" style="overflow-wrap:anywhere">${sub(x)}</div></div>
+        return `<div><span class="w-ic tone-${tone}">${icon(ic, 'sm')}</span><div style="flex:1;min-width:0"><b>${x.kind === 'earn' && x.role === 'helper' ? 'You helped with a sale' : x.kind === 'earn' && x.renewal ? 'A customer paid for their plan again' : x.kind === 'earn' && x.seller ? 'Your team made a sale' : text}</b><div class="small muted" style="overflow-wrap:anywhere">${sub(x)}</div></div>
           <b class="tnum ${x.kind === 'approve' ? 'muted' : ''}" style="white-space:nowrap${x.kind === 'approve' ? '' : `;color:var(--${v < 0 ? (x.kind === 'payout' ? 'ink' : 'bad') : 'ok'})`}">${x.kind === 'approve' ? '' : v < 0 ? '&minus; ' : '+ '}${money(Math.abs(v))}</b></div>`;
       }).join('')}</div>` : '<p class="muted small">Nothing here yet.</p>';
     };

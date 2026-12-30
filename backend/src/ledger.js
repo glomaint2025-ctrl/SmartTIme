@@ -21,7 +21,7 @@ function rules(s) {
     auto: s.commission_approval !== 'admin',
     payday: RULES[s.payout_days] === undefined ? '15,last' : s.payout_days,
     min: whole(s.payout_min, 0), max: whole(s.payout_max, 0),
-    vacant: s.vacant_share === 'company' ? 'company' : 'seller',
+    vacant: s.empty_share === 'seller' ? 'seller' : 'company',
   };
 }
 
@@ -38,8 +38,8 @@ function nextPayday(day, rule) {
 }
 
 // Use in place of the order_commissions table: amount is what is left after refunds, gross what it was, ok = approved.
-const OC = `(SELECT c.id, c.order_id, c.agent_id, c.role, c.amount AS gross, (c.amount + COALESCE(SUM(l.amount) FILTER (WHERE l.kind = 'reverse'), 0))::int AS amount,
-  COALESCE(BOOL_OR(l.kind = 'approve'), false) AS ok FROM order_commissions c LEFT JOIN ledger l ON l.oc_id = c.id WHERE c.moved = 0 GROUP BY c.id, c.order_id, c.agent_id, c.role, c.amount)`;
+const OC = `(SELECT c.id, c.order_id, c.agent_id, c.role, c.helper, c.amount AS gross, (c.amount + COALESCE(SUM(l.amount) FILTER (WHERE l.kind = 'reverse'), 0))::int AS amount,
+  COALESCE(BOOL_OR(l.kind = 'approve'), false) AS ok FROM order_commissions c LEFT JOIN ledger l ON l.oc_id = c.id WHERE c.moved = 0 GROUP BY c.id, c.order_id, c.agent_id, c.role, c.helper, c.amount)`;
 
 // An order (o) that still has a commission product without a cost: nothing of it is approved, by itself or by hand.
 const HELD = 'EXISTS (SELECT 1 FROM order_items hi WHERE hi.order_id = o.id AND hi.unit_cost = 0 AND hi.cost_free = 0 AND hi.unit_commission > 0)';
@@ -104,6 +104,26 @@ async function reverse(orderId, back, total, { refundId, note, who }) {
   return sum;
 }
 
+// A commission line that was added after a refund: take the same part of it back too. Call inside tx(). Returns the amount taken.
+async function catchUp(o) {
+  let back = 0, taken = 0;
+  for (const r of await db.prepare('SELECT * FROM refunds WHERE order_id = ? ORDER BY id').all(o.id)) {
+    back += r.amount;
+    const part = await reverse(o.id, back, o.total, { refundId: r.id, note: r.reason, who: r.who });
+    taken += part;
+    if (part) await db.prepare('UPDATE refunds SET commission = commission + ? WHERE id = ?').run(part, r.id);
+  }
+  return taken;
+}
+
+// The shares of an order that nobody had, as they are now (a discount or a smaller payment lowers them like the others). rows = its commission lines.
+function openShares(o, rows) {
+  let x = null; try { x = JSON.parse(o.open_share || 'null'); } catch { /* none */ }
+  if (!x) return [];
+  const now = rows.filter((r) => !r.helper).reduce((t, r) => t + (r.gross ?? r.amount), 0);
+  return x.list.map((s) => ({ role: s.role, amount: x.of ? Math.round(s.amount * now / x.of) : s.amount, given: rows.some((r) => r.helper && r.role === s.role) }));
+}
+
 // The wallet of each agent. pending (paid by the customer, not approved yet) -> soon (approved, waiting for the payout day)
 // -> available -> paid. balance = soon + available; below zero = the agent was paid for something that was refunded later.
 async function wallets(ids) {
@@ -125,4 +145,4 @@ async function wallets(ids) {
 }
 const EMPTY = { pending: 0, pending_orders: 0, earned: 0, reversed: 0, paid: 0, settled: 0, balance: 0, soon: 0, soon_at: '', available: 0 };
 
-module.exports = { HELD, CHECKING, RULES, OC, EMPTY, rules, nextPayday, addDays, add, sync, approve, reverse, wallets };
+module.exports = { HELD, CHECKING, RULES, OC, EMPTY, rules, nextPayday, addDays, add, sync, approve, reverse, catchUp, openShares, wallets };

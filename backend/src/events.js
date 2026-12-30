@@ -38,7 +38,7 @@ function unlock(productId, stored) {
 }
 const same = (a, b) => { const h = (v) => crypto.createHash('sha256').update(String(v)).digest(); return crypto.timingSafeEqual(h(a), h(b)); };
 
-// kit = what this needs from server.js: { HttpError, localTime, today, priceFor, agentPlan, splitFor, newOrderNo, paidPlanName, startPlans, renewalOrder, changeOrder, refundOrder, planChoices, syncLedger, rupees, failed }
+// kit = what this needs from server.js: { HttpError, localTime, today, priceFor, agentPlan, splitFor, saveSplit, newOrderNo, paidPlanName, startPlans, renewalOrder, changeOrder, refundOrder, planChoices, syncLedger, rupees, failed }
 module.exports = (kit) => {
   const { HttpError } = kit;
   const wrong = (msg) => new HttpError(422, msg);
@@ -190,7 +190,7 @@ module.exports = (kit) => {
       VALUES (?,?,?,?,?,?,?,'bank',?,?,?,?,'delivered',?,?,?,?)`).run(no, crypto.randomBytes(16).toString('hex'), x.agent_id, x.customer_name, x.phone, x.email, note, e.amount, e.amount, plan.cost_price, total, e.at, e.at, e.at, e.at)).lastInsertRowid);
     await db.prepare(`INSERT INTO order_items (order_id, product_id, plan_id, product_name, plan_name, image, icon, type, delivery_mode, qty, unit_price, unit_cost, cost_free, unit_commission, billing, renew_type, renew_value)
       VALUES (?,?,?,?,?,?,?,?,'manual',1,?,?,?,?,?,?,?)`).run(orderId, p.id, plan.id, p.name, kit.paidPlanName(plan), image, p.category_icon || 'box', p.type, e.amount, plan.cost_price, plan.cost_free, total, plan.billing, ...deal.renew);
-    for (const s of split) await db.prepare('INSERT INTO order_commissions (order_id, agent_id, role, amount) VALUES (?,?,?,?)').run(orderId, s.agent_id, s.role, s.amount);
+    await kit.saveSplit(orderId, split);
     await markSale(orderId); // OnlineXco does not send the district of the customer
     return { id: orderId, order_no: no, commission: total };
   }

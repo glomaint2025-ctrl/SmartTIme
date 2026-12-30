@@ -13,15 +13,16 @@ const FAMILY = '(o.id = k.order_id OR o.sub_id IN (SELECT s.id FROM subs s WHERE
 const PAID = "o.status IN ('paid','in_progress','delivered')";
 const OPEN = `k.closed_at = '' AND EXISTS (SELECT 1 FROM orders o WHERE o.id = k.order_id AND o.sub_id IS NULL) AND EXISTS (SELECT 1 FROM ${ledger.OC} oc JOIN orders o ON o.id = oc.order_id WHERE ${FAMILY} AND ${PAID} AND NOT oc.ok AND oc.amount > 0)`;
 
-module.exports = ({ route, HttpError, bad, str, splitCommission, agentRow, syncLedger, startPlans }) => {
+module.exports = ({ route, HttpError, bad, str, splitCommission, saveSplit, agentRow, syncLedger, startPlans }) => {
   const count = async () => (await db.prepare(`SELECT COUNT(*) n FROM order_checks k WHERE ${OPEN}`).get()).n;
   const family = (id) => db.prepare(`SELECT o.* FROM orders o, (SELECT ?::int AS order_id) k WHERE ${FAMILY} AND ${PAID} ORDER BY o.id`).all(id);
-  // The whole commission of an order as it was sold. The lines also have a share that stayed with the company because there was no leader.
+  // The whole commission of an order as it was sold, also the shares that stayed with the company because a post above the seller was empty.
   const whole = async (o) => {
-    const split = await db.prepare('SELECT c.agent_id, c.role, c.amount FROM order_commissions c WHERE c.order_id = ? AND c.moved = 0 ORDER BY c.id').all(o.id);
+    const split = await db.prepare('SELECT c.agent_id, c.role, c.helper, c.amount FROM order_commissions c WHERE c.order_id = ? AND c.moved = 0 ORDER BY c.id').all(o.id);
     const items = await db.prepare('SELECT SUM(qty * unit_commission)::int AS sum, SUM(qty)::int AS n FROM order_items WHERE order_id = ?').get(o.id);
     const gross = split.reduce((t, x) => t + x.amount, 0);
-    return { split, total: items.sum > gross + items.n ? items.sum : gross };
+    const open = ledger.openShares(o, split).filter((x) => !x.given).reduce((t, x) => t + x.amount, 0);
+    return { split, total: open ? gross + open : items.sum > gross + items.n ? items.sum : gross };
   };
   const ROW = `SELECT k.order_id, k.created_at AS found_at, k.decision, k.reason, k.who, k.closed_at, o.order_no, o.customer_name, o.phone, o.total, o.refunded, o.status, o.created_at AS ordered_at, o.agent_id AS now_id,
       s.id AS seller_id, s.name AS seller, s.agent_code AS seller_code, w.id AS owner_id, w.name AS owner, w.agent_code AS owner_code, w.status AS owner_status,
@@ -61,18 +62,11 @@ module.exports = ({ route, HttpError, bad, str, splitCommission, agentRow, syncL
     }
     await db.prepare('UPDATE order_commissions SET moved = 1 WHERE order_id = ?').run(o.id);
     const split = total > 0 ? await splitCommission(agent, total) : [];
-    for (const x of split) {
-      const id = Number((await db.prepare('INSERT INTO order_commissions (order_id, agent_id, role, amount) VALUES (?,?,?,?)').run(o.id, x.agent_id, x.role, x.amount)).lastInsertRowid);
-      await ledger.add({ agent_id: x.agent_id, oc_id: id, order_id: o.id, kind: 'earn', amount: x.amount });
-    }
-    let back = 0, taken = 0;
-    for (const r of await db.prepare('SELECT * FROM refunds WHERE order_id = ? ORDER BY id').all(o.id)) {
-      back += r.amount;
-      const part = await ledger.reverse(o.id, back, o.total, { refundId: r.id, note: r.reason, who: r.who });
-      taken += part;
-      await db.prepare('UPDATE refunds SET commission = ? WHERE id = ?').run(part, r.id);
-    }
-    await db.prepare("UPDATE orders SET agent_id = ?, team = '', total_commission = ?, comm_back = ? WHERE id = ?").run(agent.id, split.reduce((t, x) => t + x.amount, 0), taken, o.id);
+    const sum = await saveSplit(o.id, split);
+    await syncLedger(o.id);
+    await db.prepare('UPDATE refunds SET commission = 0 WHERE order_id = ?').run(o.id);
+    const taken = await ledger.catchUp(o);
+    await db.prepare("UPDATE orders SET agent_id = ?, team = '', total_commission = ?, comm_back = ? WHERE id = ?").run(agent.id, sum, taken, o.id);
     await db.prepare(`${SALE_TEAM} AND o.id = ?`).run(o.id);
   }
 
