@@ -1,4 +1,5 @@
 'use strict';
+const { halfOf } = require('./subs');
 // Gloma's own products, prices and commissions, from the "SmartTime V2" specification (section 4 and 5).
 // Admin -> Products -> "Gloma products" shows this list and adds what is not in the store yet. It never changes a price that is already there.
 const MANUAL = ['manual', '']; // the product page then says "We will contact you"
@@ -104,7 +105,7 @@ async function apply(db, now) {
       const pid = Number((await db.prepare(`INSERT INTO products (category_id, tagline, description, features, words, code, name, brand, type, delivery_mode, delivery_time, requirements_prompt, featured, active)
         VALUES (?,?,?,?,?,?,?,'Gloma',?,?,?,?,?,?)`).run(...texts, g.name, g.type, mode, time, g.web ? WEB_ASK.requirements_prompt : '', g.featured, g.hidden ? 0 : 1)).lastInsertRowid);
       for (const [i, [name, code, billing, price, ctype, cval, on]] of g.plans.entries()) {
-        await db.prepare('INSERT INTO plans (product_id, name, code, billing, price, commission_type, commission_value, sort, active) VALUES (?,?,?,?,?,?,?,?,?)').run(pid, name, code, billing, price, ctype, cval, i, on);
+        await db.prepare('INSERT INTO plans (product_id, name, code, billing, price, commission_type, commission_value, sort, active, renew_type, renew_value) VALUES (?,?,?,?,?,?,?,?,?,?,?)').run(pid, name, code, billing, price, ctype, cval, i, on, ...halfOf(ctype, cval));
       }
     }
     done.push({ name: g.name, todo, id });

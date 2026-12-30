@@ -37,11 +37,13 @@
     const { wait: w, feed } = await api('/api/admin/notifications');
     shell.setBadge('orders', w.slips + w.deliver);
     shell.setBadge('agents', w.agents);
+    shell.setBadge('renewals', w.renewals);
     shell.setBadge('messages', w.unread);
     const many = (n, one, more) => `${n} ${n === 1 ? one : more}`;
     const todo = [];
     if (w.slips) todo.push({ icon: 'bank', tone: 'warn', label: `${many(w.slips, 'payment slip', 'payment slips')} to check`, sub: 'Confirm the money is in your bank', href: '#orders' });
     if (w.deliver) todo.push({ icon: 'code', tone: 'info', label: `${many(w.deliver, 'order', 'orders')} to deliver`, sub: 'Paid, waiting for the website or files', href: '#orders' });
+    if (w.renewals) todo.push({ icon: 'refresh', tone: 'warn', label: `${many(w.renewals, 'plan', 'plans')} to be paid again`, sub: 'The next payment is due', href: '#renewals' });
     if (w.agents) todo.push({ icon: 'users', tone: 'brand', label: `${many(w.agents, 'agent', 'agents')} to approve`, sub: 'New sign-ups waiting', href: '#agents' });
     if (w.commissions) todo.push({ icon: 'wallet', tone: 'ok', label: `Approve commission of ${many(w.commissions, 'order', 'orders')}`, sub: 'The time for refunds is over', href: '#payouts' });
     if (w.unread) todo.push({ icon: 'chat', tone: 'info', label: many(w.unread, 'unread message', 'unread messages'), sub: 'From your agents', href: '#messages' });
@@ -64,6 +66,7 @@
     nav: [
       { key: 'overview', label: 'Dashboard', short: 'Home', icon: 'home', title: 'Dashboard' },
       { key: 'orders', label: 'Orders', icon: 'receipt' },
+      { key: 'renewals', label: 'Renewals', icon: 'refresh', title: 'Monthly and yearly plans' },
       { key: 'products', label: 'Products', icon: 'tag' },
       { key: 'agents', label: 'Agents', icon: 'users' },
       { key: 'districts', label: 'Districts', icon: 'pin', title: 'District network' },
@@ -72,7 +75,7 @@
       { key: 'settings', label: 'Settings', icon: 'settings', title: 'Store settings' },
       { key: 'security', label: 'Security', icon: 'shield' },
     ],
-    onRoute: (key, view) => ({ overview, orders, products, agents, messages: messagesView, payouts, categories, settings: settingsView, security: (el) => security.view(el), districts: (el) => districts.view(el) }[key](view)),
+    onRoute: (key, view) => ({ overview, orders, renewals, products, agents, messages: messagesView, payouts, categories, settings: settingsView, security: (el) => security.view(el), districts: (el) => districts.view(el) }[key](view)),
   });
 
   async function refreshBadges(range) {
@@ -317,6 +320,7 @@
     if (o.pending_agents) todos.push(['#agents', `Approve ${o.pending_agents} new agent${o.pending_agents === 1 ? '' : 's'}`, 'They are waiting to start selling', 'Today', false]);
     for (const k of o.low_keys.slice(0, 3)) todos.push(['#products', `Add keys for ${k.name}`, k.keys ? `Only ${k.keys} left` : 'Sold out until you add more', k.keys ? `${k.keys} left` : 'Sold out', !k.keys]);
     if (o.commission_owed > 0) todos.push(['#payouts', `Pay agents ${money(o.commission_owed)}`, 'Approved commission, ready to be paid', 'This week', false]);
+    if (o.renewals) todos.push(['#renewals', `${o.renewals} plan${o.renewals === 1 ? '' : 's'} to be paid again`, 'The next payment is due', 'Today', true]);
     if (o.to_approve) todos.push(['#payouts', `Approve commission of ${o.to_approve} order${o.to_approve === 1 ? '' : 's'}`, 'Delivered, and the time for refunds is over', 'This week', false]);
     if (o.commission_back > 0) todos.push(['#payouts', `Get back ${money(o.commission_back)}`, 'Paid to agents for orders that were refunded later', 'This week', false]);
     const todoHtml = todos.length ? `<div class="todo">${todos.map(([href, t, s, when, hot]) => `<a href="${href}"><span class="box"></span><span><b>${esc(t)}</b><small>${esc(s)}</small></span><span class="when ${hot ? 'hot' : ''}">${esc(when)}</span></a>`).join('')}</div>`
@@ -405,7 +409,7 @@
     let filter = data.counts.slip ? 'slip' : (data.counts.in_progress ? 'in_progress' : '');
     let q = '';
     // More filters: date, agent (one agent, or a leader with their whole team), product, the agent's district, direct/agent sales.
-    const fs = { date: '', date_from: '', date_to: '', agent: '', product: '', dist: '', kind: '', to: '' };
+    const fs = { date: '', date_from: '', date_to: '', agent: '', product: '', dist: '', kind: '', to: '', pay: '' };
     const kidsAll = childrenMap(agentList);
     const teamIds = (id) => new Set([id, ...descendants(id, kidsAll).map((x) => x.a.id)]);
     const leaders = agentList.filter((a) => (kidsAll.get(a.id) || []).length).sort((a, b) => a.level - b.level || a.name.localeCompare(b.name));
@@ -428,6 +432,7 @@
         { group: 'One agent only', items: agentList.slice().sort((a, b) => a.name.localeCompare(b.name)).map((a) => [`a${a.id}`, `${a.name} (${a.agent_code})`]) }] },
       { key: 'to', label: 'Assigned to', all: 'Anyone', options: [['none', 'Nobody yet'], ...team.map((t) => [String(t.id), t.me ? `${t.name} (you)` : t.name])] },
       { key: 'kind', label: 'Sold by', all: 'Anyone', options: [['direct', 'Direct (no agent)'], ['agent', 'Through an agent']] },
+      { key: 'pay', label: 'Payment', all: 'Any payment', options: [['first', 'First payments'], ['renewal', 'Renewals']] },
       { key: 'product', label: 'Product', all: 'Any product', options: productNames.map((n) => [n, n]) },
       { key: 'dist', label: "Agent's district", all: 'Any district', options: TN.DISTRICTS.filter((d) => agentDists.includes(d)).map((d) => [d, d]) },
     ], fs, async () => {
@@ -447,6 +452,7 @@
       if (s && !`${o.order_no} ${o.customer_name} ${o.phone} ${o.email} ${o.agent_name || ''} ${o.agent_code || ''} ${o.assigned_name || ''}`.toLowerCase().includes(s)) return false;
       if (!inSpan(o.created_at, span)) return false;
       if (fs.to && (fs.to === 'none' ? o.assigned_to || o.status === 'cancelled' : String(o.assigned_to) !== fs.to)) return false;
+      if (fs.pay && (fs.pay === 'renewal') !== !!o.sub_id) return false;
       if (fs.kind === 'direct' && o.agent_id) return false;
       if (fs.kind === 'agent' && !o.agent_id) return false;
       if (fs.agent) {
@@ -487,7 +493,7 @@
           <td>${who(o)}</td>
           <td class="num"><b>${money(o.total)}</b>${backLine(o)}</td>
           <td class="num"><b style="color:${o.status === 'cancelled' ? 'var(--ink-3)' : o.profit < 0 ? 'var(--bad)' : 'var(--ok)'}">${money(o.profit)}</b></td>
-          <td><div class="stack" style="gap:4px">${TN.statusPill(o.status)}${nextStep(o)}</div></td></tr>`).join('')}</tbody></table></div>
+          <td><div class="stack" style="gap:4px">${TN.statusPill(o.status)}${nextStep(o)}${o.sub_id ? '<span class="small muted">Renewal</span>' : ''}</div></td></tr>`).join('')}</tbody></table></div>
         <div class="m-list m-only">${rows.map((o) => `<div class="m-item" data-open="${o.id}" style="cursor:pointer"><div class="grow"><b>${esc(o.customer_name)}</b>
           <small>${esc(o.order_no)} &middot; ${TN.timeAgo(o.created_at)}${o.agent_name ? ` &middot; ${esc(o.agent_name)} (${esc(o.agent_code)})` : ''}</small>
           <div class="row wrap-row" style="margin-top:6px;gap:6px">${TN.statusPill(o.status)}${nextStep(o)}${who(o)}</div></div>
@@ -551,6 +557,25 @@
       };
     }
 
+    // The customer already has this plan: is this its next payment, or one more plan? The commission is different.
+    function renewChoice(o, allAuto) {
+      const m = TN.modal({
+        title: `Payment for ${o.order_no}`,
+        body: `<div class="form-grid"><p style="margin:0">${esc(o.customer_name)} already has <b>${esc(o.items[0].product_name)}</b>. What is this payment for?</p>
+          <div class="stack" style="gap:10px">${o.again.map((x, i) => `<label class="pick"><input type="radio" name="rn" value="${x.id}" ${i ? '' : 'checked'}><span><b>${x.status === 'active' ? 'The next payment of that plan' : 'Start the stopped plan again'}</b>
+              <small>${x.status === 'active' ? `Due on ${niceDay(x.next_at)}` : `Stopped on ${niceDay(x.ended_at)}`}. Renewal commission${x.seller ? ` goes to ${esc(x.seller)}, who sold it first` : ''}.</small></span></label>`).join('')}
+            <label class="pick"><input type="radio" name="rn" value=""><span><b>One more plan</b><small>A new sale with the full commission.</small></span></label></div>
+          <p class="small muted" style="margin:0">Check that ${money(o.total)} is in your bank first.${allAuto ? ' Keys will be shown to the customer right away.' : ''}</p></div>`,
+        foot: `<button class="btn ghost" data-close>Close</button><button class="btn primary" id="rnGo">${icon('check', 'sm')}Payment received</button>`,
+      });
+      $('#rnGo', m.el).onclick = async (e) => {
+        const b = e.currentTarget;
+        TN.setBusy(b, true);
+        await act(o, 'confirm_payment', { renew: Number($('[name=rn]:checked', m.el).value) || 0 }, m);
+        TN.setBusy(b, false);
+      };
+    }
+
     function openOrder(o) {
       const fullLink = `${location.origin}${o.link}`;
       const hasManual = o.items.some((i) => i.delivery_mode === 'manual');
@@ -586,7 +611,7 @@
         title: `Order ${o.order_no}`, wide: true,
         body: `<div class="dash-grid" style="margin-top:0">
           <div>
-            <div class="row wrap-row">${TN.statusPill(o.status)}<span class="muted small">${TN.fmtDate(o.created_at, true)}</span></div>
+            <div class="row wrap-row">${TN.statusPill(o.status)}${o.sub_id ? '<span class="badge info">Renewal</span>' : ''}<span class="muted small">${TN.fmtDate(o.created_at, true)}</span></div>
             <div style="margin-top:6px">${itemsHtml}</div>
             <div class="calc" style="margin-top:14px">
               <div class="sum-row"><span>Total paid by customer</span><b>${money(o.total)}</b></div>
@@ -639,6 +664,7 @@
       $$('[data-act]', m.el).forEach((b) => b.addEventListener('click', async () => {
         const a = b.dataset.act;
         if (a === 'cancel' && !(await TN.confirmBox(`Cancel order ${o.order_no}? The agent will not get commission. Keys already shown to the customer stay with them.`, { okText: 'Cancel order', danger: true }))) return;
+        if (a === 'confirm_payment' && o.again.length) { m.close(); renewChoice(o, allAuto); return; }
         if (a === 'confirm_payment' && !(await TN.confirmBox(`Did you receive ${money(o.total)} in your bank for ${o.order_no}?${allAuto ? ' Keys will be shown to the customer right away.' : ''}`, { okText: 'Yes, payment received' }))) return;
         const note = $('#dNote', m.el);
         TN.setBusy(b, true);
@@ -669,6 +695,98 @@
       return;
     }
     render();
+  }
+
+  // ============================================================ RENEWALS
+  // Plans customers pay every month or year. Recording a payment makes an order, and its commission is the renewal commission.
+  const PLAN_STATE = { overdue: ['Overdue', 'bad'], soon: ['Due soon', 'warn'], active: ['Active', 'ok'], stopped: ['Stopped', ''] };
+  let subTab = '';
+  async function renewals(view) {
+    const { subs, today, months } = await api('/api/admin/subs');
+    let q = '';
+    const every = (x) => (x.billing === 'year' ? 'year' : 'month');
+    const live = subs.filter((x) => x.state !== 'stopped');
+    const n = (k) => subs.filter((x) => x.state === k).length;
+    const late = subs.filter((x) => x.state === 'overdue');
+    const TABS = [['', 'All', subs.length], ['overdue', 'Overdue', n('overdue')], ['soon', 'Due in 7 days', n('soon')], ['active', 'Active', n('active')], ['stopped', 'Stopped', n('stopped')]];
+    view.innerHTML = `<div id="subWrap"><div class="stats">
+        ${TN.statCard({ label: 'Every month', value: money(live.reduce((t, x) => t + x.price / (x.billing === 'year' ? 12 : 1), 0)), sub: `${live.length} running plan${live.length === 1 ? '' : 's'}`, ic: 'refresh', hl: true })}
+        ${TN.statCard({ label: 'Overdue', value: money(late.reduce((t, x) => t + x.price, 0)), sub: `${late.length} plan${late.length === 1 ? '' : 's'}`, ic: 'alert', tone: 'bad' })}
+        ${TN.statCard({ label: 'Due in 7 days', value: money(subs.filter((x) => x.state === 'soon').reduce((t, x) => t + x.price, 0)), sub: `${n('soon')} plan${n('soon') === 1 ? '' : 's'}`, ic: 'calendar', tone: 'warn' })}
+        ${TN.statCard({ label: 'Renewals paid', value: money(subs.reduce((t, x) => t + x.payments.reduce((a, o) => a + (o.status === 'cancelled' ? 0 : o.total - o.refunded), 0), 0)), sub: 'Up to now', ic: 'check', tone: 'ok' })}
+      </div>
+      <div class="chips" id="subTabs" role="tablist" style="margin:16px 0 14px"></div>
+      <div class="toolbar"><div class="input-group">${icon('search', 'sm')}<input class="input" id="sq" type="search" placeholder="Customer, phone, product or agent" aria-label="Search plans"></div></div>
+      <div id="subSum"></div><div id="subList"></div>
+      <p class="small muted" style="margin:14px 2px 0">${months ? `A renewal pays commission for ${months} months after the first payment.` : 'A renewal always pays commission.'} Change it in Settings, and the rate of each plan in Products.</p></div>`;
+    let shown = [];
+    const state = (x) => `<span class="badge ${PLAN_STATE[x.state][1]}">${PLAN_STATE[x.state][0]}</span>`;
+    const next = (x) => (x.state === 'stopped' ? `<span class="muted">${niceDay(x.ended_at)}</span><div class="small muted">${esc(x.end_note)}</div>` : `${niceDay(x.next_at)}<div class="small muted">Paid ${x.cycles} ${every(x)}${x.cycles === 1 ? '' : 's'}</div>`);
+    const acts = (x) => `<div class="row" style="gap:6px;justify-content:flex-end"><button class="btn sm ${x.state === 'overdue' || x.state === 'soon' ? 'primary' : 'ghost'}" data-pay="${x.id}">${x.state === 'stopped' ? 'Start again' : 'Record payment'}</button>${x.state === 'stopped' ? '' : `<button class="btn sm ghost" data-stop="${x.id}">Stop</button>`}</div>`;
+    const seller = (x) => (x.seller ? `${esc(x.seller)}<div class="small muted">${esc(x.agent_code)}${x.seller_off ? ', suspended' : ''}</div>` : '<span class="muted">-</span>');
+    const plan = (x) => `${esc(x.product_name)}<div class="small muted">${esc(x.plan_name.replace(/, 1 (month|year)$/, ''))}${x.qty > 1 ? ` &times; ${x.qty}` : ''}</div>`;
+    const draw = () => {
+      $('#subTabs').innerHTML = TABS.map(([k, l, c]) => `<button type="button" role="tab" aria-selected="${subTab === k}" class="chip ${subTab === k ? 'active' : ''}" data-tab="${k}">${l} <span class="count">${c}</span></button>`).join('');
+      const s = q.trim().toLowerCase();
+      shown = subs.filter((x) => (!subTab || x.state === subTab) && (!s || `${x.customer_name} ${x.phone} ${x.product_name} ${x.plan_name} ${x.seller} ${x.agent_code} ${x.order_no} ${x.payments.map((o) => o.order_no).join(' ')}`.toLowerCase().includes(s)));
+      $('#subSum').innerHTML = shown.length ? `<div class="fsum"><span><b>${shown.length}</b> plan${shown.length === 1 ? '' : 's'}</span><span class="spacer"></span><button type="button" class="btn sm ghost" id="scsv">${icon('download', 'sm')}Export CSV</button></div>` : '';
+      $('#subList').innerHTML = shown.length ? `<div class="table-wrap d-only"><table class="t"><thead><tr><th>Customer</th><th>Plan</th><th>Sold by</th><th class="num">Price</th><th>Next payment</th><th>Status</th><th></th></tr></thead><tbody>
+          ${shown.map((x) => `<tr><td><b>${esc(x.customer_name)}</b><div class="small muted">${esc(x.phone)}</div></td><td>${plan(x)}</td><td>${seller(x)}</td><td class="num"><b>${money(x.price)}</b><div class="small muted">every ${every(x)}</div></td><td>${next(x)}</td><td>${state(x)}</td><td class="num">${acts(x)}</td></tr>`).join('')}</tbody></table></div>
+        <div class="m-list m-only">${shown.map((x) => `<div class="m-item" style="flex-wrap:wrap"><div class="grow"><b>${esc(x.customer_name)}</b><small>${esc(x.product_name)} &middot; ${esc(x.plan_name.replace(/, 1 (month|year)$/, ''))}</small><small style="display:block">${x.state === 'stopped' ? `Stopped ${niceDay(x.ended_at)}` : `Next payment ${niceDay(x.next_at)}`}${x.seller ? ` &middot; ${esc(x.seller)}` : ''}</small></div>
+          <div class="end"><b class="tnum">${money(x.price)}</b><div style="margin-top:6px">${state(x)}</div></div><div style="flex-basis:100%">${acts(x)}</div></div>`).join('')}</div>`
+        : `<div class="empty card"><div class="ei">${icon('refresh', 'lg')}</div><b>No plans here</b>${subs.length ? 'Try another tab or search.' : 'When a customer pays for a monthly or yearly plan, it shows here.'}</div>`;
+    };
+    function payForm(x) {
+      const late2 = x.state === 'overdue';
+      const m = TN.modal({
+        title: x.state === 'stopped' ? 'Start the plan again' : 'Record payment',
+        body: `<div class="form-grid"><div class="notice">${icon('info')}<div><b>${esc(x.customer_name)}</b>, ${esc(x.product_name)} ${esc(x.plan_name.replace(/, 1 (month|year)$/, ''))}. Check that the money is in your bank first.</div></div>
+          <div class="grid-2">${field(x.billing === 'year' ? 'Years paid' : 'Months paid', `<input class="input" id="sn" type="number" min="1" max="12" value="1" inputmode="numeric">`)}${field('Amount', `<input class="input" id="sa" type="number" min="1" value="${x.price}" inputmode="numeric">`)}</div>
+          ${late2 ? `<label class="check"><input type="checkbox" id="st"><span>Count from today, not from ${niceDay(x.next_at)}</span></label>` : ''}
+          ${field('Bank reference', '<input class="input" id="sr" maxlength="60" autocomplete="off">', '(optional)')}
+          <div id="see"></div><div class="form-error" id="se" hidden></div></div>`,
+        foot: '<button class="btn ghost" data-close>Close</button><button class="btn primary" id="sgo">Save payment</button>',
+      });
+      const el = (id) => $(`#${id}`, m.el);
+      const see = () => {
+        const k = Number(el('sn').value) || 0; const v = Number(el('sa').value) || 0;
+        // The same sum as commission() in backend/src/subs.js.
+        const paid = x.left === null ? k : Math.min(k, x.left);
+        const comm = k && v ? Math.min(v, Math.round(x.renew_type === 'fixed' ? x.renew_value * x.qty * paid : (v * paid / k) * x.renew_value / 100)) : 0;
+        el('see').innerHTML = `<div class="calc"><div class="sum-row"><span>Renewal commission</span><b>${money(comm)}</b></div>
+          <p class="small muted" style="margin:6px 0 0">${paid < k ? `The ${months} months with commission are over${paid ? ' for a part of this payment' : ''}.` : x.seller_off ? 'The seller is suspended, so their part stays with you.' : `Shared between ${esc(x.seller || 'nobody')} and their leaders.`}</p></div>`;
+        el('sgo').disabled = !(k >= 1 && k <= 12 && v >= 1);
+      };
+      el('sn').addEventListener('input', () => { el('sa').value = x.price * (Number(el('sn').value) || 0) || ''; see(); });
+      el('sa').addEventListener('input', see);
+      see();
+      el('sgo').onclick = async (e) => {
+        const b = e.currentTarget; el('se').hidden = true;
+        TN.setBusy(b, true);
+        try {
+          const o = await api(`/api/admin/subs/${x.id}/pay`, { method: 'POST', body: { n: el('sn').value, amount: el('sa').value, ref: el('sr').value, from_today: !!(el('st') && el('st').checked), cycle: x.cycles + 1 } });
+          toast(`Payment saved as order ${o.order_no}. Next payment ${niceDay(o.next_at)}.${o.emailed ? ' The customer was told by email.' : ''}${o.email_error ? ` The customer email failed: ${o.email_error}.` : ''}`, o.email_error ? 'error' : undefined);
+          m.close(); shell.refresh(); refreshBadges();
+        } catch (ex) { el('se').textContent = ex.message; el('se').hidden = false; TN.setBusy(b, false); }
+      };
+    }
+    draw();
+    $('#sq').addEventListener('input', TN.debounce((e) => { q = e.target.value; draw(); }, 150));
+    $('#subWrap').addEventListener('click', (e) => {
+      const hit = (k) => e.target.closest(`[data-${k}]`);
+      const of = (k) => subs.find((x) => x.id === Number(hit(k).dataset[k]));
+      if (hit('tab')) { subTab = hit('tab').dataset.tab; draw(); }
+      else if (hit('pay')) payForm(of('pay'));
+      else if (hit('stop')) {
+        const x = of('stop');
+        askForm({ title: 'Stop this plan', ok: 'Stop plan', danger: true,
+          body: `<p style="margin:0">${esc(x.customer_name)} does not pay for ${esc(x.product_name)} any more. Commission that was already earned stays. You can start the plan again later.</p>${field('Reason', '<input class="input" id="sw" maxlength="200" placeholder="e.g. The customer closed the business">')}`,
+          save: async (el) => { await api(`/api/admin/subs/${x.id}/stop`, { method: 'POST', body: { reason: $('#sw', el).value } }); toast('Plan stopped'); } });
+      } else if (e.target.closest('#scsv')) {
+        downloadCsv(`renewals-${today}.csv`, ['Customer', 'Phone', 'Product', 'Plan', 'Quantity', 'Price', 'Paid every', 'Sold by', 'Agent code', 'Started', 'Payments', 'Next payment', 'Status', 'Stopped', 'Reason', 'First order'],
+          shown.map((x) => [x.customer_name, x.phone, x.product_name, x.plan_name, x.qty, x.price, every(x), x.seller, x.agent_code, x.start_at, x.cycles, x.state === 'stopped' ? '' : x.next_at, PLAN_STATE[x.state][0], x.ended_at, x.end_note, x.order_no]));
+      }
+    });
   }
 
   // ============================================================ PRODUCTS
@@ -1238,7 +1356,7 @@
     const addPlan = (pl = {}) => {
       const row = document.createElement('div');
       row.className = 'plan-row';
-      if (pl.id) row.dataset.id = pl.id;
+      if (pl.id) { row.dataset.id = pl.id; row.dataset.renewSet = 1; }
       row.innerHTML = `${field('Plan name', `<input class="input" data-f="name" value="${esc(pl.name || '')}" placeholder="Any name: 1 Month, Family pack..." maxlength="60">`)}
         ${field('Price *', `<input class="input" data-f="price" type="number" min="1" inputmode="numeric" value="${esc(pl.price ?? '')}">`)}
         ${field('Old price', `<input class="input" data-f="compare_price" type="number" min="0" inputmode="numeric" value="${esc(pl.compare_price || '')}" placeholder="optional">`)}
@@ -1247,6 +1365,9 @@
           <input class="input" data-f="commission_value" type="number" min="0" step="0.5" value="${esc(pl.commission_value ?? 10)}" style="min-width:0">
           <select class="select" data-f="commission_type" style="width:64px;padding:0 6px;background-image:none"><option value="percent" ${pl.commission_type !== 'fixed' ? 'selected' : ''}>%</option><option value="fixed" ${pl.commission_type === 'fixed' ? 'selected' : ''}>${esc(settings.currency)}</option></select></div></div>
         ${field('How it is paid', `<select class="select" data-f="billing">${[['once', 'One time'], ['month', 'Every month'], ['year', 'Every year'], ['ask', TN.ASK_PRICE]].map(([k, l]) => `<option value="${k}" ${(pl.billing || 'once') === k ? 'selected' : ''}>${l}</option>`).join('')}</select>`)}
+        <div class="field" data-renew hidden><span>Commission of a renewal</span><div class="row" style="gap:4px">
+          <input class="input" data-f="renew_value" type="number" min="0" step="0.5" value="${esc(pl.renew_value ?? 10)}" style="min-width:0">
+          <select class="select" data-f="renew_type" aria-label="Kind of renewal commission" style="width:64px;padding:0 6px;background-image:none"><option value="percent" ${pl.renew_type !== 'fixed' ? 'selected' : ''}>%</option><option value="fixed" ${pl.renew_type === 'fixed' ? 'selected' : ''}>${esc(settings.currency)}</option></select></div></div>
         ${field('Plan code', `<input class="input" data-f="code" value="${esc(pl.code || '')}" maxlength="30" autocomplete="off" autocapitalize="characters" placeholder="optional">`)}
         <label class="plan-on"><input type="checkbox" data-f="active" ${pl.active === false ? '' : 'checked'}><span>On the site</span></label>
         <button type="button" class="btn icon-btn sm ghost" data-rm-plan aria-label="Remove plan" style="align-self:end">${icon('trash', 'sm')}</button>
@@ -1276,15 +1397,23 @@
       const comm = commOf(price, g('commission_type'), g('commission_value'));
       const cost = Number(g('cost_price')) || 0;
       const ask = g('billing') === 'ask';
+      const again = g('billing') === 'month' || g('billing') === 'year';
+      row.querySelector('[data-renew]').hidden = !again;
+      // Until it is typed in, a new plan's renewal pays half of the first commission, at most 10% (halfOf() in backend/src/subs.js).
+      if (!row.dataset.renewSet) {
+        const half = Number(g('commission_value')) / 2 || 0;
+        row.querySelector('[data-f=renew_type]').value = g('commission_type');
+        row.querySelector('[data-f=renew_value]').value = g('commission_type') === 'fixed' ? Math.round(half) : Math.min(10, half);
+      }
       for (const k of ['price', 'compare_price']) row.querySelector(`[data-f=${k}]`).disabled = ask;
       if (ask) { profitBanner.innerHTML = `<span class="ppb-icon">${icon('wallet')}</span><div class="ppb-copy"><div>Customers see <b>${TN.ASK_PRICE}</b> and message you on WhatsApp.</div></div>`; return; }
       const keep = price - cost - comm;
       const direct = price - cost;
       profitBanner.innerHTML = price
-        ? `<span class="ppb-icon">${icon('wallet')}</span><div class="ppb-copy"><div>Agent Earnings: <b>${money(comm)}</b></div><div>Your Profit: <b style="color:${keep >= 0 ? 'var(--ok)' : 'var(--bad)'}">${money(keep)}</b> <small>(${money(direct)} direct)</small></div></div><span class="ppb-chart">${icon('chart')}</span>`
+        ? `<span class="ppb-icon">${icon('wallet')}</span><div class="ppb-copy"><div>Agent Earnings: <b>${money(comm)}</b>${again ? ` <small>(renewal ${money(commOf(price, g('renew_type'), g('renew_value')))})</small>` : ''}</div><div>Your Profit: <b style="color:${keep >= 0 ? 'var(--ok)' : 'var(--bad)'}">${money(keep)}</b> <small>(${money(direct)} direct)</small></div></div><span class="ppb-chart">${icon('chart')}</span>`
         : `<span class="ppb-icon">${icon('wallet')}</span><div class="ppb-copy"><div>Enter a price to preview <b>Agent Earnings</b> &amp; <b>Your Profit</b></div></div>`;
     }
-    planBox.addEventListener('input', (e) => { const r = e.target.closest('.plan-row'); if (r) { calcPlan(r); syncPlanTabs(); } });
+    planBox.addEventListener('input', (e) => { const r = e.target.closest('.plan-row'); if (r) { if (/^renew_/.test(e.target.dataset.f || '')) r.dataset.renewSet = 1; calcPlan(r); syncPlanTabs(); } });
     planBox.addEventListener('change', (e) => { const r = e.target.closest('.plan-row'); if (r) { calcPlan(r); syncPlanTabs(); } });
     (p.plans || []).forEach(addPlan);
     activePlanIdx = 0;
@@ -1332,7 +1461,7 @@
           const g = (k) => r.querySelector(`[data-f=${k}]`).value;
           return { id: r.dataset.id ? Number(r.dataset.id) : null, name: g('name'), price: g('price'), compare_price: g('compare_price') || null,
             cost_price: g('cost_price') || 0, commission_type: g('commission_type'), commission_value: g('commission_value') || 0,
-            billing: g('billing'), code: g('code'), active: r.querySelector('[data-f=active]').checked };
+            billing: g('billing'), ...(['month', 'year'].includes(g('billing')) ? { renew_type: g('renew_type'), renew_value: g('renew_value') || 0 } : {}), code: g('code'), active: r.querySelector('[data-f=active]').checked };
         }),
       };
       const btn = $(isDraft ? '#draftP' : '#saveP', m.el);
@@ -2791,7 +2920,8 @@
           <div class="grid-2" style="margin-top:12px">${field('Payout days', sel('payout_days', [['15,last', '15th and last day of the month'], ['1,15', '1st and 15th of the month'], ['last', 'Last day of the month'], ['', 'Any day']]))}
             ${field('No leader above the seller', sel('vacant_share', [['seller', 'The seller keeps that share'], ['company', 'The company keeps that share']]))}</div>
           <div class="grid-2" style="margin-top:12px">${field('Smallest payout', `<input class="input" name="payout_min" type="number" min="0" value="${esc(s.payout_min)}">`, '(0 = any amount)')}
-            ${field('Largest payout', `<input class="input" name="payout_max" type="number" min="0" value="${esc(s.payout_max)}">`, '(0 = no limit)')}</div></div>
+            ${field('Largest payout', `<input class="input" name="payout_max" type="number" min="0" value="${esc(s.payout_max)}">`, '(0 = no limit)')}</div>
+          <div class="grid-2" style="margin-top:12px">${field('Months renewals pay commission', `<input class="input" name="renewal_months" type="number" min="0" max="120" value="${esc(s.renewal_months)}">`, '(from the first payment, 0 = always)')}</div></div>
         <div><button class="btn primary">Save settings</button></div></div></form>
       <div style="display:grid;gap:14px;align-self:start">
       <div class="card" id="mailCard"><div class="card-title"><h3>Email</h3><span id="mailBadge"></span></div><div id="mailBody"><div class="skel" style="height:60px"></div></div></div>
@@ -2973,7 +3103,7 @@
       const f = e.target;
       const body = Object.fromEntries(['store_name', 'currency', 'tagline', 'whatsapp', 'hotline', 'company', 'address', 'contact_phone', 'bank_details',
         'team_parent_pct', 'team_grand_pct', 'team_limit_l1', 'team_limit_l2',
-        'refund_days', 'commission_approval', 'payout_days', 'vacant_share', 'payout_min', 'payout_max'].map((k) => [k, f[k].value]));
+        'refund_days', 'commission_approval', 'payout_days', 'vacant_share', 'payout_min', 'payout_max', 'renewal_months'].map((k) => [k, f[k].value]));
       body.palette = f.palette.value;
       try { await api('/api/admin/settings', { method: 'PUT', body }); smsInfo = null; toast('Settings saved'); TN.setCurrency(body.currency); TN.applyPalette(body.palette); savedPalette = body.palette; settings = { ...settings, ...body }; }
       catch (ex) { toast(ex.message, 'error'); }

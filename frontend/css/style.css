@@ -2590,4 +2590,12 @@ html:is([lang="si"], [lang="ta"]) :is(h1, h2, h3, h4) { line-height: 1.35; }
 .w-step.tone-info .si { background: var(--info-soft); color: var(--info); }
 @media (min-width: 1100px) { .wallet { grid-template-columns: minmax(260px, 1fr) 2.4fr; } .w-steps { grid-template-columns: repeat(4, 1fr); } }
 /* Small phones: the agent's header also has the language button, so the arrow in the account button makes room for the menu. */
-@media (max-width: 430px) { .agent-app .me-chip > .icon { display: none; } .agent-app .me-chip { padding: 4px; } }
+@media (max-width: 430px) { .agent-app .me-chip > .icon { display: none; } .agent-app .me-chip { padding: 4px; } .agent-app .topbar .lang summary { padding: 0 6px; } }
+.renew-line { display: block; margin-top: 2px; color: var(--ok); font-size: 12px; font-weight: 600; }
+/* A choice with a second line of text (what a payment is for). */
+.pick { display: flex; gap: 12px; padding: 14px; border: 1px solid var(--line-2); border-radius: 14px; cursor: pointer; }
+.pick:has(input:checked) { border-color: var(--brand); background: var(--brand-soft); }
+.pick:has(input:focus-visible) { outline: 3px solid var(--brand); outline-offset: 2px; }
+.pick input { flex: none; width: 20px; height: 20px; margin: 2px 0 0; accent-color: var(--brand); }
+.pick b { display: block; }
+.pick small { color: var(--ink-2); line-height: 1.5; }

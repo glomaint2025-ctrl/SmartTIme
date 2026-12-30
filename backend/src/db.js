@@ -39,7 +39,7 @@ const als = new AsyncLocalStorage();
 // "?" placeholders -> $1, $2, ... (the shop's SQL never uses a literal "?").
 const toPg = (sql) => { let i = 0; return sql.replace(/\?/g, () => `$${++i}`); };
 // Tables with an id column: INSERTs return it as lastInsertRowid.
-const ID_TABLES = new Set(['users', 'categories', 'products', 'plans', 'license_keys', 'orders', 'order_items', 'payouts', 'order_commissions', 'conversations', 'messages', 'tries', 'refunds']);
+const ID_TABLES = new Set(['users', 'categories', 'products', 'plans', 'license_keys', 'orders', 'order_items', 'payouts', 'order_commissions', 'conversations', 'messages', 'tries', 'refunds', 'subs']);
 
 const isTransientPoolErr = (e) => !!e && (
   e.code === '53300' || e.code === 'ECONNRESET' || e.code === 'ETIMEDOUT'
@@ -161,6 +161,53 @@ CREATE INDEX idx_ledger_agent ON ledger (agent_id, id);
 ALTER TABLE ledger ENABLE ROW LEVEL SECURITY;
 ${LEDGER_FILL}
 CREATE TRIGGER ledger_locked BEFORE UPDATE OR DELETE ON ledger FOR EACH ROW EXECUTE FUNCTION ledger_locked();
+END IF; END $do$`;
+// Plans paid every month or year (backend/src/subs.js). A renewal starts at half the commission of the first payment, at most 10% (20% -> 10%, 10% -> 5%).
+const ADD_SUBS = `
+DO $do$ BEGIN
+IF to_regclass('subs') IS NULL THEN
+ALTER TABLE plans ADD COLUMN IF NOT EXISTS renew_type TEXT NOT NULL DEFAULT 'percent' CHECK (renew_type IN ('percent','fixed'));
+ALTER TABLE plans ADD COLUMN IF NOT EXISTS renew_value DOUBLE PRECISION NOT NULL DEFAULT 10;
+UPDATE plans SET renew_type = commission_type, renew_value = CASE WHEN commission_type = 'fixed' THEN round(commission_value / 2) ELSE LEAST(10, commission_value / 2) END;
+ALTER TABLE order_items ADD COLUMN IF NOT EXISTS billing TEXT NOT NULL DEFAULT 'once';
+ALTER TABLE order_items ADD COLUMN IF NOT EXISTS renew_type TEXT NOT NULL DEFAULT 'percent';
+ALTER TABLE order_items ADD COLUMN IF NOT EXISTS renew_value DOUBLE PRECISION NOT NULL DEFAULT 0;
+UPDATE order_items i SET billing = p.billing, renew_type = p.renew_type, renew_value = p.renew_value FROM plans p WHERE p.id = i.plan_id AND p.billing IN ('month','year');
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS sub_id INTEGER;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS sub_cycle INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE subs (
+  id SERIAL PRIMARY KEY,
+  order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+  item_id INTEGER NOT NULL UNIQUE REFERENCES order_items(id) ON DELETE CASCADE,
+  seller_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  parent_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  grand_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  product_id INTEGER REFERENCES products(id) ON DELETE SET NULL,
+  plan_id INTEGER REFERENCES plans(id) ON DELETE SET NULL,
+  product_name TEXT NOT NULL,
+  plan_name TEXT NOT NULL DEFAULT '',
+  billing TEXT NOT NULL CHECK (billing IN ('month','year')),
+  qty INTEGER NOT NULL DEFAULT 1,
+  price INTEGER NOT NULL,
+  renew_type TEXT NOT NULL,
+  renew_value DOUBLE PRECISION NOT NULL,
+  customer_name TEXT NOT NULL,
+  phone TEXT NOT NULL DEFAULT '',
+  email TEXT NOT NULL DEFAULT '',
+  start_at TEXT NOT NULL,
+  cycles INTEGER NOT NULL DEFAULT 1,
+  anchor_at TEXT NOT NULL,
+  anchor_cycles INTEGER NOT NULL DEFAULT 0,
+  next_at TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','stopped')),
+  ended_at TEXT NOT NULL DEFAULT '',
+  end_note TEXT NOT NULL DEFAULT '',
+  last_order_id INTEGER,
+  created_at TEXT NOT NULL DEFAULT (${T})
+);
+CREATE INDEX idx_subs_seller ON subs (seller_id);
+CREATE INDEX idx_orders_sub ON orders (sub_id) WHERE sub_id IS NOT NULL;
+ALTER TABLE subs ENABLE ROW LEVEL SECURITY;
 END IF; END $do$`;
 // Phone codes sent by SMS: one waiting code for each number.
 const ADD_PHONE = `CREATE TABLE IF NOT EXISTS phone_codes (
@@ -418,8 +465,9 @@ ${ADD_AGREED};
 ${ADD_CODES};
 ${ADD_PHONE};
 ${ADD_LEDGER};
+${ADD_SUBS};
 ${ADD_SECURITY}`;
-const TABLES = ['users', 'sessions', 'categories', 'products', 'plans', 'agent_overrides', 'orders', 'order_items', 'license_keys', 'payouts', 'settings', 'order_commissions', 'files', 'password_tokens', 'conversations', 'messages', 'message_reads', 'tries', 'audit_log', 'phone_codes', 'refunds', 'ledger'];
+const TABLES = ['users', 'sessions', 'categories', 'products', 'plans', 'agent_overrides', 'orders', 'order_items', 'license_keys', 'payouts', 'settings', 'order_commissions', 'files', 'password_tokens', 'conversations', 'messages', 'message_reads', 'tries', 'audit_log', 'phone_codes', 'refunds', 'ledger', 'subs'];
 
 // ---------- start / stop ----------
 function poolFor(url) {
@@ -534,6 +582,7 @@ function init() {
         try { await query('SELECT 1 FROM audit_log LIMIT 1'); } catch (e) { if (e.code !== '42P01') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_SECURITY}`); }
         try { await query('SELECT 1 FROM phone_codes LIMIT 1'); } catch (e) { if (e.code !== '42P01') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_PHONE}`); }
         try { await query('SELECT 1 FROM ledger LIMIT 1'); } catch (e) { if (e.code !== '42P01') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_LEDGER}`); }
+        try { await query('SELECT 1 FROM subs LIMIT 1'); } catch (e) { if (e.code !== '42P01') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_SUBS}`); }
       }
     }
     if (!ready) {
@@ -614,6 +663,8 @@ const DEFAULT_SETTINGS = {
   payout_min: '0',
   payout_max: '0',
   vacant_share: 'seller',
+  // Plans paid every month or year: renewals pay commission for this many months after the first payment (0 = no end).
+  renewal_months: '12',
   // Colour theme for the whole site: forest (the default, Gloma navy and gold), indigo, ocean, sunset, berry or royal.
   palette: 'forest',
   // Emails to the admins: a new device signed in, wrong passwords for an admin, bank details or payouts changed.
@@ -647,7 +698,7 @@ async function getSettings() {
   if (out.store_name === 'TechNest' || out.store_name === 'Gloma Nest') out.store_name = 'SmartTime';
   // The first version had a shorter company name and no address: a save from then gets the full ones.
   if (out.company === 'Gloma International') { delete out.company; if (!out.address) delete out.address; }
-  for (const k of ['company', 'address', 'contact_phone', 'questions', 'refund_days', 'commission_approval', 'payout_days', 'payout_min', 'payout_max', 'vacant_share']) if (out[k] === undefined) out[k] = DEFAULT_SETTINGS[k]; // added later
+  for (const k of ['company', 'address', 'contact_phone', 'questions', 'refund_days', 'commission_approval', 'payout_days', 'payout_min', 'payout_max', 'vacant_share', 'renewal_months']) if (out[k] === undefined) out[k] = DEFAULT_SETTINGS[k]; // added later
   // Same for the first tagline, unless the admin typed their own.
   if (out.tagline === 'Software, websites and digital tools. Delivered fast.') out.tagline = DEFAULT_SETTINGS.tagline;
   return out;

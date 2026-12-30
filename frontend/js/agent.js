@@ -30,6 +30,8 @@
   const fromLabel = (o) => (o.role === 'seller' ? '' : `<span class="badge brand">${icon('users', 'sm')}${esc(o.seller_name || 'Team')}</span>`);
   // Who got what from one order's commission: the seller, their leader, the top leader ("You" for this agent).
   const SPLIT_ROLE = { seller: 'sold it', parent: 'leader', grandparent: 'top leader' };
+  // Plans paid every month or year: what the agent gets for each next payment.
+  const renewLine = (p) => (p.renew_share ? `<small class="renew-line">${p.billing === 'year' ? `Then ${money(p.renew_share)} every year` : `Then ${money(p.renew_share)} every month`}</small>` : '');
   const splitLine = (o) => (o.split && o.split.length > 1 ? `<div class="split-line" title="How this order's commission was shared">
       ${o.split.map((s) => `<span class="${s.me ? 'me' : ''}">${s.me ? 'You' : esc(s.name.split(' ')[0])} <i>${SPLIT_ROLE[s.role] || s.role}</i> <b>${money(s.amount)}</b></span>`).join('')}</div>` : '');
 
@@ -46,7 +48,7 @@
   let showOrder = ''; // the order to show when the orders page opens
   const BELL = {
     order: ['receipt', 'brand', 'orders', (x) => `New order ${x.order}`], slip: ['bank', 'warn', 'orders', (x) => `Payment slip sent for ${x.order}`],
-    paid: ['wallet', 'ok', 'orders', (x) => `Payment confirmed for ${x.order}`], delivered: ['check', 'ok', 'orders', (x) => `Order ${x.order} is delivered`],
+    paid: ['wallet', 'ok', 'orders', (x) => `Payment confirmed for ${x.order}`], renewal: ['refresh', 'ok', 'orders', () => 'A customer paid for their plan again'], delivered: ['check', 'ok', 'orders', (x) => `Order ${x.order} is delivered`],
     cancelled: ['x', 'bad', 'orders', (x) => `Order ${x.order} is cancelled`], message: ['chat', 'info', 'messages', (x) => `Message from ${x.who}`],
     payout: ['wallet', 'accent', 'payouts', () => 'We paid your commission'], approve: ['check', 'ok', 'payouts', (x) => `Commission approved for ${x.order}`],
     reverse: ['refresh', 'bad', 'payouts', (x) => `Commission taken back for ${x.order}`], team: ['users', 'info', canHaveTeam ? 'team' : 'overview', () => 'New person in your team'],
@@ -227,12 +229,12 @@
             ${p.custom ? '<span class="badge brand" style="margin-left:0;margin-top:4px">Special rate for you</span>' : ''}</div></div></td>
           <td>${stock(p)}</td>
           <td class="num"><b>${cost(p)}</b>${p.compare_price ? `<div class="price-old">${money(p.compare_price)}</div>` : ''}</td>
-          <td class="num"><span class="comm"><b>${money(p.my_share)}</b><small>${p.upline_share ? `of ${money(p.commission)} &middot; ${money(p.upline_share)} to your team leaders` : rateLabel(p)}</small></span></td>
+          <td class="num"><span class="comm"><b>${money(p.my_share)}</b><small>${p.upline_share ? `of ${money(p.commission)} &middot; ${money(p.upline_share)} to your team leaders` : rateLabel(p)}</small>${renewLine(p)}</span></td>
           <td class="num">${actions(p)}</td></tr>`).join('')}</tbody></table></div>
         <div class="m-list m-only">${rows.map((p) => `<div class="m-item" style="flex-wrap:wrap">${TN.media(p)}
           <div class="grow">${name(p)}<small style="display:block">${stock(p)}</small>
             <div class="row" style="margin-top:6px;gap:16px"><div><small class="muted">Price</small><div class="tnum" style="font-weight:700">${cost(p)}</div></div>
-            <div><small class="muted">You earn</small><div class="tnum" style="font-weight:800;color:var(--ok)">${money(p.my_share)}</div></div></div></div>
+            <div><small class="muted">You earn</small><div class="tnum" style="font-weight:800;color:var(--ok)">${money(p.my_share)}</div>${renewLine(p)}</div></div></div>
           <div style="width:100%">${actions(p)}</div></div>`).join('')}</div>`;
       bindCopy($('#list'));
     };
@@ -246,13 +248,30 @@
   // ------------------------------------------------------------ orders
   async function orders(view) {
     shell.actions(`<a href="/products" class="btn sm brand">${icon('plus', 'sm')}<span class="desktop-only">New order</span></a>`);
-    const list = await api('/api/agent/orders');
+    const [list, plans] = await Promise.all([api('/api/agent/orders'), api('/api/agent/subs')]);
     let filter = '';
+    const PLAN_STATE = { overdue: ['Payment is late', 'bad'], soon: ['Payment is due soon', 'warn'], active: ['Running', 'ok'], stopped: ['Stopped', ''] };
+    // Plans customers pay again. For a team sale only the seller is shown.
+    const drawPlans = () => {
+      const state = (x) => `<span class="badge ${PLAN_STATE[x.state][1]}">${PLAN_STATE[x.state][0]}</span>`;
+      const who = (x) => (x.mine ? `<b>${esc(x.customer_name)}</b><div class="small muted">${esc(x.phone)}</div>` : `<b>${esc(x.seller || 'Team')}</b><div class="small muted">Team sale</div>`);
+      const next = (x) => (x.state === 'stopped' ? `<span class="muted">Stopped on ${day(x.ended_at)}</span>` : day(x.next_at));
+      const price = (x) => `<b>${x.billing === 'year' ? `${money(x.price)} every year` : `${money(x.price)} every month`}</b>`;
+      const share = (x) => (x.state === 'stopped' ? '<span class="muted">-</span>' : `<b class="tnum" style="color:var(--ok)">${money(x.my_share)}</b>`);
+      const plan = (x) => `${esc(x.product_name)} <span class="muted">${esc(x.plan_name.replace(/, 1 (month|year)$/, ''))}</span>`;
+      $('#list').innerHTML = `<div class="notice" style="margin-bottom:14px">${icon('info')}<div><span>You earn again each time the customer pays.</span>${plans.months ? ` <span>This goes on for ${plans.months} months after the first payment.</span>` : ''}</div></div>
+        <div class="table-wrap d-only"><table class="t"><thead><tr><th>Customer</th><th>Plan</th><th class="num">Customer pays</th><th>Next payment</th><th class="num">Your next share</th><th>Status</th></tr></thead><tbody>
+        ${plans.subs.map((x) => `<tr><td>${who(x)}</td><td class="small">${plan(x)}</td><td class="num">${price(x)}</td><td>${next(x)}</td><td class="num">${share(x)}</td><td>${state(x)}</td></tr>`).join('')}</tbody></table></div>
+        <div class="m-list m-only">${plans.subs.map((x) => `<div class="m-item"><div class="grow">${who(x)}<div class="small" style="margin-top:4px">${plan(x)}</div><div class="small">${price(x)}</div>
+          <div class="row wrap-row" style="margin-top:6px;gap:6px">${state(x)}</div></div><div class="end"><small class="muted">Next payment</small><div class="small">${next(x)}</div><div style="margin-top:6px">${share(x)}</div></div></div>`).join('')}</div>`;
+    };
     const counts = list.reduce((m, o) => { m[o.status] = (m[o.status] || 0) + 1; return m; }, {});
     view.innerHTML = `<div class="chips" id="chips" style="margin-bottom:16px"></div><div id="list"></div>`;
     const render = () => {
       $('#chips').innerHTML = [['', 'All', list.length], ...['awaiting_payment', 'in_progress', 'delivered', ...(counts.refunded ? ['refunded'] : []), 'cancelled'].map((s) => [s, TN.STATUS_LABEL[s], (counts[s] || 0) + (s === 'in_progress' ? counts.paid || 0 : 0)])]
-        .map(([k, l, n]) => `<button class="chip ${filter === k ? 'active' : ''}" data-f="${k}">${l} <span class="count">${n}</span></button>`).join('');
+        .map(([k, l, n]) => `<button class="chip ${filter === k ? 'active' : ''}" data-f="${k}">${l} <span class="count">${n}</span></button>`).join('')
+        + (plans.subs.length ? `<button class="chip ${filter === 'plans' ? 'active' : ''}" data-f="plans">${icon('refresh', 'sm')}<span>Plans paid again</span> <span class="count">${plans.subs.length}</span></button>` : '');
+      if (filter === 'plans') { drawPlans(); return; }
       const rows = list.filter((o) => !filter || o.status === filter || (filter === 'in_progress' && o.status === 'paid'));
       if (!rows.length) {
         $('#list').innerHTML = `<div class="empty card"><div class="ei">${icon('receipt', 'lg')}</div><b>No orders here yet</b>Orders from your link, your code, or placed by you will show here.</div>`;
@@ -265,9 +284,9 @@
           <td class="num">${money(o.subtotal)}<div class="small muted">commission ${money(o.total_commission)}</div></td>
           <td>${splitLine(o) || '<span class="small muted">All yours</span>'}</td>
           <td class="num"><span class="comm"><b style="${o.status === 'cancelled' ? 'color:var(--ink-3);text-decoration:line-through' : ''}">${money(o.my_share)}</b>${commissionState(o)}</span></td>
-          <td><div class="stack" style="gap:4px">${TN.statusPill(o.status)}${fromLabel(o)}</div></td></tr>`).join('')}</tbody></table></div>
+          <td><div class="stack" style="gap:4px">${TN.statusPill(o.status)}${o.renewal ? '<span class="badge info">Renewal</span>' : ''}${fromLabel(o)}</div></td></tr>`).join('')}</tbody></table></div>
         <div class="m-list m-only">${rows.map((o) => `<div class="m-item" data-no="${esc(o.order_no)}"><div class="grow"><b>${esc(o.customer_name)}</b>
-          <small>${esc(o.order_no)} &middot; ${TN.fmtDate(o.created_at)}</small><div class="row wrap-row" style="margin-top:6px;gap:6px">${TN.statusPill(o.status)}${fromLabel(o)}</div>${splitLine(o)}</div>
+          <small>${esc(o.order_no)} &middot; ${TN.fmtDate(o.created_at)}</small><div class="row wrap-row" style="margin-top:6px;gap:6px">${TN.statusPill(o.status)}${o.renewal ? '<span class="badge info">Renewal</span>' : ''}${fromLabel(o)}</div>${splitLine(o)}</div>
           <div class="end"><div class="small muted">${money(o.subtotal)}</div><div class="tnum" style="font-weight:800;color:${o.status === 'cancelled' ? 'var(--ink-3)' : 'var(--ok)'}">+${money(o.my_share)}</div>${commissionState(o)}</div></div>`).join('')}</div>`;
     };
     $('#chips').addEventListener('click', (e) => { const c = e.target.closest('[data-f]'); if (c) { filter = c.dataset.f; render(); } });
@@ -714,7 +733,7 @@
       $('#wList').innerHTML = rows.length ? `<div class="list-rows">${rows.map((x) => {
         const [text, ic, tone] = LINE[x.kind];
         const v = x.kind === 'approve' ? x.base : x.amount;
-        return `<div><span class="w-ic tone-${tone}">${icon(ic, 'sm')}</span><div style="flex:1;min-width:0"><b>${x.kind === 'earn' && x.seller ? 'Your team made a sale' : text}</b><div class="small muted" style="overflow-wrap:anywhere">${sub(x)}</div></div>
+        return `<div><span class="w-ic tone-${tone}">${icon(ic, 'sm')}</span><div style="flex:1;min-width:0"><b>${x.kind === 'earn' && x.renewal ? 'A customer paid for their plan again' : x.kind === 'earn' && x.seller ? 'Your team made a sale' : text}</b><div class="small muted" style="overflow-wrap:anywhere">${sub(x)}</div></div>
           <b class="tnum ${x.kind === 'approve' ? 'muted' : ''}" style="white-space:nowrap${x.kind === 'approve' ? '' : `;color:var(--${v < 0 ? (x.kind === 'payout' ? 'ink' : 'bad') : 'ok'})`}">${x.kind === 'approve' ? '' : v < 0 ? '&minus; ' : '+ '}${money(Math.abs(v))}</b></div>`;
       }).join('')}</div>` : '<p class="muted small">Nothing here yet.</p>';
     };

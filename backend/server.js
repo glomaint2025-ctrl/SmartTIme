@@ -8,6 +8,7 @@ const { saveFile, fileInfo, fileChunk, UPLOAD_DIR, storageWhere } = require('./s
 const { DISTRICTS, cleanDistrict, districtFromCity } = require('./src/districts');
 const gloma = require('./src/gloma');
 const ledger = require('./src/ledger');
+const subs = require('./src/subs');
 const mail = require('./src/mail');
 const sms = require('./src/sms');
 const robot = require('./src/robot');
@@ -512,7 +513,9 @@ route('POST', '/api/orders', { bodyLimit: 8 * 1024 * 1024 }, async ({ body, user
       if (avail !== null && avail < q) throw bad(avail > 0 ? `Only ${avail} left of ${p.name} (${pl.name})` : `${p.name} (${pl.name}) is sold out right now`);
       if (p.requirements_prompt && requirements.length < 5) throw bad(`Please tell us about your project for ${p.name}`);
       const pr = priceFor(pl, agent, ovs.get(pl.id));
-      lines.push({ p, pl, q, pr, requirements });
+      // What a renewal of this plan pays is agreed now, so a later change of the plan does not alter it.
+      const renew = subs.renewRule(pl, pr.price, pr.commission, priceFor({ ...pl, price: pr.price }, { commission_rate: null }).commission);
+      lines.push({ p, pl, q, pr, requirements, renew });
       subtotal += pr.price * q;
       totalCost += pl.cost_price * q;
       totalComm += pr.commission * q;
@@ -529,10 +532,10 @@ route('POST', '/api/orders', { bodyLimit: 8 * 1024 * 1024 }, async ({ body, user
       slip, slip ? localNow() : null, subtotal, subtotal, totalCost, totalComm, office ? office.id : null, localNow());
     const orderId = Number(info.lastInsertRowid);
     const ins = db.prepare(`INSERT INTO order_items (order_id, product_id, plan_id, product_name, plan_name, image, icon, type, delivery_mode,
-      qty, unit_price, unit_cost, unit_commission, requirements) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
-    for (const { p, pl, q, pr, requirements } of lines) {
+      qty, unit_price, unit_cost, unit_commission, requirements, billing, renew_type, renew_value) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
+    for (const { p, pl, q, pr, requirements, renew } of lines) {
       await ins.run(orderId, p.id, pl.id, p.name, paidPlanName(pl), pj(p.images, [])[0] || '', p.category_icon || 'box', p.type, p.delivery_mode,
-        q, pr.price, pl.cost_price, pr.commission, p.requirements_prompt ? requirements : '');
+        q, pr.price, pl.cost_price, pr.commission, p.requirements_prompt ? requirements : '', pl.billing, ...renew);
     }
     const insC = db.prepare('INSERT INTO order_commissions (order_id, agent_id, role, amount) VALUES (?,?,?,?)');
     for (const x of split) await insC.run(orderId, x.agent_id, x.role, x.amount);
@@ -868,7 +871,7 @@ route('POST', '/api/auth/set-password', async ({ body, req }) => {
 
 // ---------------------------------------------------------------- emails: orders
 // Sent to the customer's email when an order is placed, paid, delivered or cancelled. Never blocks the order.
-async function orderEmail(orderId, kind, back = 0) {
+async function orderEmail(orderId, kind, back = 0, nextDay = '') {
   try {
     if (!mail.mailStatus().configured) return { sent: false, error: 'Email sending is not set up' };
     const o = await db.prepare('SELECT * FROM orders WHERE id = ?').get(orderId);
@@ -909,6 +912,11 @@ async function orderEmail(orderId, kind, back = 0) {
         subject: `Refund for order ${o.order_no}`, title: 'We are giving your money back',
         html: mail.p(`Hi ${first}, we are giving back <b>${mail.esc(money(back))}</b> for your order <b>${mail.esc(o.order_no)}</b>. It can take a few days until your bank shows it.`) + mail.button(link, 'View my order'),
         text: `Hi ${o.customer_name},\n\nWe are giving back ${money(back)} for your order ${o.order_no}. It can take a few days until your bank shows it.\n\n${link}`,
+      },
+      renewed: {
+        subject: `Payment received, ${items[0] ? items[0].product_name : o.order_no}`, title: 'Thank you, your plan goes on',
+        html: mail.p(`Hi ${first}, we got your payment. Your next payment is on <b>${mail.esc(nextDay)}</b>.`) + list + mail.button(link, 'View my order'),
+        text: `Hi ${o.customer_name},\n\nWe got your payment. Your next payment is on ${nextDay}.\n${textItems}\nTotal: ${money(o.total)}\n\n${link}`,
       },
       cancelled: {
         subject: `Order ${o.order_no} cancelled`, title: 'Order cancelled',
@@ -1064,6 +1072,14 @@ route('GET', '/api/agent/products', { role: 'agent' }, async ({ user }) => {
   const counts = await keyCounts();
   const ts = await teamSettings();
   const up = await uplineFor(user);
+  // What the agent gets each time the customer pays again (plans paid every month or year).
+  const limit = subs.commMonths(await getSettings());
+  const renewShare = async (pl, pr) => {
+    if (!subs.MONTHS[pl.billing]) return 0;
+    const [renew_type, renew_value] = subs.renewRule(pl, pr.price, pr.commission, priceFor({ ...pl, price: pr.price }, { commission_rate: null }).commission);
+    const total = subs.commission({ billing: pl.billing, cycles: 1, qty: 1, renew_type, renew_value }, pr.price, 1, limit);
+    return ((await splitCommission(user, total, ts, up)).find((x) => x.role === 'seller') || { amount: 0 }).amount;
+  };
   const rows = [];
   for (const p of await db.prepare(`${PRODUCT_SELECT} WHERE p.active = 1 ORDER BY c.sort, p.name`).all()) {
     const base = baseProduct(p);
@@ -1080,6 +1096,7 @@ route('GET', '/api/agent/products', { role: 'agent' }, async ({ user }) => {
         available: availableFor(p, pl, counts), price: pr.price, compare_price: pr.compare_price, billing: pl.billing,
         commission: shared, commission_type: pr.commission_type, commission_value: pr.commission_value,
         custom: !!ov || user.commission_rate != null,
+        renew_share: await renewShare(pl, pr),
       });
     }
   }
@@ -1088,7 +1105,7 @@ route('GET', '/api/agent/products', { role: 'agent' }, async ({ user }) => {
 
 route('GET', '/api/agent/orders', { role: 'agent' }, async ({ user }) => {
   // Own sales and team sales the agent gets a share of. Customer phone numbers only for their own sales.
-  const orders = await db.prepare(`SELECT o.id, o.order_no, o.customer_name, o.phone, o.status, ${REV} AS subtotal, o.total, o.refunded, CASE WHEN o.status = 'cancelled' THEN o.total_commission ELSE ${COMM} END AS total_commission, o.created_at, COALESCE(oc.ok, false) AS approved,
+  const orders = await db.prepare(`SELECT o.id, o.order_no, o.customer_name, o.phone, o.status, o.sub_id IS NOT NULL AS renewal, ${REV} AS subtotal, o.total, o.refunded, CASE WHEN o.status = 'cancelled' THEN o.total_commission ELSE ${COMM} END AS total_commission, o.created_at, COALESCE(oc.ok, false) AS approved,
       COALESCE(CASE WHEN o.status = 'cancelled' THEN oc.gross ELSE oc.amount END, 0) AS my_share, COALESCE(oc.role, 'seller') AS role, s.name AS seller_name
      FROM orders o LEFT JOIN ${OC} oc ON oc.order_id = o.id AND oc.agent_id = ? LEFT JOIN users s ON s.id = o.agent_id
      WHERE o.agent_id = ? OR oc.id IS NOT NULL ORDER BY o.id DESC LIMIT 500`).all(user.id, user.id);
@@ -1110,6 +1127,23 @@ route('GET', '/api/agent/orders', { role: 'agent' }, async ({ user }) => {
   return orders.map((o) => ({ ...o, phone: o.role === 'seller' ? o.phone : '', items: by.get(o.id) || [], split: splits.get(o.id) || [] }));
 });
 
+// Plans the agent (or their team) sold that customers pay again. The customer is shown only for the agent's own sales.
+route('GET', '/api/agent/subs', { role: 'agent' }, async ({ user }) => {
+  await tx(() => startPlans());
+  const today = localNow().slice(0, 10);
+  const limit = subs.commMonths(await getSettings());
+  const rows = await db.prepare(`SELECT s.*, a.name AS seller FROM subs s LEFT JOIN users a ON a.id = s.seller_id WHERE s.seller_id = ? OR s.parent_id = ? OR s.grand_id = ?
+    ORDER BY (s.status = 'active') DESC, s.next_at, s.id LIMIT 500`).all(user.id, user.id, user.id);
+  const out = [];
+  for (const x of rows) {
+    const mine = x.seller_id === user.id;
+    const split = x.status === 'active' ? await renewalSplit(x, x.price, 1) : [];
+    out.push({ id: x.id, mine, customer_name: mine ? x.customer_name : '', phone: mine ? x.phone : '', seller: mine ? '' : x.seller || '', product_name: x.product_name, plan_name: x.plan_name, billing: x.billing,
+      price: x.price, start_at: x.start_at, next_at: x.next_at, ended_at: x.ended_at, state: planState(x, today), my_share: (split.find((s) => s.agent_id === user.id) || { amount: 0 }).amount });
+  }
+  return { months: limit, subs: out };
+});
+
 // The agent's bell: only what this agent can already see on their own pages. The texts are made in agent.js, so they can be translated.
 route('GET', '/api/agent/notifications', { role: 'agent' }, async ({ user }) => {
   const all = (sql, ...a) => db.prepare(sql).all(...a);
@@ -1118,7 +1152,7 @@ route('GET', '/api/agent/notifications', { role: 'agent' }, async ({ user }) => 
   await syncLedger();
   const [unpaid, orders, chats, payouts, moves, team, logs] = await Promise.all([
     db.prepare("SELECT COUNT(*) n FROM orders WHERE agent_id = ? AND status = 'awaiting_payment' AND slip = ''").get(user.id),
-    all(`SELECT o.order_no, o.customer_name, o.status, o.created_at, o.slip_at, o.paid_at, o.delivered_at, o.updated_at,
+    all(`SELECT o.order_no, o.sub_id, o.customer_name, o.status, o.created_at, o.slip_at, o.paid_at, o.delivered_at, o.updated_at,
         COALESCE(oc.amount, 0) share, o.agent_id = ? AS mine, s.name seller
        FROM orders o LEFT JOIN ${OC} oc ON oc.order_id = o.id AND oc.agent_id = ? LEFT JOIN users s ON s.id = o.agent_id
        WHERE (o.agent_id = ? OR oc.id IS NOT NULL) AND (${STEPS.map((c) => `o.${c} >= ${since}`).join(' OR ')} OR (o.status = 'cancelled' AND o.updated_at >= ${since}))
@@ -1144,7 +1178,8 @@ route('GET', '/api/agent/notifications', { role: 'agent' }, async ({ user }) => 
   for (const o of orders) {
     const x = { order: o.order_no, who: o.customer_name, share: o.share, seller: o.mine ? '' : o.seller || '' };
     if (o.status === 'cancelled') feed.push({ kind: 'cancelled', ...x, share: 0, t: o.updated_at });
-    for (const c of STEPS) if (o[c] && o[c] >= from) feed.push({ kind: { delivered_at: 'delivered', paid_at: 'paid', slip_at: 'slip', created_at: 'order' }[c], ...x, t: o[c] });
+    // A renewal is one payment, not a new order that is delivered.
+    for (const c of o.sub_id ? ['paid_at'] : STEPS) if (o[c] && o[c] >= from) feed.push({ kind: { delivered_at: 'delivered', paid_at: o.sub_id ? 'renewal' : 'paid', slip_at: 'slip', created_at: 'order' }[c], ...x, t: o[c] });
   }
   feed.push(...messages.map((m) => ({ kind: 'message', who: m.role === 'admin' ? store : m.name, t: m.t })),
     ...payouts.map((p) => ({ kind: 'payout', amount: p.amount, method: p.method, t: p.t })),
@@ -1159,7 +1194,7 @@ route('GET', '/api/agent/payouts', { role: 'agent' }, async ({ user }) =>
   await db.prepare('SELECT id, amount, method, ref, note, created_at, undone_at FROM payouts WHERE agent_id = ? ORDER BY id DESC').all(user.id));
 
 // The agent's wallet: their own ledger lines only. For a team sale it shows who sold it, never the customer.
-const LEDGER_ROWS = `SELECT l.id, l.agent_id, l.kind, l.amount, l.base, l.ready_at, l.note, l.at, o.order_no, oc.role, s.name AS seller, p.method, p.ref,
+const LEDGER_ROWS = `SELECT l.id, l.agent_id, l.kind, l.amount, l.base, l.ready_at, l.note, l.at, o.order_no, o.sub_id IS NOT NULL AS renewal, oc.role, s.name AS seller, p.method, p.ref,
     l.who, o.id AS order_id FROM ledger l LEFT JOIN orders o ON o.id = l.order_id LEFT JOIN order_commissions oc ON oc.id = l.oc_id
     LEFT JOIN users s ON s.id = o.agent_id LEFT JOIN payouts p ON p.id = l.payout_id`;
 route('GET', '/api/agent/wallet', { role: 'agent' }, async ({ user }) => {
@@ -1272,13 +1307,14 @@ function keysRunningOut(plans, counts) {
 route('GET', '/api/admin/notifications', { role: 'admin' }, async ({ user }) => {
   const all = (sql, ...a) => db.prepare(sql).all(...a);
   const since = daysAgo(7);
-  const order = (at) => all(`SELECT o.order_no, o.customer_name, o.total, o.${at} t, a.name agent, s.name office FROM orders o
-    LEFT JOIN users a ON a.id = o.agent_id LEFT JOIN users s ON s.id = o.assigned_to WHERE o.${at} >= ${since} ORDER BY o.${at} DESC LIMIT 40`);
+  const order = (at) => all(`SELECT o.order_no, o.customer_name, o.total, o.${at} t, a.name agent, s.name office, o.sub_id FROM orders o
+    LEFT JOIN users a ON a.id = o.agent_id LEFT JOIN users s ON s.id = o.assigned_to WHERE o.${at} >= ${since}${at === 'paid_at' ? '' : ' AND o.sub_id IS NULL'} ORDER BY o.${at} DESC LIMIT 40`);
   const [wait, plans, counts, chats, placed, slips, paid, delivered, agents, messages, payouts, refunds, logs] = await Promise.all([
     db.prepare(`SELECT (SELECT COUNT(*) FROM orders WHERE status='awaiting_payment' AND slip != '') slips,
       (SELECT COUNT(*) FROM orders WHERE status='awaiting_payment' AND slip = '') unpaid,
       (SELECT COUNT(*) FROM orders WHERE status IN ('paid','in_progress')) deliver,
-      (SELECT COUNT(*) FROM users WHERE role='agent' AND status='pending') agents`).get(),
+      (SELECT COUNT(*) FROM users WHERE role='agent' AND status='pending') agents,
+      (SELECT COUNT(*) FROM subs WHERE status='active' AND next_at <= ${TODAY}) renewals`).get(),
     all(AUTO_PLANS), keyCounts(), all("SELECT id FROM conversations WHERE kind = 'store'"),
     order('created_at'), order('slip_at'), order('paid_at'), order('delivered_at'),
     all(`SELECT u.name, u.agent_code, u.created_at t, p.name parent FROM users u LEFT JOIN users p ON p.id = u.parent_id
@@ -1291,7 +1327,7 @@ route('GET', '/api/admin/notifications', { role: 'admin' }, async ({ user }) => 
     all(`SELECT who, what, n, level, code, place, at t FROM audit_log WHERE level <> '' AND at >= ${since} ORDER BY id DESC LIMIT 40`),
   ]);
   const unread = [...(await unreadFor(user.id, chats.map((c) => c.id))).values()].reduce((s, n) => s + n, 0);
-  const list = (rows, kind, what) => rows.map((r) => ({ kind, what: `${what} ${r.order_no}`, who: r.customer_name, amount: r.total, agent: r.agent || '', office: r.office || '', order: r.order_no, t: r.t }));
+  const list = (rows, kind, what) => rows.map((r) => ({ kind, what: `${r.sub_id ? 'Renewal paid,' : what} ${r.order_no}`, who: r.customer_name, amount: r.total, agent: r.agent || '', office: r.office || '', order: r.order_no, t: r.t }));
   const feed = [
     ...list(placed, 'order', 'New order'), ...list(slips, 'slip', 'Payment slip for'), ...list(paid, 'paid', 'Payment confirmed for'), ...list(delivered, 'delivered', 'Delivered'),
     ...agents.map((r) => ({ kind: 'agent', what: 'New agent sign-up', who: r.name, note: r.parent ? `under ${r.parent}` : '', agent_code: r.agent_code || '', t: r.t })),
@@ -1412,7 +1448,7 @@ route('GET', '/api/admin/overview', { role: 'admin' }, async ({ query }) => {
     dash,
     revenue: delivered.rev, profit: delivered.rev - delivered.cost - delivered.comm, cost: delivered.cost,
     commission_earned: delivered.comm, commission_paid: owed.paid, commission_owed: owed.available, commission_soon: owed.soon, commission_pending: owed.pending, commission_back: owed.back,
-    to_approve: toApprove.n,
+    to_approve: toApprove.n, renewals: (await db.prepare(`SELECT COUNT(*) n FROM subs WHERE status='active' AND next_at <= ${TODAY}`).get()).n,
     delivered_orders: delivered.n,
     open_revenue: open.rev, open_profit: open.rev - open.cost - open.comm, open_commission: open.comm, open_orders: open.n,
     month_revenue: month.rev, month_profit: month.profit, month_orders: month.n,
@@ -1496,6 +1532,10 @@ function productInput(b) {
       commission_type: ctype,
       commission_value: ctype === 'percent' ? num(pl.commission_value || 0, { min: 0, max: 100, name: `Commission % of plan ${i + 1}` })
         : int(pl.commission_value || 0, { min: 0, max: price, name: `Commission of plan ${i + 1}` }),
+      // What a renewal pays (plans paid every month or year). Not sent = keep what is saved.
+      renew_type: pl.renew_value === undefined ? null : pl.renew_type === 'fixed' ? 'fixed' : 'percent',
+      renew_value: pl.renew_value === undefined ? null : pl.renew_type === 'fixed' ? int(pl.renew_value || 0, { min: 0, max: price, name: `Renewal commission of plan ${i + 1}` })
+        : num(pl.renew_value || 0, { min: 0, max: 100, name: `Renewal commission % of plan ${i + 1}` }),
       active: pl.active === false ? 0 : 1,
       sort: i,
     };
@@ -1513,13 +1553,14 @@ async function savePlans(productId, plans) {
   const existing = new Set((await db.prepare('SELECT id FROM plans WHERE product_id = ?').all(productId)).map((r) => r.id));
   const keep = new Set();
   const upd = db.prepare(`UPDATE plans SET name=?, price=?, compare_price=?, cost_price=?, commission_type=?, commission_value=?, sort=?, active=?,
-    code=COALESCE(?, code), billing=COALESCE(?, billing) WHERE id=? AND product_id=?`);
-  const ins = db.prepare(`INSERT INTO plans (product_id, name, price, compare_price, cost_price, commission_type, commission_value, sort, active, code, billing)
-    VALUES (?,?,?,?,?,?,?,?,?,COALESCE(?, ''),COALESCE(?, 'once'))`);
+    code=COALESCE(?, code), billing=COALESCE(?, billing), renew_type=COALESCE(?, renew_type), renew_value=COALESCE(?, renew_value) WHERE id=? AND product_id=?`);
+  const ins = db.prepare(`INSERT INTO plans (product_id, name, price, compare_price, cost_price, commission_type, commission_value, sort, active, code, billing, renew_type, renew_value)
+    VALUES (?,?,?,?,?,?,?,?,?,COALESCE(?, ''),COALESCE(?, 'once'),?,?)`);
   for (const pl of plans) {
     const vals = [pl.name, pl.price, pl.compare_price, pl.cost_price, pl.commission_type, pl.commission_value, pl.sort, pl.active, pl.code, pl.billing];
-    if (pl.id && existing.has(pl.id)) { await upd.run(...vals, pl.id, productId); keep.add(pl.id); }
-    else await ins.run(productId, ...vals);
+    const renew = [pl.renew_type, pl.renew_value];
+    if (pl.id && existing.has(pl.id)) { await upd.run(...vals, ...renew, pl.id, productId); keep.add(pl.id); }
+    else await ins.run(productId, ...vals, ...(pl.renew_type ? renew : subs.halfOf(pl.commission_type, pl.commission_value)));
   }
   for (const id of existing) if (!keep.has(id)) await db.prepare('DELETE FROM plans WHERE id = ?').run(id);
 }
@@ -1559,6 +1600,7 @@ async function logProduct(log, a, b) {
     if (o.compare_price !== pl.compare_price) await log({ kind: 'products', what: `Changed the old price shown for ${about}`, old: await rupees(o.compare_price), now: await rupees(pl.compare_price) || 'Empty' });
     if (o.cost_price !== pl.cost_price) await log({ kind: 'products', what: `Changed your cost of ${about}`, old: await rupees(o.cost_price), now: await rupees(pl.cost_price) });
     if (o.commission_type !== pl.commission_type || o.commission_value !== pl.commission_value) await log({ kind: 'products', what: `Changed the commission of ${about}`, old: await comm(o), now: await comm(pl) });
+    if (['month', 'year'].includes(pl.billing) && (o.renew_type !== pl.renew_type || o.renew_value !== pl.renew_value)) await log({ kind: 'products', what: `Changed the renewal commission of ${about}`, old: await comm({ commission_type: o.renew_type, commission_value: o.renew_value }), now: await comm({ commission_type: pl.renew_type, commission_value: pl.renew_value }) });
     if (o.billing !== pl.billing) await log({ kind: 'products', what: `Changed how ${about} is paid`, old: BILLING[o.billing], now: BILLING[pl.billing] });
     if (o.code !== pl.code) await log({ kind: 'products', what: `Changed the plan code of ${about}`, old: o.code || 'Empty', now: pl.code || 'Empty' });
     if (o.active !== pl.active) await log({ kind: 'products', what: `${pl.active ? 'Showed' : 'Hid'} the plan ${about}`, old: o.active ? 'Shown' : 'Hidden', now: pl.active ? 'Shown' : 'Hidden' });
@@ -1773,6 +1815,8 @@ route('GET', '/api/admin/orders', { role: 'admin' }, async ({ query }) => {
       splits.get(s.order_id).push(s);
     }
   }
+  // Orders to confirm of a customer who already has the same plan: the admin says if it is the next payment of it.
+  const again = orders.some((o) => o.status === 'awaiting_payment') ? await sameplan(orders.filter((o) => o.status === 'awaiting_payment').map((o) => o.id)) : [];
   const backs = orders.some((o) => o.refunded) ? await db.prepare('SELECT * FROM refunds WHERE order_id = ANY(?) ORDER BY id').all(orders.filter((o) => o.refunded).map((o) => o.id)) : [];
   const counts = {};
   for (const r of await db.prepare('SELECT status, COUNT(*) n FROM orders GROUP BY status').all()) counts[r.status] = r.n;
@@ -1782,9 +1826,110 @@ route('GET', '/api/admin/orders', { role: 'admin' }, async ({ query }) => {
     orders: orders.map((o) => {
       const { token, ...rest } = o;
       return { ...rest, link: `/order?no=${o.order_no}&t=${token}`, profit: o.net_profit, cost: o.net_cost,
-        refunds: o.refunded ? backs.filter((x) => x.order_id === o.id) : [], items: by.get(o.id) || [], splits: splits.get(o.id) || [] };
+        refunds: o.refunded ? backs.filter((x) => x.order_id === o.id) : [], items: by.get(o.id) || [], splits: splits.get(o.id) || [], again: again.filter((x) => x.for_order === o.id) };
     }),
   };
+});
+
+// ---------------------------------------------------------------- plans paid every month or year (rules in backend/src/subs.js)
+const startPlans = (orderId) => subs.start(async (id) => await uplineFor(await agentRow(id) || {}), orderId);
+const stopPlans = async (orderId, note) => db.prepare("UPDATE subs SET status = 'stopped', ended_at = ?, end_note = ? WHERE last_order_id = ? AND status = 'active'").run(localNow().slice(0, 10), note, orderId);
+// Plans the customers of these orders already have: the same plan and the same phone number, in an order with only that plan.
+const PHONE9 = (c) => `right(regexp_replace(${c}, '[^0-9]', '', 'g'), 9)`;
+const sameplan = (orderIds) => db.prepare(`SELECT s.*, o.id AS for_order, i.id AS for_item, i.qty AS for_qty, a.name AS seller FROM orders o JOIN order_items i ON i.order_id = o.id AND i.billing IN ('month','year')
+  JOIN subs s ON s.plan_id = i.plan_id AND s.billing = i.billing AND ${PHONE9('s.phone')} = ${PHONE9('o.phone')} LEFT JOIN users a ON a.id = s.seller_id
+  WHERE o.id = ANY(?) AND o.sub_id IS NULL AND (SELECT COUNT(*) FROM order_items x WHERE x.order_id = o.id) = 1 ORDER BY (s.status = 'active') DESC, s.id DESC`).all(orderIds);
+// The commission of a renewal, shared between the original seller and their leaders at that time. A seller who is suspended now gets nothing: that part stays with the company.
+async function renewalSplit(sub, amount, n) {
+  const total = subs.commission(sub, amount, n, subs.commMonths(await getSettings()));
+  const seller = await agentRow(sub.seller_id);
+  if (!seller || !total) return [];
+  const split = await splitCommission(seller, total, null, { parent: await agentRow(sub.parent_id), grand: await agentRow(sub.grand_id) });
+  return split.filter((x) => x.role !== 'seller' || seller.status === 'active');
+}
+async function saveSplit(orderId, split) {
+  for (const x of split) await db.prepare('INSERT INTO order_commissions (order_id, agent_id, role, amount) VALUES (?,?,?,?)').run(orderId, x.agent_id, x.role, x.amount);
+  return split.reduce((t, x) => t + x.amount, 0);
+}
+// One payment moved the plan on by n months (or years). A plan that was stopped, or fromToday, starts counting from today again.
+async function planPaid(sub, n, orderId, price, fromToday) {
+  const next = { ...sub, cycles: sub.cycles + n };
+  if (fromToday || sub.status !== 'active') Object.assign(next, { anchor_at: localNow().slice(0, 10), anchor_cycles: sub.cycles });
+  next.next_at = subs.nextAt(next);
+  await db.prepare("UPDATE subs SET cycles=?, anchor_at=?, anchor_cycles=?, next_at=?, price=?, qty=?, status='active', ended_at='', end_note='', last_order_id=? WHERE id=?")
+    .run(next.cycles, next.anchor_at, next.anchor_cycles, next.next_at, price, sub.qty, orderId, sub.id);
+  return next;
+}
+// An order from the shop that is the next payment of a plan the customer already has. Nothing was earned for it yet, so its commission is written anew.
+async function orderIsRenewal(o, sub) {
+  sub.qty = sub.for_qty;
+  const split = await renewalSplit(sub, o.total, 1);
+  await db.prepare('DELETE FROM order_commissions WHERE order_id = ?').run(o.id);
+  const total = await saveSplit(o.id, split);
+  await db.prepare('UPDATE orders SET sub_id=?, sub_cycle=?, agent_id=?, total_commission=? WHERE id=?').run(sub.id, sub.cycles + 1, sub.seller_id, total, o.id);
+  await db.prepare('UPDATE order_items SET unit_commission=? WHERE id=?').run(Math.round(total / sub.for_qty), sub.for_item);
+  await planPaid(sub, 1, o.id, o.total);
+}
+
+const planState = (x, today) => (x.status !== 'active' ? 'stopped' : x.next_at < today ? 'overdue' : x.next_at <= ledger.addDays(today, 7) ? 'soon' : 'active');
+route('GET', '/api/admin/subs', { role: 'admin' }, async () => {
+  await tx(() => startPlans());
+  const today = localNow().slice(0, 10);
+  const limit = subs.commMonths(await getSettings());
+  const [rows, orders] = await Promise.all([
+    db.prepare(`SELECT s.*, o.order_no, a.name AS seller, a.agent_code, a.status AS seller_status, COALESCE(p.cost_price, 0) AS cost FROM subs s JOIN orders o ON o.id = s.order_id LEFT JOIN users a ON a.id = s.seller_id LEFT JOIN plans p ON p.id = s.plan_id
+      ORDER BY (s.status = 'active') DESC, s.next_at, s.id LIMIT 2000`).all(),
+    db.prepare(`SELECT o.sub_id, o.order_no, o.total, o.refunded, o.paid_at, o.status, ${COMM} AS commission FROM orders o WHERE o.sub_id IS NOT NULL ORDER BY o.id DESC`).all(),
+  ]);
+  const by = new Map();
+  for (const o of orders) by.set(o.sub_id, [...(by.get(o.sub_id) || []), o]);
+  return { today, months: limit, subs: rows.map((x) => ({
+    id: x.id, order_no: x.order_no, customer_name: x.customer_name, phone: x.phone, product_name: x.product_name, plan_name: x.plan_name, billing: x.billing, qty: x.qty, price: x.price,
+    seller: x.seller || '', agent_code: x.agent_code || '', seller_off: x.seller_status !== 'active', start_at: x.start_at, next_at: x.next_at, cycles: x.cycles, state: planState(x, today), ended_at: x.ended_at, end_note: x.end_note,
+    renew_type: x.renew_type, renew_value: x.renew_value, left: limit ? subs.paidCycles(x, 1e6, limit) : null, payments: by.get(x.id) || [] })) };
+});
+
+route('POST', '/api/admin/subs/:id/pay', { role: 'admin' }, async ({ params, body, log }) => {
+  const n = int(body.n ?? 1, { min: 1, max: 12, name: 'How many' });
+  const amount = int(body.amount, { min: 1, name: 'Amount' });
+  const ref = str(body.ref, { max: 60, name: 'Bank reference' });
+  const out = await tx(async () => {
+    const sub = await db.prepare('SELECT * FROM subs WHERE id = ?').get(Number(params.id));
+    if (!sub) throw new HttpError(404, 'Plan not found');
+    // Pressed twice, or saved in another window: the same month is never paid two times.
+    if (Number(body.cycle) !== sub.cycles + 1) throw bad('A payment for this plan was saved a moment ago. Open it again to see it.');
+    const first = await db.prepare('SELECT * FROM orders WHERE id = ?').get(sub.order_id);
+    const item = await db.prepare('SELECT * FROM order_items WHERE id = ?').get(sub.item_id);
+    const plan = sub.plan_id ? await db.prepare('SELECT cost_price FROM plans WHERE id = ?').get(sub.plan_id) : null;
+    const cost = (plan ? plan.cost_price : item.unit_cost) * sub.qty * n;
+    const split = await renewalSplit(sub, amount, n);
+    const total = split.reduce((t, x) => t + x.amount, 0);
+    const no = await newOrderNo();
+    const at = localNow();
+    // The service goes on, so the order is delivered at once and the refund days count from today.
+    const id = Number((await db.prepare(`INSERT INTO orders (order_no, token, agent_id, customer_name, phone, email, notes, payment_method, subtotal, total, total_cost, total_commission, status, created_at, updated_at, paid_at, delivered_at, sub_id, sub_cycle)
+      VALUES (?,?,?,?,?,?,?,'bank',?,?,?,?,'delivered',?,?,?,?,?,?)`).run(no, crypto.randomBytes(16).toString('hex'), sub.seller_id, sub.customer_name, sub.phone, sub.email,
+      `Renewal of ${first.order_no}${ref ? `\nBank reference: ${ref}` : ''}`, amount, amount, cost, total, at, at, at, at, sub.id, sub.cycles + 1)).lastInsertRowid);
+    await db.prepare(`INSERT INTO order_items (order_id, product_id, plan_id, product_name, plan_name, image, icon, type, delivery_mode, qty, unit_price, unit_cost, unit_commission, billing)
+      VALUES (?,?,?,?,?,?,?,?,'manual',1,?,?,?,?)`).run(id, sub.product_id, sub.plan_id, sub.product_name, subs.planLabel(sub, n), item.image, item.icon, item.type, amount, cost, total, sub.billing);
+    await saveSplit(id, split);
+    const next = await planPaid(sub, n, id, Math.round(amount / n), body.from_today === true);
+    await syncLedger(id);
+    return { ok: true, id, order_no: no, commission: total, next_at: next.next_at, who: sub.customer_name, plan: `${sub.product_name}, ${subs.planLabel(sub, n)}` };
+  });
+  await log({ kind: 'orders', what: `Renewal paid by ${out.who}: ${out.plan}`, now: `${await rupees(amount)}, order ${out.order_no}` });
+  const em = await orderEmail(out.id, 'renewed', 0, out.next_at);
+  return { ...out, emailed: em.sent, email_error: !em.sent && mail.mailStatus().configured ? em.error : undefined };
+});
+
+route('POST', '/api/admin/subs/:id/stop', { role: 'admin' }, async ({ params, body, log }) => {
+  const note = str(body.reason, { min: 3, max: 200, name: 'Reason' });
+  const sub = await db.prepare('SELECT * FROM subs WHERE id = ?').get(Number(params.id));
+  if (!sub) throw new HttpError(404, 'Plan not found');
+  const done = await db.prepare("UPDATE subs SET status = 'stopped', ended_at = ?, end_note = ? WHERE id = ? AND status = 'active'").run(localNow().slice(0, 10), note, sub.id);
+  if (!done.changes) throw bad('This plan is already stopped');
+  await log({ kind: 'orders', what: `Stopped the plan of ${sub.customer_name}: ${sub.product_name}, ${sub.plan_name}`, old: 'Active', now: `Stopped, ${note}` });
+  return { ok: true };
 });
 
 // Give keys / links from the key list to every auto-delivery item of an order.
@@ -1855,6 +2000,7 @@ route('POST', '/api/admin/orders/:id/refund', { role: 'admin' }, async ({ body, 
     await db.prepare('UPDATE refunds SET commission = ? WHERE id = ?').run(commission, refundId);
     const full = amount === left;
     await db.prepare(`UPDATE orders SET refunded = refunded + ?, comm_back = comm_back + ?, updated_at = ${NOW}${full ? ", status = 'refunded'" : ''} WHERE id = ?`).run(amount, commission, id);
+    if (full) await stopPlans(id, 'The money was given back');
     return { ok: true, order_no: o.order_no, full, commission };
   });
   await log({ kind: 'orders', what: `Refunded order ${out.order_no}${out.full ? '' : ' in part'}`, now: `${await rupees(amount)}, ${reason}`, level: 'warn' });
@@ -1875,9 +2021,15 @@ route('PUT', '/api/admin/orders/:id', { role: 'admin' }, async ({ body, params, 
 
     if (action === 'confirm_payment') {
       if (o.status !== 'awaiting_payment') throw bad('Payment is already confirmed for this order');
+      const again = await sameplan([o.id]);
+      if (again.length && body.renew === undefined) throw bad('This customer already has this plan. Open the order and choose if this is its next payment.');
+      const sub = body.renew ? again.find((x) => x.id === Number(body.renew)) : null;
+      if (body.renew && !sub) throw bad('That plan was changed a moment ago. Open the order again.');
+      if (sub) await orderIsRenewal(o, sub);
       await assignKeys(o.id);
       if (hasManual) await set('in_progress', `, paid_at=${NOW}`);
       else await set('delivered', `, paid_at=${NOW}, delivered_at=${NOW}`);
+      if (!sub) await startPlans(o.id);
       await syncLedger(o.id);
       return { ok: true, status: hasManual ? 'in_progress' : 'delivered' };
     }
@@ -1907,6 +2059,7 @@ route('PUT', '/api/admin/orders/:id', { role: 'admin' }, async ({ body, params, 
         await db.prepare('UPDATE orders SET comm_back = comm_back + ? WHERE id = ?').run(back, o.id);
       }
       await set('cancelled');
+      await stopPlans(o.id, 'The order was cancelled');
       return { ok: true, status: 'cancelled' };
     }
     throw bad('Unknown action');
@@ -2705,6 +2858,7 @@ route('PUT', '/api/admin/settings', { role: 'admin' }, async ({ body, user, req,
   if (has('payout_days')) s.payout_days = ledger.RULES[body.payout_days] ? body.payout_days : '';
   if (has('payout_min')) s.payout_min = String(int(body.payout_min || 0, { min: 0, name: 'Smallest payout' }));
   if (has('payout_max')) s.payout_max = String(int(body.payout_max || 0, { min: 0, name: 'Largest payout' }));
+  if (has('renewal_months')) s.renewal_months = String(int(body.renewal_months || 0, { min: 0, max: 120, name: 'Months renewals pay commission' }));
   if (has('vacant_share')) s.vacant_share = body.vacant_share === 'company' ? 'company' : 'seller';
   if (Number(s.payout_max) && Number(s.payout_min) > Number(s.payout_max)) throw bad('The smallest payout cannot be more than the largest');
   if (Number(s.team_parent_pct) + Number(s.team_grand_pct) > 90) throw bad('The two team shares together can be at most 90%, so the seller always keeps some commission');
@@ -2714,7 +2868,7 @@ route('PUT', '/api/admin/settings', { role: 'admin' }, async ({ body, user, req,
   await logChanges(log, 'settings', '', { store_name: 'store name', tagline: 'tagline', currency: 'currency', whatsapp: 'WhatsApp number', hotline: 'hotline', company: 'company name', address: 'address', contact_phone: 'contact number', palette: 'colour theme',
     team_parent_pct: "team leader's share", team_grand_pct: "top leader's share", team_limit_l1: 'sub-agent limit of main agents', team_limit_l2: 'sub-agent limit of sub-agents',
     ...Object.fromEntries([['refund_days', 'days for refunds before commission is approved'], ['commission_approval', 'way commission is approved'], ['payout_days', 'payout days'], ['payout_min', 'smallest payout'],
-      ['payout_max', 'largest payout'], ['vacant_share', 'share of a missing leader']].filter(([k]) => s[k] !== undefined)) }, before, s,
+      ['payout_max', 'largest payout'], ['vacant_share', 'share of a missing leader'], ['renewal_months', 'months renewals pay commission']].filter(([k]) => s[k] !== undefined)) }, before, s,
   (k, v) => (k === 'payout_days' ? ledger.RULES[v] || v : k === 'commission_approval' ? (v === 'admin' ? 'An admin approves' : 'By itself') : k === 'vacant_share' ? (v === 'company' ? 'The company' : 'The seller') : /_pct$/.test(k) && v !== '' ? `${v}%` : v));
   if (s.bank_details !== (before.bank_details || '')) await bankChanged(req, user, log, 'the bank details shown to customers', before.bank_details, s.bank_details);
   return { ok: true };
