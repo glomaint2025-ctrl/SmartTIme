@@ -16,11 +16,15 @@
     const groupOf = (key) => nav.find((n) => (n.tabs || [n]).some((p) => p.key === key));
     const counts = {}; // the number on each page's menu item
     const def = pages[0].key;
+    const isAdmin = roleLabel === 'Administrator';
     const navLink = (n, badge) => `${icon(n.icon, 'sm')}<span>${esc(n.label)}</span><span class="badge" ${badge} hidden></span>`;
-    const navItem = (n, i) => (n.tabs ? `<div class="nav-group"><button type="button" class="top-nav-link" data-nav="${n.tabs[0].key}" aria-expanded="false" aria-controls="navDrop${i}">${navLink(n, `data-badge="${n.tabs[0].key}"`)}${icon('chevronDown', 'sm')}</button>
+    const navItem = (n, i) => (isAdmin
+      ? (n.tabs
+        ? `<div class="side-sec"><div class="side-label">${esc(n.label)}</div>${n.tabs.map((p) => `<a class="top-nav-link" href="#${p.key}" data-nav="${p.key}" data-page="${p.key}">${navLink(p, `data-sub="${p.key}"`)}</a>`).join('')}</div>`
+        : `<a class="top-nav-link" href="#${n.key}" data-nav="${n.key}" data-page="${n.key}">${navLink(n, `data-badge="${n.key}"`)}</a>`)
+      : (n.tabs ? `<div class="nav-group"><button type="button" class="top-nav-link" data-nav="${n.tabs[0].key}" aria-expanded="false" aria-controls="navDrop${i}">${navLink(n, `data-badge="${n.tabs[0].key}"`)}${icon('chevronDown', 'sm')}</button>
         <div class="nav-drop" id="navDrop${i}" hidden>${n.tabs.map((p) => `<a href="#${p.key}" data-page="${p.key}">${navLink(p, `data-sub="${p.key}"`)}</a>`).join('')}</div></div>`
-      : `<a class="top-nav-link" href="#${n.key}" data-nav="${n.key}">${navLink(n, `data-badge="${n.key}"`)}</a>`);
-     const isAdmin = roleLabel === 'Administrator';
+        : `<a class="top-nav-link" href="#${n.key}" data-nav="${n.key}">${navLink(n, `data-badge="${n.key}"`)}</a>`));
      document.body.innerHTML = `<div class="app ${isAdmin ? 'admin-app' : 'agent-app'} dashboard-dark">
       <div class="main">
         <header class="topbar">
@@ -199,7 +203,7 @@
       }
     });
 
-    const setCount = (el, n) => { el.textContent = n; el.hidden = !n; };
+    const setCount = (el, n) => { if (!el) return; el.textContent = n; el.hidden = !n; };
     function drawCounts() {
       for (const n of nav) { // a group shows the sum of its pages
         const list = n.tabs || [n];
@@ -213,9 +217,8 @@
       const key = (location.hash || '').slice(1) || def;
       const item = pages.find((n) => n.key === key) || pages[0];
       const group = groupOf(item.key);
-      $$('[data-nav]').forEach((el) => el.classList.toggle('active', el.dataset.nav === (group.tabs || [group])[0].key));
+      $$('[data-nav]').forEach((el) => el.classList.toggle('active', el.dataset.nav === (isAdmin ? item.key : (group.tabs || [group])[0].key)));
       $$('[data-page]').forEach((el) => { if (el.dataset.page === item.key) el.setAttribute('aria-current', 'page'); else el.removeAttribute('aria-current'); });
-      if (isAdmin && !narrow.matches && group && group.tabs) openDrop($(`button[data-nav="${group.tabs[0].key}"]`));
       $('#pageTitle').textContent = item.title || item.label;
       $('#topActions').innerHTML = '';
       closePops();
