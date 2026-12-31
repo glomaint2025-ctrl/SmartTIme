@@ -21,6 +21,7 @@
 </main>
 
 <script src="/js/common.js"></script>
+<script src="/js/pictures.js"></script>
 <script>
 (async () => {
   const { esc, icon, $, $$, money } = TN;
@@ -119,7 +120,7 @@
     const lines = TN.orderLines();
     if (!lines.length) return emptyView();
     const t = TN.orderTotals(lines);
-    $('#miniItems').innerHTML = lines.map(({ p, plan, qty }) => `<div class="mini-item"><div style="position:relative">${TN.media(p)}<span class="qb">${qty}</span></div>
+    $('#miniItems').innerHTML = lines.map(({ p, plan, qty }) => `<div class="mini-item"><div style="position:relative">${TN.smallPicture(p)}<span class="qb">${qty}</span></div>
       <span class="name">${esc(p.name)}<br><span class="small muted" style="font-weight:500">${esc(plan.name)}</span>${['month', 'year'].includes(plan.billing) ? `<br><span class="small muted" style="font-weight:500">1 ${plan.billing}</span>` : ''}</span><b class="tnum small">${money(plan.price * qty)}</b></div>`).join('');
     const pay = t.total - (disc ? disc.off : 0);
     $('#sums').innerHTML = `${t.setup ? `<div class="sum-row"><span>Setup fee, one time</span><span class="tnum">${money(t.setup)}</span></div>` : ''}${disc ? `<div class="sum-row"><span>Discount</span><span class="tnum">&minus; ${money(disc.off)}</span></div>` : ''}<div class="sum-row total" style="border:0;padding:0"><span>Total to pay</span><span class="tnum">${money(pay)}</span></div>`;

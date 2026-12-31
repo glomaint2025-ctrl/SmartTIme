@@ -20,6 +20,7 @@
 </main>
 
 <script src="/js/common.js"></script>
+<script src="/js/pictures.js"></script>
 <script>
 (async () => {
   const { esc, icon, $, money } = TN;
@@ -70,7 +71,7 @@
     } else {
       body = `<div class="key-box locked">${icon('clock', 'sm')}<span class="small">${o.status === 'awaiting_payment' ? 'We start as soon as your payment is confirmed.' : 'We are working on this. We will contact you on WhatsApp.'}</span></div>`;
     }
-    return `<div class="line-item" style="flex-wrap:wrap">${TN.media(i)}
+    return `<div class="line-item" style="flex-wrap:wrap">${TN.smallPicture(i)}
       <div class="info"><b class="name">${esc(i.product_name)}</b><span class="small muted">${esc(i.plan_name)}${i.qty > 1 ? ` &times; ${i.qty}` : ''}</span>
         <b class="tnum small">${money(i.unit_price * i.qty)}</b></div>
       <div style="width:100%">${body}${i.requirements ? `<details style="margin-top:8px"><summary class="small muted" style="cursor:pointer">Your project details</summary><p class="small" style="white-space:pre-line;margin:6px 0 0">${esc(i.requirements)}</p></details>` : ''}</div></div>`;

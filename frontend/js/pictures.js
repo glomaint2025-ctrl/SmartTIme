@@ -32,4 +32,11 @@
       return [photo ? `<img src="${TN.esc(photo)}" alt="" loading="lazy">` : SCENES[kind].replace(/k%/g, `pic${++n}`), bg, fg];
     });
   };
+  // The same picture as a plain image that stands still, for small places and for many at once.
+  TN.stillPicture = (pic) => (pic.startsWith('<svg') ? `<img src="data:image/svg+xml,${encodeURIComponent(pic.replace('<svg', '<svg xmlns="http://www.w3.org/2000/svg" width="400" height="250" font-family="Figtree, Helvetica, Arial, sans-serif" font-weight="600"'))}" alt="" decoding="async">` : pic);
+  // A small picture for one product, or one line of an order (which has product_name and one image).
+  TN.smallPicture = (p) => {
+    const [pic, bg] = TN.productPictures([{ ...p, name: p.name || p.product_name || '', images: p.images || (p.image ? [p.image] : []) }])[0];
+    return pic.startsWith('<svg') ? `<div class="media drawn" style="background:${bg}">${TN.stillPicture(pic)}</div>` : `<div class="media">${pic}</div>`;
+  };
 }

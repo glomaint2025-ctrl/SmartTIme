@@ -15,10 +15,7 @@
     const FRONT = 480; // how close a picture comes before it starts again at the far end
 
     // One image for each product: many tiles fly at once, so a drawn picture is a plain image here, without its movement.
-    const tiles = TN.productPictures(products).map(([pic, bg]) => {
-      const drawn = pic.startsWith('<svg') && pic.replace('<svg', '<svg xmlns="http://www.w3.org/2000/svg" width="400" height="250" font-family="Figtree, Helvetica, Arial, sans-serif" font-weight="600"');
-      return `<div class="media" style="background:${bg}">${drawn ? `<img src="data:image/svg+xml,${encodeURIComponent(drawn)}" alt="" decoding="async">` : pic.replace('loading="lazy"', 'decoding="async"')}</div>`;
-    });
+    const tiles = TN.productPictures(products).map(([pic, bg]) => `<div class="media" style="background:${bg}">${TN.stillPicture(pic).replace('loading="lazy"', 'decoding="async"')}</div>`);
 
     const stage = document.createElement('div');
     stage.className = 'tunnel';

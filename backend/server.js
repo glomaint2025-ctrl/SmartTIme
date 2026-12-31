@@ -730,7 +730,8 @@ route('POST', '/api/orders', { bodyLimit: 8 * 1024 * 1024 }, async ({ body, user
 });
 
 async function orderForCustomer(o) {
-  const items = await db.prepare(`SELECT id, product_id, product_name, plan_name, image, icon, type, delivery_mode, qty, unit_price, requirements, delivered
+  const items = await db.prepare(`SELECT id, product_id, product_name, plan_name, image, icon, type, delivery_mode, qty, unit_price, requirements, delivered,
+      (SELECT c.slug FROM products p JOIN categories c ON c.id = p.category_id WHERE p.id = order_items.product_id) AS category_slug
     FROM order_items WHERE order_id = ?`).all(o.id);
   const show = !['cancelled', 'refunded'].includes(o.status);
   return {
