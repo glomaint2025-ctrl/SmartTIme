@@ -56,9 +56,9 @@
       if (i === steps.length - 1) countUp();
       arm();
     }
-    const label = () => { pause.innerHTML = `${icon(playing ? 'pause' : 'play', 'sm')}<span>${playing ? 'Pause' : 'Play'}</span>`; };
+    const label = () => { if (pause) pause.innerHTML = `${icon(playing ? 'pause' : 'play', 'sm')}<span>${playing ? 'Pause' : 'Play'}</span>`; };
     steps.forEach((b, k) => b.addEventListener('click', () => go(k)));
-    pause.addEventListener('click', () => { playing = !playing; label(); arm(); });
+    if (pause) pause.addEventListener('click', () => { playing = !playing; label(); arm(); });
     document.addEventListener('visibilitychange', arm);
     // Every open step is as tall as the longest one, so the page below does not jump while it plays.
     const tallest = (sel) => `${Math.ceil(Math.max(...$$(sel, sec).map((e) => e.offsetHeight)))}px`;
