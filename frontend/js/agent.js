@@ -466,7 +466,7 @@
     view.innerHTML = `<div class="tm">
       <div class="tm-head"><dl class="tm-sum"><div><dt>${UNDER ? `${UNDER}s` : 'Team size'}</dt><dd>${t.used} / ${t.limit}</dd></div>
           <div><dt>You earned</dt><dd class="ok">${money(sum('my_earned'))}</dd></div><div><dt>Pending</dt><dd>${money(sum('my_pending'))}</dd></div></dl>
-        ${t.limit && !full ? `<div class="tm-add"><button type="button" class="btn brand" id="addMember">${icon('plus', 'sm')}Add team member</button></div>` : ''}</div>
+        ${t.limit && !full ? `<div class="tm-add"><button type="button" class="btn brand" id="addMember">${icon('plus', 'sm')}Add ${esc(UNDER || 'team member')}</button></div>` : ''}</div>
       ${t.upline ? `<p class="tm-note">Your leader: ${esc(t.upline.name)}</p>` : ''}${t.limit && full ? `<p class="tm-note">Your team is full (${t.used} of ${t.limit}).</p>` : ''}
       ${t.members.length > 5 ? `<div class="input-group tm-find">${icon('search', 'sm')}<input class="input" id="tmQ" type="search" placeholder="Name, code, phone or district" aria-label="Find someone in your team"></div>` : ''}
       <div id="tmList"></div>
@@ -518,7 +518,7 @@
     // Register a new team member: the store approves it before the account works.
     const addMember = () => {
       const m = TN.modal({
-        title: 'Add team member',
+        title: `Add ${UNDER || 'team member'}`,
         body: `<form class="form-grid" id="amf">
           <div class="notice" style="padding:10px 12px">${icon('info', 'sm')}<div class="small">The store checks every new member. Once approved, they get an email to set their password, and you get an email too.</div></div>
           <label class="field"><span>Full name</span><input class="input" name="name" required maxlength="80"></label>
