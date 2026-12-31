@@ -14,6 +14,7 @@
   <script>try{var t=JSON.parse(localStorage.getItem('theme'));document.documentElement.setAttribute('data-theme',t||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'))}catch(e){}try{var pl=JSON.parse(localStorage.getItem('palette'));if(pl)document.documentElement.setAttribute('data-palette',pl)}catch(e){}</script>
 </head>
 <body class="store-page pdp-page">
+<script>if(new URLSearchParams(location.search).get('ref'))document.body.classList.add('waiting')</script>
 <main class="wrap pdp-shell">
   <div id="pdp" class="pdp">
     <div class="skel" style="aspect-ratio:16/10;border-radius:24px"></div>
@@ -27,12 +28,15 @@
 <div class="sticky-buy" id="stickyBuy"></div>
 
 <script src="/js/common.js"></script>
+<script src="/js/pictures.js"></script>
 <script src="/js/offer.js"></script>
 <script>
 (async () => {
   const { esc, icon, $, $$, money } = TN;
   const id = Number(new URLSearchParams(location.search).get('id'));
-  if (await TN.offerPage(id, Number(new URLSearchParams(location.search).get('plan')))) return; // an agent's link has its own page
+  const own = await TN.offerPage(id, Number(new URLSearchParams(location.search).get('plan'))).catch(() => false); // an agent's link has its own page
+  document.body.classList.remove('waiting');
+  if (own) return;
   const { settings, user } = await TN.mountStore('product');
   let data;
   try {

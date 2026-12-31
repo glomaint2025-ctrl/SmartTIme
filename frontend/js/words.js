@@ -991,9 +991,6 @@ I18N.add([
   ['Business name must be at least 2 characters', 'ව්‍යාපාරයේ නම ලියන්න', 'வணிகத்தின் பெயரை எழுதுங்கள்'],
   ['Contact person must be at least 2 characters', 'අමතන කෙනාගේ නම ලියන්න', 'தொடர்பு நபரின் பெயரை எழுதுங்கள்'],
   // ---------------------------------------------------------------- the page from an agent's product link
-  ['{a} sent you this', '{a} ඔබට මෙය එව්වා', '{a} அனுப்பியது'],
-  ['SmartTime agent', 'SmartTime නියෝජිත', 'SmartTime முகவர்'],
-  ['SmartTime agent in {a}', 'SmartTime නියෝජිත, {a}', 'SmartTime முகவர், {a}'],
   ['Photos', 'ඡායාරූප', 'புகைப்படங்கள்'],
   ['Transform Your Business with Technology', 'තාක්ෂණයෙන් ඔබේ ව්‍යාපාරය ඉදිරියට ගෙන යන්න', 'தொழில்நுட்பத்தால் உங்கள் தொழிலை மாற்றுங்கள்'],
   ['Smart Solutions for Your Business', 'ඔබේ ව්‍යාපාරයට දක්ෂ විසඳුම්', 'உங்கள் தொழிலுக்கு ஸ்மார்ட் தீர்வுகள்'],

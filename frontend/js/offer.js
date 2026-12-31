@@ -1,5 +1,5 @@
 /* The pages a customer sees from an agent's links, without a menu:
-     /product?id=1&ref=CODE  who sent it, the product, the price and one button
+     /product?id=1&ref=CODE  one product, the price and one button
      /products?ref=CODE      every product with a search; a product opens the page above
    Without an agent code in the link, product.html and the shop show the usual pages. */
 {
@@ -18,17 +18,8 @@
     main.innerHTML = html;
     return main;
   }
-  // One product: who sent it, what is given, and the small links below.
-  TN.offerFrame = (agent, s, body, after = '') => page(`
-    <div class="of-top"><div class="of-in">
-      ${bar()}
-      <div class="of-from"><span class="of-av" aria-hidden="true">${esc(TN.initials(agent.name))}</span>
-        <div><h1>${esc(agent.name)} sent you this</h1><p>${agent.district ? `SmartTime agent in ${esc(agent.district)}` : 'SmartTime agent'}</p></div></div>
-    </div></div>
-    <div class="of-in of-body">
-      ${body}
-      ${foot(s)}
-    </div>${after}`);
+  // One product: what is given, and the small links below.
+  TN.offerFrame = (s, body, after = '') => page(`<div class="of-in of-body">${bar()}${body}${foot(s)}</div>${after}`, 'board one');
 
   // How wide each tile is, so that no row has an empty place. Phone: 2 columns, computer: 4.
   function widths(n) {
@@ -166,6 +157,8 @@ TN.offerPage = async (id, asked) => {
   const video = p.video || p.images.find(isLink);
   const pics = [video && TN.videoEmbed(video, p.name), ...p.images.filter((u) => !isLink(u)).map((u) => `<img src="${esc(u)}" alt="${esc(p.name)}">`)].filter(Boolean);
 
+  const look = TN.productPictures([p])[0]; // the same moving picture and colour as on the page with all products
+
   const planRow = (pl) => {
     const ask = pl.billing === 'ask';
     const off = pl.compare_price ? Math.round((1 - pl.price / pl.compare_price) * 100) : 0;
@@ -180,11 +173,11 @@ TN.offerPage = async (id, asked) => {
   const acts = (where) => `<div class="of-acts ${where}">${askUrl ? `<a class="btn ghost of-ask" href="${esc(askUrl)}" target="_blank" rel="noopener" aria-label="Ask a question on WhatsApp">${icon('whatsapp')}<span>WhatsApp</span></a>` : ''}
     <button type="button" class="btn lg of-go"></button></div>`;
 
-  const main = TN.offerFrame(agent, s, `
+  const main = TN.offerFrame(s, `
       <article class="of-card">
-        <div class="of-pics" ${pics.length > 1 ? `tabindex="0" role="group" aria-label="Photos"` : ''}>${pics.length ? pics.map((x) => `<div>${x}</div>`).join('') : `<div>${TN.media(p)}</div>`}</div>
+        <div class="of-pics" style="--bg:${look[1]}" ${pics.length > 1 ? `tabindex="0" role="group" aria-label="Photos"` : ''}>${pics.length ? pics.map((x) => `<div>${x}</div>`).join('') : `<div class="of-scene">${look[0]}</div>`}</div>
         <div class="of-info">
-          <h2>${esc(p.name)}</h2>
+          <h1>${esc(p.name)}</h1>
           ${p.tagline ? `<p class="of-tag">${esc(p.tagline)}</p>` : ''}
           <div class="of-price"><strong id="ofPrice"></strong><s id="ofWas"></s><span id="ofPer"></span></div>
           <p class="of-setup" id="ofSetup"></p>
@@ -200,7 +193,7 @@ TN.offerPage = async (id, asked) => {
           ${p.description ? `<section><h2>About ${esc(p.name)}</h2><p class="pdp-detail-copy">${esc(p.description)}</p></section>` : ''}
           ${p.specs.length ? `<section><h2>Details</h2><table class="spec-table">${p.specs.map((x) => `<tr><td>${esc(x.k)}</td><td>${esc(x.v)}</td></tr>`).join('')}</table></section>` : ''}
         </div>
-        <section><h2>What happens next</h2><ol class="of-steps">
+        <section class="of-next"><h2>What happens next</h2><ol class="of-steps">
           ${step('Order here', 'No account or sign in needed to buy.')}${step('Make the payment', 'Pay by bank transfer and upload the slip.')}${step(isWeb ? 'We build your website' : 'You get your product', delivery)}</ol>
           ${p.requirements_prompt ? `<h2>What we ask at checkout</h2><p class="pdp-detail-copy">${esc(p.requirements_prompt)}</p>` : ''}</section>
       </div>
