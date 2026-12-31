@@ -2162,7 +2162,7 @@ async function materialInput(b) {
   if (!['', 'en', 'si', 'ta'].includes(x.lang)) throw bad('Choose a language');
   if (x.image && !ourFile(x.image, 'png|jpg|webp')) throw bad('Please upload the photo again');
   if (x.file && !ourFile(x.file, 'pdf')) throw bad('Please upload the PDF again');
-  if (x.link && !/^https:\/\/[^\s"'<>]+$/.test(x.link)) throw bad('The link must start with https://');
+  if (x.link && !/^(https:\/\/[^\s"'<>]+|(\/uploads|\/api\/files)\/[\w.-]+\.(mp4|webm))$/i.test(x.link)) throw bad('The link must start with https:// or be an uploaded MP4/WebM video');
   if (!x.body && !x.image && !x.file && !x.link) throw bad('Add a text, a photo, a PDF or a link');
   if (x.product_id && !(await db.prepare('SELECT 1 FROM products WHERE id = ?').get(x.product_id))) throw bad('That product is not in the store any more');
   return x;
@@ -2171,7 +2171,7 @@ const MATERIAL_ORDER = "ORDER BY m.section DESC, CASE WHEN m.section = 'training
 // Files nobody uses any more, after a change or a delete.
 async function dropFiles(urls) {
   for (const u of urls.filter(Boolean)) {
-    if (await db.prepare('SELECT 1 FROM materials WHERE image = ? OR file = ? LIMIT 1').get(u, u)) continue;
+    if (await db.prepare('SELECT 1 FROM materials WHERE image = ? OR file = ? OR link = ? LIMIT 1').get(u, u, u)) continue;
     try { await removeFile(u); } catch (e) { console.error('Could not delete a file:', e.message); }
   }
 }

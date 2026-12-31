@@ -13,6 +13,13 @@
     if (!r.ok) throw new Error(d.error || 'Upload failed. Check your connection.');
     return d.url;
   }
+  async function sendVideo(file) {
+    const ct = file.type === 'video/webm' ? 'video/webm' : 'video/mp4';
+    const r = await fetch('/api/admin/upload-video', { method: 'POST', headers: { 'Content-Type': ct }, body: file });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.error || 'Video upload failed. Check your connection.');
+    return d.url;
+  }
 
   TN.training = function ({ shell }) {
     let tab = 'training'; // kept while the admin panel is open
@@ -35,7 +42,8 @@
           <div class="mt-has" data-has="image"></div>
           ${field('PDF', '<input class="input" type="file" name="pdf" accept="application/pdf,.pdf">', 'Up to 4 MB. Put a bigger one on Google Drive and paste its link below.')}
           <div class="mt-has" data-has="file"></div>
-          ${field('Video or other link', `<input class="input" name="link" type="url" maxlength="400" value="${esc(v.link)}" placeholder="https://www.youtube.com/watch?v=...">`, 'A YouTube or Vimeo video plays on the page. Other links open in a new tab.')}
+          ${field('Video file (MP4 / WebM)', '<input class="input" type="file" name="video" accept="video/mp4,video/webm">', 'Up to 4 MB. For larger videos, upload to YouTube and paste the link below.')}
+          ${field('Video or other link', `<input class="input" name="link" type="text" maxlength="400" value="${esc(v.link)}" placeholder="https://www.youtube.com/watch?v=...">`, 'A YouTube, Vimeo or uploaded MP4/WebM video plays on the page. Other links open in a new tab.')}
           <div class="mt-two">
             ${field('Language', `<select class="select" name="lang">${opts([['', 'For everyone'], ['si', 'Sinhala'], ['ta', 'Tamil'], ['en', 'English']], v.lang)}</select>`)}
             ${lesson ? field('Lesson number', `<input class="input" name="sort" type="number" min="0" max="999" value="${v.sort}">`)
@@ -61,14 +69,17 @@
         err.hidden = true;
         TN.setBusy(b, true, 'Saving...');
         try {
-          const photo = f.photo.files[0]; const pdf = f.pdf.files[0];
+          const photo = f.photo.files[0]; const pdf = f.pdf.files[0]; const video = f.video.files[0];
           if (pdf && pdf.size > PDF_MAX) throw new Error('The PDF is bigger than 4 MB. Put it on Google Drive and paste its link.');
+          if (video && video.size > PDF_MAX) throw new Error('The video is bigger than 4 MB. Upload it to YouTube (Unlisted) and paste the link below.');
           if (pdf) kept.file = await sendPdf(pdf);
+          let linkVal = f.link.value.trim();
+          if (video) { linkVal = await sendVideo(video); f.link.value = linkVal; }
           // JPG, because WhatsApp and Facebook do not take every WebP photo.
           if (photo) kept.image = (await api('/api/admin/materials/photo', { method: 'POST', body: { data: await TN.resizeImage(photo, 2000, 'image/jpeg') } })).url;
-          f.pdf.value = ''; f.photo.value = ''; showKept(); // already sent, if saving fails below
+          f.pdf.value = ''; f.photo.value = ''; f.video.value = ''; showKept(); // already sent, if saving fails below
           await api(x ? `/api/admin/materials/${x.id}` : '/api/admin/materials', { method: x ? 'PUT' : 'POST', body: {
-            section, name: f.name.value, body: f.body.value, image: kept.image, file: kept.file, link: f.link.value.trim(), lang: f.lang.value,
+            section, name: f.name.value, body: f.body.value, image: kept.image, file: kept.file, link: linkVal, lang: f.lang.value,
             product_id: lesson ? null : f.product_id.value, sort: lesson ? f.sort.value : 0, active: f.active.checked } });
           m.close(); toast(x ? 'Saved' : 'Added'); shell.refresh();
         } catch (ex) { err.textContent = ex.message; err.hidden = false; TN.setBusy(b, false); }
