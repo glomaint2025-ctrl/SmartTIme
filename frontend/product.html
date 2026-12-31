@@ -56,7 +56,7 @@
   let plan = asked && (TN.canBuy(asked) || asked.billing === 'ask') ? asked : firstOpen;
   let qty = 1;
 
-  // Gallery: video first (if any), then photos. With nothing uploaded, show the category tile.
+  // Gallery: video first (if any), then photos. With nothing uploaded, show the same moving picture as on the agent's link.
   const slides = [];
   if (p.video) slides.push({ kind: 'video', url: p.video });
   for (const url of p.images) {
@@ -64,6 +64,8 @@
     else if (!p.video) slides.push({ kind: 'video', url }); // a video link pasted as a photo
   }
   if (!slides.length) slides.push({ kind: 'gen' });
+
+  const [scene, sceneBg] = TN.productPictures([p])[0];
 
   const planHtml = p.plans.map((pl) => {
     const ask = pl.billing === 'ask';
@@ -142,7 +144,7 @@
   function showSlide(i) {
     const s = slides[i];
     $('#gMain').innerHTML = s.kind === 'video' ? TN.videoEmbed(s.url, p.name, { autoplay: true }) : s.kind === 'img'
-      ? `<img src="${esc(s.url)}" alt="${esc(p.name)}">` : TN.media(p);
+      ? `<img src="${esc(s.url)}" alt="${esc(p.name)}">` : `<div class="pdp-scene" style="--bg:${sceneBg}">${scene}</div>`;
     $$('#thumbs .thumb').forEach((t) => t.classList.toggle('active', Number(t.dataset.i) === i));
   }
   showSlide(0);
