@@ -62,9 +62,6 @@
           ${field('phone', 'WhatsApp number', 'type="tel" inputmode="tel" autocomplete="tel" required placeholder="07X XXX XXXX"')}
         </div>
         <div style="margin-top:14px">${field('email', 'Email', 'type="email" autocomplete="email" required maxlength="120"', '(we send your order here)')}</div>
-        <label class="field" style="margin-top:14px"><span>District</span><select class="select" name="district" required><option value="">Choose district</option>
-          ${TN.DISTRICTS.map((d) => `<option value="${esc(d)}"${saved.district === d ? ' selected' : ''}>${esc(d)}</option>`).join('')}
-          <option value="none"${saved.district === 'none' ? ' selected' : ''}>Outside Sri Lanka</option></select></label>
         ${questions.map((x, i) => `<div class="ask" data-ask="${i}" role="group" aria-labelledby="ask${i}">
           <b id="ask${i}"><span>${esc(x.q)}</span>${x.must ? '' : ' <span class="hint">(optional)</span>'}</b>
           ${x.answers.length ? `<div class="ask-opts">${x.answers.map((a, n) => `<button type="button" class="chip" data-ans="${n}" aria-pressed="false">${esc(a)}</button>`).join('')}</div>` : ''}
@@ -211,13 +208,12 @@
     err.hidden = true;
     $$('.input, .textarea, .select', form).forEach((i) => i.classList.remove('invalid'));
     const fd = new FormData(form);
-    const c = Object.fromEntries(['name', 'phone', 'email', 'district'].map((k) => [k, String(fd.get(k) || '').trim()]));
+    const c = Object.fromEntries(['name', 'phone', 'email'].map((k) => [k, String(fd.get(k) || '').trim()]));
     const problems = [];
     const mark = (el, msg) => { if (el) el.classList.add('invalid'); problems.push(msg); };
     if (c.name.length < 2) mark(form.name, 'Enter your full name');
     if (c.phone.replace(/\D/g, '').length < 9) mark(form.phone, 'Enter a valid WhatsApp number');
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(c.email)) mark(form.email, 'Enter a valid email');
-    if (!c.district) mark(form.district, 'Choose your district');
     const answers = $$('[data-ask]', form).map((ask) => { const x = answerOf(ask); if (!x.a && questions[ask.dataset.ask].must) mark($('input', ask), 'Please answer every question that is not optional'); return x; });
     const typed = $('#dcCode');
     if (typed && typed.value.trim() && !disc) mark(typed, 'Press Use to check your discount code, or clear it');
@@ -233,7 +229,7 @@
       return;
     }
     const remember = $('#remember');
-    if (remember) { if (remember.checked) TN.store.set('customer', { name: c.name, phone: c.phone, email: c.email, district: c.district }); else TN.store.del('customer'); }
+    if (remember) { if (remember.checked) TN.store.set('customer', { name: c.name, phone: c.phone, email: c.email }); else TN.store.del('customer'); }
 
     const btn = $('#placeBtn');
     TN.setBusy(btn, true, 'Placing order...');
