@@ -88,6 +88,19 @@
   const leader = form.elements.leader_code;
   const NO_CODE = $('#leaderHint').textContent;
   form.addEventListener('change', (e) => { if (e.target.name === 'role') $('#leaderBox').hidden = e.target.value === '1'; });
+  const qp = new URLSearchParams(location.search);
+  const qRole = qp.get('role');
+  if (qRole && ['1', '2', '3'].includes(qRole)) {
+    const r = form.querySelector(`input[name="role"][value="${qRole}"]`);
+    if (r) { r.checked = true; $('#leaderBox').hidden = qRole === '1'; }
+  }
+  const qCode = (qp.get('code') || '').trim().toUpperCase();
+  if (qCode) {
+    if (!qRole) { const r = form.querySelector('input[name="role"][value="3"]'); if (r) r.checked = true; }
+    $('#leaderBox').hidden = false;
+    leader.value = qCode;
+    setTimeout(() => leader.dispatchEvent(new Event('input')), 50);
+  }
   leader.addEventListener('input', TN.debounce(async () => {
     const c = leader.value.trim();
     let text = NO_CODE;

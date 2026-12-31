@@ -2154,6 +2154,30 @@ html:is([lang="si"], [lang="ta"]) :is(h1, h2, h3, h4) { line-height: 1.35; }
 .nav-drop .badge { height: 18px; margin-left: auto; padding: 0 6px; font-size: 10.5px; background: var(--brand); color: var(--brand-ink); }
 @media (min-width: 1024px) { .top-nav-wrap { position: relative; z-index: 25; } .nav-drop { position: absolute; top: calc(100% + 10px); left: 0; min-width: 210px; border: 1px solid var(--line-2); border-radius: 14px; background: var(--surface); box-shadow: 0 18px 40px rgba(0, 0, 0, .35); } .nav-group:last-child .nav-drop { left: auto; right: 0; } }
 .side-sec { display: flex; flex-direction: column; gap: 3px; margin-top: 14px; }
+/* Agent Share & Invite Hub */
+.share-hero { display: flex; align-items: center; justify-content: space-between; gap: 18px; flex-wrap: wrap; padding: 22px 24px; border-radius: 20px; margin-bottom: 16px; background: linear-gradient(135deg, #0c1f38 0%, #15355e 58%, #1d4477 100%); border: 1px solid rgba(224, 176, 90, .28); box-shadow: 0 14px 36px rgba(0, 0, 0, .28); }
+.share-hero-who { display: flex; align-items: center; gap: 14px; min-width: 0; }
+.share-av { width: 54px; height: 54px; font-size: 18px; flex: none; box-shadow: 0 0 0 3px rgba(224, 176, 90, .3); }
+.share-pill { display: inline-block; padding: 3px 10px; border-radius: 999px; font-size: 11.5px; font-weight: 700; background: rgba(224, 176, 90, .18); color: #f2cb7f; margin-bottom: 4px; }
+.share-hero h2 { margin: 0; font-size: 21px; color: #fff; }
+.share-hero p { margin: 2px 0 0; font-size: 13.5px; color: rgba(255, 255, 255, .72); }
+.share-code-box { padding: 12px 16px; border-radius: 14px; background: rgba(7, 19, 35, .55); border: 1px solid rgba(224, 176, 90, .25); min-width: 220px; }
+.share-code-box small { display: block; font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: rgba(255, 255, 255, .6); margin-bottom: 4px; }
+.share-code-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.share-code-row strong { font-size: 19px; letter-spacing: .04em; color: #f4cf84; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.share-grid { display: grid; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); }
+.share-card .card-title h3 { display: inline-flex; align-items: center; gap: 8px; }
+.share-link-box { padding: 12px 14px; border-radius: 12px; background: var(--surface-2); border: 1px solid var(--line); overflow-x: auto; margin-bottom: 12px; }
+.share-link-box code { font-size: 13px; color: var(--ink); word-break: break-all; }
+.share-acts { display: flex; flex-wrap: wrap; gap: 8px; }
+.share-acts .btn { flex: 1 1 auto; justify-content: center; }
+.btn.share-wa { background: #1ea952; color: #fff; border-color: #1ea952; }
+.btn.share-wa:hover { background: #199447; }
+.share-tpls { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); }
+.share-tpl { padding: 14px; border-radius: 14px; background: var(--surface-2); border: 1px solid var(--line); display: flex; flex-direction: column; gap: 10px; }
+.share-tpl-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.share-tpl p { margin: 0; font-size: 13.5px; line-height: 1.55; color: var(--ink-2); word-break: break-word; }
+@media (max-width: 600px) { .share-hero { padding: 18px; } .share-code-box { width: 100%; } }
 .side-label { padding: 0 12px 4px; font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--ink-3); opacity: .75; }
 @media (min-width: 1024px) {
   .admin-app .main { padding-left: 250px; }

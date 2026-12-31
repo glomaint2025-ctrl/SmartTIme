@@ -42,6 +42,7 @@
   const nav = [
     { key: 'overview', label: 'Overview', icon: 'home', title: `Hi, ${user.name.split(' ')[0]}` },
     { key: 'products', label: 'Products', icon: 'tag', title: 'Products & commission' },
+    { key: 'share', label: 'Share', icon: 'share', title: 'Share & invite' },
     { key: 'orders', label: 'My orders', short: 'Orders', icon: 'receipt' },
     { key: 'leads', label: 'Customers', icon: 'briefcase', title: 'My customers' },
     { key: 'messages', label: 'Messages', icon: 'chat' },
@@ -92,7 +93,7 @@
       ? `<div class="pi">${icon('users')}</div><b>Your team</b><p>Earn a share of every sale your team makes.</p><a href="#team" class="btn sm brand block">My team</a>`
       : `<div class="pi">${icon('link')}</div><b>Share and earn</b><p>Send product links with videos to your customers.</p><a href="#products" class="btn sm brand block">Products</a>`,
     nav, bell: bellItems,
-    onRoute: (key, view) => ({ overview, products, orders, leads: (el) => leads.view(el), messages, team, training, payouts, profile }[key](view)),
+    onRoute: (key, view) => ({ overview, products, share: shareView, orders, leads: (el) => leads.view(el), messages, team, training, payouts, profile }[key](view)),
   });
 
   // Customers somebody is talking to, before the order, and the meetings (leads.js).
@@ -212,18 +213,116 @@
       </div>`;
     bindCopy(view);
     if ($('#ovAddMem')) $('#ovAddMem').onclick = () => { openAddMember = true; location.hash = 'team'; };
-    if ($('#ovShare')) $('#ovShare').onclick = async () => {
-      const url = refLink();
-      if (navigator.share) {
-        try { await navigator.share({ title: settings.store_name, text: `Software, websites and digital tools at ${settings.store_name}`, url }); return; } catch (ex) { if (ex && ex.name === 'AbortError') return; }
-      }
-      TN.copyText(url);
-    };
+    if ($('#ovShare')) $('#ovShare').onclick = () => { location.hash = 'share'; };
     view.querySelectorAll("[data-chat]").forEach((b) => { b.onclick = () => goChat(b.dataset.chat); });
   }
 
   function bindCopy(root) {
     $$('[data-copy]', root).forEach((b) => { b.onclick = () => TN.copyText(b.dataset.copy); });
+  }
+
+  // ------------------------------------------------------------ share & invite hub
+  async function shareView(view) {
+    const prods = await api('/api/agent/products').catch(() => []);
+    const storeUrl = refLink();
+    const inviteRole = (user.level || 1) + 1;
+    const inviteUrl = `${location.origin}/register?role=${inviteRole}&code=${encodeURIComponent(user.agent_code)}`;
+    const nativeShare = async (title, text, url) => {
+      if (navigator.share) {
+        try { await navigator.share({ title, text, url }); return; } catch (ex) { if (ex && ex.name === 'AbortError') return; }
+      }
+      TN.copyText(url);
+    };
+    const tplFor = (p) => {
+      const u = p ? refLink(p.id) : storeUrl;
+      const name = p ? p.name : settings.store_name;
+      return [
+        { lang: 'English', text: p
+          ? `Looking for ${name}? Check out the full details and pricing at ${settings.store_name}: ${u}`
+          : `Explore Gloma software, business websites, and digital tools at ${settings.store_name}: ${u}` },
+        { lang: 'සිංහල', text: p
+          ? `${name} ගැන සම්පූර්ණ විස්තර සහ මිල ගණන් මෙතනින් බලන්න (${settings.store_name}): ${u}`
+          : `ඔබේ ව්‍යාපාරයට අවශ්‍ය Gloma මෘදුකාංග, වෙබ් අඩවි සහ AI සේවා ${settings.store_name} වෙතින් ලබාගන්න: ${u}` },
+      ];
+    };
+
+    view.innerHTML = `
+      <section class="share-hero">
+        <div class="share-hero-who">
+          <span class="avatar lv-${user.level || 1} share-av">${esc(TN.initials(user.name))}</span>
+          <div>
+            <span class="share-pill">${esc(LEVEL_NAME[user.level || 1])}</span>
+            <h2>${esc(user.name)}</h2>
+            <p>${user.district ? `${esc(user.district)} &middot; ` : ''}${esc(settings.store_name)} Official Partner</p>
+          </div>
+        </div>
+        <div class="share-code-box">
+          <small>Your Agent Code</small>
+          <div class="share-code-row">
+            <strong>${esc(user.agent_code)}</strong>
+            <button type="button" class="btn sm brand" data-copy="${esc(user.agent_code)}">${icon('copy', 'sm')}Copy code</button>
+          </div>
+        </div>
+      </section>
+
+      <div class="share-grid">
+        <section class="card share-card">
+          <div class="card-title"><h3>${icon('link', 'sm')}Customer Referral Link</h3><span class="badge ok">30-day tracking</span></div>
+          <p class="small muted" style="margin:0 0 12px">Share your store link or pick a specific product. Any customer who orders through this link is automatically credited to you.</p>
+          ${prods.length ? `<label class="field" style="margin-bottom:12px"><span>Link destination</span>
+            <select class="select" id="shProd"><option value="">All products (Home page)</option>
+              ${prods.map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join('')}</select></label>` : ''}
+          <div class="share-link-box"><code id="shUrl">${esc(storeUrl)}</code></div>
+          <div class="share-acts">
+            <button type="button" class="btn primary" id="shCopy">${icon('copy', 'sm')}Copy link</button>
+            <a class="btn share-wa" id="shWa" target="_blank" rel="noopener" href="${esc(waLink(tplFor(null)[0].text))}">${icon('whatsapp', 'sm')}WhatsApp</a>
+            <button type="button" class="btn ghost" id="shNative">${icon('share', 'sm')}More apps</button>
+          </div>
+        </section>
+
+        ${canHaveTeam ? `<section class="card share-card">
+          <div class="card-title"><h3>${icon('users', 'sm')}Invite a ${esc(UNDER)}</h3><span class="badge brand">Team link</span></div>
+          <p class="small muted" style="margin:0 0 12px">Send this direct registration link to someone joining your team. Your code (<b>${esc(user.agent_code)}</b>) is pre-filled automatically.</p>
+          <div class="share-link-box"><code>${esc(inviteUrl)}</code></div>
+          <div class="share-acts">
+            <button type="button" class="btn primary" data-copy="${esc(inviteUrl)}">${icon('copy', 'sm')}Copy invite</button>
+            <a class="btn share-wa" target="_blank" rel="noopener" href="${esc(waLink(`Join my team as a ${UNDER} at ${settings.store_name}! Register here: ${inviteUrl}`))}">${icon('whatsapp', 'sm')}WhatsApp</a>
+            <button type="button" class="btn ghost" id="shTeamNative">${icon('share', 'sm')}More apps</button>
+          </div>
+        </section>` : ''}
+      </div>
+
+      <section class="card share-card" style="margin-top:14px">
+        <div class="card-title"><h3>${icon('chat', 'sm')}Ready-to-send messages</h3><span class="small muted">1-tap copy or send</span></div>
+        <div class="share-tpls" id="shTpls"></div>
+      </section>`;
+
+    const renderTpls = (p) => {
+      const list = tplFor(p);
+      $('#shTpls').innerHTML = list.map((t) => `<div class="share-tpl">
+        <div class="share-tpl-head"><span class="badge">${esc(t.lang)}</span>
+          <div class="row" style="gap:6px"><button type="button" class="btn sm ghost" data-copy="${esc(t.text)}">${icon('copy', 'sm')}Copy</button>
+            <a class="btn sm share-wa" target="_blank" rel="noopener" href="${esc(waLink(t.text))}">${icon('whatsapp', 'sm')}Send</a></div></div>
+        <p>${esc(t.text)}</p></div>`).join('');
+      bindCopy($('#shTpls'));
+    };
+
+    let currentProd = null;
+    const syncLink = () => {
+      const url = currentProd ? refLink(currentProd.id) : storeUrl;
+      $('#shUrl').textContent = url;
+      $('#shWa').href = waLink(tplFor(currentProd)[0].text);
+      renderTpls(currentProd);
+    };
+    if ($('#shProd')) $('#shProd').addEventListener('change', (e) => {
+      currentProd = prods.find((x) => String(x.id) === e.target.value) || null;
+      syncLink();
+    });
+    $('#shCopy').onclick = () => TN.copyText($('#shUrl').textContent);
+    $('#shNative').onclick = () => nativeShare(currentProd ? currentProd.name : settings.store_name, tplFor(currentProd)[0].text, $('#shUrl').textContent);
+    if ($('#shTeamNative')) $('#shTeamNative').onclick = () => nativeShare(`Join ${settings.store_name}`, `Join my team as a ${UNDER} at ${settings.store_name}!`, inviteUrl);
+    bindCopy(view);
+    renderTpls(null);
   }
 
   // ------------------------------------------------------------ training lessons and marketing files
