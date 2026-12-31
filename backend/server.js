@@ -5,7 +5,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { once } = require('node:events');
 const { db, tx, markSale, init, sqlTime, hashPassword, verifyPassword, newAgentCode, agentCodePrefix, getSettings, ALL_TABLES, ROOT } = require('./src/db');
-const { listFiles, saveFile, removeFile, FILE_BASE, fileInfo, fileChunk, UPLOAD_DIR, storageWhere } = require('./src/storage');
+const { listFiles, saveFile, removeFile, createSignedUpload, FILE_BASE, fileInfo, fileChunk, UPLOAD_DIR, storageWhere } = require('./src/storage');
 const { DISTRICTS, cleanDistrict, districtFromCity } = require('./src/districts');
 const gloma = require('./src/gloma');
 const ledger = require('./src/ledger');
@@ -2143,6 +2143,13 @@ route('POST', '/api/admin/materials/photo', { role: 'admin', bodyLimit: 5 * 1024
 route('POST', '/api/admin/materials/pdf', { role: 'admin', raw: 'pdf', bodyLimit: PDF_MAX }, async ({ rawBody }) => {
   if (rawBody.toString('latin1', 0, 5) !== '%PDF-') throw bad('That file does not look like a PDF');
   return { url: await saveFile(`mat-${crypto.randomBytes(10).toString('hex')}.pdf`, rawBody, 'application/pdf') };
+});
+route('POST', '/api/admin/materials/video-sign', { role: 'admin' }, async ({ body }) => {
+  const ct = String(body.type || '');
+  const ext = ct.startsWith('video/webm') ? 'webm' : ct.startsWith('video/mp4') ? 'mp4' : null;
+  if (!ext) throw bad('Please choose an MP4 or WebM video');
+  const signed = await createSignedUpload(`mat-${crypto.randomBytes(10).toString('hex')}.${ext}`);
+  return signed ? { direct: true, ...signed } : { direct: false };
 });
 
 async function materialInput(b) {

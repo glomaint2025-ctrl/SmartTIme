@@ -5,6 +5,7 @@
   const { icon, esc, $, $$, api, toast } = TN;
   const MB = 1024 * 1024;
   const PDF_MAX = 4 * MB; // the same as on the server
+  const VIDEO_MAX = 50 * MB; // direct to Supabase Storage (bypasses Vercel 4.5 MB limit)
   const NAME = { training: 'lesson', marketing: 'marketing file' };
 
   async function sendPdf(file) {
@@ -15,6 +16,12 @@
   }
   async function sendVideo(file) {
     const ct = file.type === 'video/webm' ? 'video/webm' : 'video/mp4';
+    const sig = await api('/api/admin/materials/video-sign', { method: 'POST', body: { type: ct } });
+    if (sig && sig.direct && sig.uploadUrl) {
+      const up = await fetch(sig.uploadUrl, { method: 'PUT', headers: { 'Content-Type': ct, 'x-upsert': 'true' }, body: file });
+      if (!up.ok) throw new Error('Video upload to storage failed. Please try again.');
+      return sig.publicUrl;
+    }
     const r = await fetch('/api/admin/upload-video', { method: 'POST', headers: { 'Content-Type': ct }, body: file });
     const d = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(d.error || 'Video upload failed. Check your connection.');
@@ -42,7 +49,7 @@
           <div class="mt-has" data-has="image"></div>
           ${field('PDF', '<input class="input" type="file" name="pdf" accept="application/pdf,.pdf">', 'Up to 4 MB. Put a bigger one on Google Drive and paste its link below.')}
           <div class="mt-has" data-has="file"></div>
-          ${field('Video file (MP4 / WebM)', '<input class="input" type="file" name="video" accept="video/mp4,video/webm">', 'Up to 4 MB. For larger videos, upload to YouTube and paste the link below.')}
+          ${field('Video file (MP4 / WebM)', '<input class="input" type="file" name="video" accept="video/mp4,video/webm">', 'Up to 50 MB. For larger videos, upload to YouTube and paste the link below.')}
           ${field('Video or other link', `<input class="input" name="link" type="text" maxlength="400" value="${esc(v.link)}" placeholder="https://www.youtube.com/watch?v=...">`, 'A YouTube, Vimeo or uploaded MP4/WebM video plays on the page. Other links open in a new tab.')}
           <div class="mt-two">
             ${field('Language', `<select class="select" name="lang">${opts([['', 'For everyone'], ['si', 'Sinhala'], ['ta', 'Tamil'], ['en', 'English']], v.lang)}</select>`)}
@@ -71,7 +78,7 @@
         try {
           const photo = f.photo.files[0]; const pdf = f.pdf.files[0]; const video = f.video.files[0];
           if (pdf && pdf.size > PDF_MAX) throw new Error('The PDF is bigger than 4 MB. Put it on Google Drive and paste its link.');
-          if (video && video.size > PDF_MAX) throw new Error('The video is bigger than 4 MB. Upload it to YouTube (Unlisted) and paste the link below.');
+          if (video && video.size > VIDEO_MAX) throw new Error('The video is bigger than 50 MB. Upload it to YouTube (Unlisted) and paste the link below.');
           if (pdf) kept.file = await sendPdf(pdf);
           let linkVal = f.link.value.trim();
           if (video) { linkVal = await sendVideo(video); f.link.value = linkVal; }

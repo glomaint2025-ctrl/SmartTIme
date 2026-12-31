@@ -111,7 +111,25 @@ async function* listFiles(c) {
   }
 }
 
+// One-time signed URL so the browser can upload large videos directly to Supabase Storage (bypassing Vercel's 4.5 MB limit).
+async function createSignedUpload(name) {
+  if (MODE !== 'supabase') return null;
+  await ensureBucket();
+  const r = await fetch(`${SB_URL}/storage/v1/object/upload/sign/${BUCKET}/${encodeURIComponent(name)}`, {
+    method: 'POST', headers: headers({ 'Content-Type': 'application/json' }), body: JSON.stringify({}),
+  });
+  if (!r.ok) {
+    console.error(`Supabase signed upload failed: ${r.status} ${await r.text()}`);
+    throw new Error('Could not prepare video upload. Please try again.');
+  }
+  const d = await r.json();
+  return {
+    uploadUrl: `${SB_URL}/storage/v1${d.url}`,
+    publicUrl: `${SB_URL}/storage/v1/object/public/${BUCKET}/${encodeURIComponent(name)}`,
+  };
+}
+
 const storageWhere = MODE === 'supabase' ? `Supabase Storage (bucket "${BUCKET}")` : MODE === 'db' ? 'the database (files table)' : UPLOAD_DIR;
 // How the addresses of our own uploads start.
 const FILE_BASE = MODE === 'supabase' ? `${SB_URL}/storage/v1/object/public/${BUCKET}/` : MODE === 'db' ? '/api/files/' : '/uploads/';
-module.exports = { listFiles, saveFile, removeFile, FILE_BASE, fileInfo, fileChunk, UPLOAD_DIR, storageMode: MODE, storageOnline: MODE !== 'local', storageWhere };
+module.exports = { listFiles, saveFile, removeFile, createSignedUpload, FILE_BASE, fileInfo, fileChunk, UPLOAD_DIR, storageMode: MODE, storageOnline: MODE !== 'local', storageWhere };
