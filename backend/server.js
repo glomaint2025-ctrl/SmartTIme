@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { once } = require('node:events');
-const { db, tx, markSale, init, sqlTime, hashPassword, verifyPassword, newAgentCode, getSettings, ALL_TABLES, ROOT } = require('./src/db');
+const { db, tx, markSale, init, sqlTime, hashPassword, verifyPassword, newAgentCode, agentCodePrefix, getSettings, ALL_TABLES, ROOT } = require('./src/db');
 const { listFiles, saveFile, removeFile, FILE_BASE, fileInfo, fileChunk, UPLOAD_DIR, storageWhere } = require('./src/storage');
 const { DISTRICTS, cleanDistrict, districtFromCity } = require('./src/districts');
 const gloma = require('./src/gloma');
@@ -415,9 +415,10 @@ async function createAgent({ name, email, phone, city, district = '', password, 
     if (await db.prepare('SELECT 1 FROM users WHERE lower(email) = lower(?)').get(email)) throw bad('An account with this email already exists');
     await phoneFree(phone);
     if (parent) { const why = await cannotAddSub(parent); if (why) throw bad(why); } else if (status === 'active') needDistrict(district || districtFromCity(city));
+    const level = parent ? parent.level + 1 : 1;
     const info = await db.prepare(`INSERT INTO users (role, name, email, phone, city, district, password_hash, status, agent_code, commission_rate, parent_id, level, must_change_password)
-      VALUES ('agent',?,?,?,?,?,?,?,?,?,?,?,?)`).run(name, email, phone, city, district || districtFromCity(city), hashPassword(password), status, await newAgentCode(), commission_rate,
-      parent ? parent.id : null, parent ? parent.level + 1 : 1, must_change_password ? 1 : 0);
+      VALUES ('agent',?,?,?,?,?,?,?,?,?,?,?,?)`).run(name, email, phone, city, district || districtFromCity(city), hashPassword(password), status, await newAgentCode(level), commission_rate,
+      parent ? parent.id : null, level, must_change_password ? 1 : 0);
     return Number(info.lastInsertRowid);
   });
 }
@@ -3384,7 +3385,9 @@ route('POST', '/api/admin/agents/:id/approve', { role: 'admin' }, async ({ param
   await tx(async () => {
     await phoneFree(a.phone, a.id); // never a second account for the same person
     if (leader && leader.id !== a.parent_id) await moveAgent(a, leader); else if (a.level === 1) needDistrict(a.district); else await leaderWorks(a);
-    const done = await db.prepare("UPDATE users SET status = 'active', request_note = '', password_hash = ?, must_change_password = 1 WHERE id = ? AND status = 'pending'").run(hash, a.id);
+    const finalLevel = leader ? leader.level + 1 : a.level;
+    const newCode = !String(a.agent_code || '').startsWith(agentCodePrefix(finalLevel)) ? await newAgentCode(finalLevel) : a.agent_code;
+    const done = await db.prepare("UPDATE users SET status = 'active', request_note = '', password_hash = ?, must_change_password = 1, agent_code = ? WHERE id = ? AND status = 'pending'").run(hash, newCode, a.id);
     if (!done.changes) throw bad('This agent is already approved');
     await db.prepare("UPDATE users SET next_call = '' WHERE id = ?").run(a.id);
     await keepNote(a.id, user.name, 'approved', { now: await placeOf(await agentRow(a.id)), note: a.request_note });

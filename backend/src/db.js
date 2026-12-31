@@ -1024,11 +1024,20 @@ function verifyPassword(pw, stored) {
 function randomPassword() {
   return crypto.randomBytes(9).toString('base64url');
 }
-async function newAgentCode() {
-  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-  for (;;) {
-    let code = '';
-    for (const b of crypto.randomBytes(6)) code += chars[b % chars.length];
+const AGENT_CODE_PREFIX = { 1: 'ST-BDM-', 2: 'ST-TL-', 3: 'ST-SP-' };
+function agentCodePrefix(level) {
+  return AGENT_CODE_PREFIX[Number(level)] || 'ST-AGT-';
+}
+async function newAgentCode(level = 1) {
+  const prefix = agentCodePrefix(level);
+  const rows = await db.prepare('SELECT agent_code FROM users WHERE agent_code LIKE ?').all(`${prefix}%`);
+  let max = 0;
+  for (const r of rows) {
+    const m = String(r.agent_code || '').slice(prefix.length).match(/^(\d+)$/);
+    if (m) max = Math.max(max, Number(m[1]));
+  }
+  for (let n = max + 1; ; n++) {
+    const code = `${prefix}${String(n).padStart(3, '0')}`;
     if (!(await db.prepare('SELECT 1 FROM users WHERE agent_code = ?').get(code))) return code;
   }
 }
@@ -1148,4 +1157,4 @@ async function markSale(id, { district = '', from = null } = {}) {
   await db.prepare(`${SALE_TEAM} AND o.id = ?`).run(id);
 }
 
-module.exports = { markSale, SALE_TEAM, db, tx, init, close, query, sqlTime, TABLES, SCHEMA, ALL_TABLES, ownClient, LEDGER_FILL, hashPassword, verifyPassword, newAgentCode, getSettings, defaultSettings, ROOT, DATA_DIR };
+module.exports = { markSale, SALE_TEAM, db, tx, init, close, query, sqlTime, TABLES, SCHEMA, ALL_TABLES, ownClient, LEDGER_FILL, hashPassword, verifyPassword, newAgentCode, agentCodePrefix, getSettings, defaultSettings, ROOT, DATA_DIR };
