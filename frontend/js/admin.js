@@ -86,6 +86,7 @@
         { key: 'renewals', label: 'Renewals', icon: 'refresh', title: 'Monthly and yearly plans' }] },
       { label: 'Products', icon: 'tag', tabs: [
         { key: 'products', label: 'Products', icon: 'tag' },
+        { key: 'categories', label: 'Categories', icon: 'grid' },
         { key: 'discounts', label: 'Discounts', icon: 'percent', title: 'Discount codes' }] },
       { label: 'Agents', icon: 'users', tabs: [
         { key: 'agents', label: 'Agents', icon: 'users' },
@@ -1835,10 +1836,32 @@
   }
 
   // ============================================================ CATEGORIES
-  const ICONS = ['palette', 'sparkle', 'film', 'briefcase', 'globe', 'grid', 'code', 'key', 'book', 'music', 'camera', 'laptop', 'phone', 'gamepad', 'box'];
+  // The seven categories of the store, from backend/src/gloma.js: shows what will change before anything is saved.
+  function mainCatsModal(todo) {
+    const m = TN.modal({
+      title: 'The 7 categories',
+      body: `<div class="form-grid">${todo.add.length ? `<div><b>These are added</b><p style="margin:4px 0 0">${todo.add.map(esc).join('<br>')}</p></div>` : ''}
+        ${todo.move.length ? `<div><b>These products move</b><p style="margin:4px 0 0">${todo.move.map((x) => `${esc(x.name)}: ${esc(x.to)}`).join('<br>')}</p></div>` : ''}
+        ${todo.drop.length ? `<div><b>These are deleted, because they are then empty</b><p style="margin:4px 0 0">${todo.drop.map(esc).join('<br>')}</p></div>` : ''}
+        <p class="small muted" style="margin:0">Prices and orders stay as they are. You can change the category of a product in Edit product.</p><div class="form-error" id="mcErr" hidden></div></div>`,
+      foot: '<button type="button" class="btn ghost" data-close>Cancel</button><button type="button" class="btn primary" id="mcOk">Save categories</button>',
+    });
+    $('#mcOk', m.el).onclick = async (ev) => {
+      const btn = ev.currentTarget; TN.setBusy(btn, true, 'Saving');
+      try { await api('/api/admin/categories/main', { method: 'POST', body: {} }); toast('Categories saved'); m.close(); shell.refresh(); }
+      catch (ex) { const e = $('#mcErr', m.el); e.textContent = ex.message; e.hidden = false; TN.setBusy(btn, false); }
+    };
+  }
+
+  const ICONS = ['palette', 'sparkle', 'film', 'briefcase', 'globe', 'grid', 'code', 'key', 'book', 'music', 'camera', 'laptop', 'phone', 'gamepad', 'box', 'robot', 'cart', 'chart', 'megaphone'];
   async function categories(view) {
-    shell.actions(`<button class="btn sm brand" id="addCat">${icon('plus', 'sm')}<span class="desktop-only">Add category</span></button>`);
+    shell.actions(`<button class="btn sm ghost" id="mainCats" hidden>${icon('grid', 'sm')}<span>The 7 categories</span></button>
+      <button class="btn sm brand" id="addCat">${icon('plus', 'sm')}<span class="desktop-only">Add category</span></button>`);
     const list = await getCats(true);
+    api('/api/admin/categories/main').then((todo) => {
+      const b = $('#mainCats');
+      if (b && (todo.add.length || todo.move.length)) { b.hidden = false; b.onclick = () => mainCatsModal(todo); }
+    }).catch(() => {});
     view.innerHTML = `<div id="catWrap"><div class="cat-grid">${list.map((c) => `<button class="cat-card" data-cat="${c.id}" style="text-align:left;cursor:pointer;font:inherit;color:inherit">
       <div class="ci media gen hue-${esc(c.icon)}" style="aspect-ratio:auto">${icon(c.icon, 'gi')}</div><div><b>${esc(c.name)}</b><br><small>${c.count} product${c.count === 1 ? '' : 's'}</small></div></button>`).join('')}</div>
       ${list.length ? '' : `<div class="empty card">${icon('grid', 'lg')}<b>No categories yet</b></div>`}</div>`;

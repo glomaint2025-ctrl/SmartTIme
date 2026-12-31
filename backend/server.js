@@ -486,8 +486,8 @@ route('GET', '/api/settings', async () => {
 });
 
 route('GET', '/api/categories', async () =>
-  await db.prepare(`SELECT c.*, (SELECT COUNT(*) FROM products p WHERE p.category_id = c.id AND p.active = 1) AS count
-              FROM categories c ORDER BY c.sort, c.name`).all());
+  (await db.prepare(`SELECT c.*, (SELECT COUNT(*) FROM products p WHERE p.category_id = c.id AND p.active = 1) AS count
+              FROM categories c ORDER BY c.sort, c.name`).all()).map((c) => ({ ...c, main: gloma.MAIN.has(c.slug) }))); // main: shown to customers with no products too
 
 route('GET', '/api/products', async ({ query, user }) => {
   const agent = await pricingAgent(user, query.get('ref'));
@@ -2230,11 +2230,24 @@ route('POST', '/api/agent/materials/:id/done', { role: 'agent' }, async ({ param
 });
 
 // ---------------------------------------------------------------- admin: categories
-const ICONS = ['palette', 'sparkle', 'film', 'briefcase', 'globe', 'grid', 'code', 'key', 'book', 'music', 'camera', 'laptop', 'phone', 'gamepad', 'box'];
+const ICONS = ['palette', 'sparkle', 'film', 'briefcase', 'globe', 'grid', 'code', 'key', 'book', 'music', 'camera', 'laptop', 'phone', 'gamepad', 'box', 'robot', 'cart', 'chart', 'megaphone'];
 function slugify(s) { return s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'category'; }
 
 route('GET', '/api/admin/categories', { role: 'admin' }, async () =>
   await db.prepare(`SELECT c.*, (SELECT COUNT(*) FROM products p WHERE p.category_id = c.id) AS count FROM categories c ORDER BY sort, name`).all());
+
+// The seven categories of the store (backend/src/gloma.js): what is missing, and the button that adds them.
+route('GET', '/api/admin/categories/main', { role: 'admin' }, async () => {
+  const { names, move, drop } = await gloma.catPlan(db);
+  return { add: names, move: move.map(({ name, to }) => ({ name, to })), drop: drop.map((c) => c.name) };
+});
+route('POST', '/api/admin/categories/main', { role: 'admin' }, async ({ log }) => {
+  const { names, move, drop } = await tx(() => gloma.applyCats(db, NOW));
+  if (names.length) await log({ kind: 'products', what: `Added ${names.length} categor${names.length === 1 ? 'y' : 'ies'}`, now: names.join(', ') });
+  for (const m of move) await log({ kind: 'products', what: `Changed the category of ${m.name}`, old: m.from || 'No category', now: m.to });
+  for (const c of drop) await log({ kind: 'products', what: `Deleted the category ${c.name}`, now: 'Deleted, it was empty' });
+  return { added: names.length, moved: move.length };
+});
 
 route('POST', '/api/admin/categories', { role: 'admin' }, async ({ body, log }) => {
   const name = str(body.name, { min: 2, max: 40, name: 'Name' });

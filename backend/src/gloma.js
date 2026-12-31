@@ -6,7 +6,7 @@ const MANUAL = ['manual', '']; // the product page then says "We will contact yo
 
 // plans: [name, code, how it is paid (once, month, ask), price, commission type, commission value, on the site?]
 const GLOMA = [
-  { code: 'GLOMA-LOAN', name: 'Gloma Loan', type: 'software', cat: 'business', featured: 1, delivery: MANUAL,
+  { code: 'GLOMA-LOAN', name: 'Gloma Loan', type: 'software', cat: 'finance', featured: 1, delivery: MANUAL,
     tagline: 'Software to manage your daily loan business.',
     description: 'Gloma Loan is daily loan management software. Keep your customers, loans and daily collections in one system. You pay once.',
     features: ['Daily loan management', 'One payment, no monthly fee'],
@@ -40,7 +40,7 @@ const GLOMA = [
     },
     plans: [['3D website', '3D', 'once', 59900, 'percent', 10, 1]] },
   // Hidden until an admin has read the texts: they only say what the owner told us (it makes an online shop).
-  { code: 'ONLINEXCO', name: 'OnlineXco', type: 'software', cat: 'business', featured: 0, delivery: MANUAL, hidden: 'Check its description first',
+  { code: 'ONLINEXCO', name: 'OnlineXco', type: 'software', cat: 'shop', featured: 0, delivery: MANUAL, hidden: 'Check its description first',
     tagline: 'Your own online shop for your business.',
     description: 'OnlineXco is software that gives your business its own online shop. You pay for it every month.',
     features: ['An online shop of your own', 'You pay month by month'],
@@ -74,7 +74,18 @@ const GLOMA = [
     },
     plans: [['Made for you', 'CUSTOM', 'ask', 0, 'percent', 10, 1]] },
 ];
-const CATEGORIES = { business: ['Business Software', 'briefcase'], ai: ['AI Tools', 'sparkle'], websites: ['Websites', 'globe'] };
+// The seven categories of the store, in the order customers see them: [name, slug, icon]. An admin can rename one: the slug stays.
+const CATEGORIES = {
+  ai: ['AI & Automation', 'ai-automation', 'robot'],
+  shop: ['E-Commerce Solutions', 'e-commerce-solutions', 'cart'],
+  websites: ['Website Development', 'website-development', 'globe'],
+  business: ['Business Management Software', 'business-management-software', 'laptop'],
+  finance: ['Financial Management Systems', 'financial-management-systems', 'chart'],
+  custom: ['Custom Software Development', 'custom-software-development', 'code'],
+  marketing: ['Digital Marketing Solutions', 'digital-marketing-solutions', 'megaphone'],
+};
+const MAIN = new Set(Object.values(CATEGORIES).map(([, slug]) => slug));
+const OLD = ['Business Software', 'AI Tools', 'Websites']; // what the Gloma products had before
 const WEB = ['manual', '5–7 working days after payment'];
 const WEB_ASK = { requirements_prompt: 'Your business name, what you sell or do, colours you like, a link to your logo, and the domain name you want (if any).' };
 
@@ -101,14 +112,42 @@ async function addPro(db, id, g) {
   await addPlan(db, id, n, g.plans.find((x) => x[1] === 'PRO'));
 }
 
+const findCat = (db, key) => db.prepare('SELECT id, name FROM categories WHERE slug = ? OR lower(name) = lower(?) ORDER BY id LIMIT 1').get(CATEGORIES[key][1], CATEGORIES[key][0]);
+async function addCat(db, key) {
+  const [name, slug, icon] = CATEGORIES[key];
+  const sort = (await db.prepare('SELECT COALESCE(MAX(sort), -1) + 1 n FROM categories').get()).n;
+  return Number((await db.prepare('INSERT INTO categories (name, slug, icon, sort) VALUES (?,?,?,?)').run(name, slug, icon, sort)).lastInsertRowid);
+}
+
+// The button in Admin -> Categories: which of the seven are missing, which Gloma products move to one of them, and which old categories are then empty and go.
+// A product that an admin put in another category stays there.
+async function catPlan(db) {
+  const have = {};
+  for (const key of Object.keys(CATEGORIES)) have[key] = await findCat(db, key);
+  const rows = await db.prepare('SELECT p.id, p.name, p.code, p.category_id, c.name AS cat FROM products p LEFT JOIN categories c ON c.id = p.category_id').all();
+  const move = [];
+  for (const p of rows) {
+    const g = p.code && GLOMA.find((x) => x.code === p.code);
+    if (g && (!p.cat || OLD.includes(p.cat)) && !(have[g.cat] && have[g.cat].id === p.category_id)) move.push({ id: p.id, name: p.name, from: p.cat || '', key: g.cat, to: have[g.cat] ? have[g.cat].name : CATEGORIES[g.cat][0] });
+  }
+  const moving = new Set(move.map((m) => m.id));
+  const add = Object.keys(CATEGORIES).filter((key) => !have[key]);
+  const drop = (await db.prepare('SELECT id, name FROM categories ORDER BY sort, id').all())
+    .filter((c) => OLD.includes(c.name) && rows.some((p) => p.category_id === c.id) && rows.every((p) => p.category_id !== c.id || moving.has(p.id)));
+  return { add, move, drop, names: add.map((key) => CATEGORIES[key][0]) };
+}
+async function applyCats(db, now) {
+  const todo = await catPlan(db);
+  for (const key of todo.add) await addCat(db, key);
+  for (const m of todo.move) await db.prepare(`UPDATE products SET category_id = ?, updated_at = ${now} WHERE id = ?`).run((await findCat(db, m.key)).id, m.id);
+  for (const c of todo.drop) await db.prepare('DELETE FROM categories WHERE id = ?').run(c.id);
+  return todo;
+}
+
 async function apply(db, now) {
   const cat = async (key) => {
-    const [name, icon] = CATEGORIES[key];
-    const row = await db.prepare('SELECT id FROM categories WHERE lower(name) = lower(?)').get(name);
-    if (row) return row.id;
-    const sort = (await db.prepare('SELECT COALESCE(MAX(sort), -1) + 1 n FROM categories').get()).n;
-    const slug = name.toLowerCase().replace(/ /g, '-');
-    return Number((await db.prepare('INSERT INTO categories (name, slug, icon, sort) VALUES (?,?,?,?)').run(name, slug, icon, sort)).lastInsertRowid);
+    const row = await findCat(db, key);
+    return row ? row.id : addCat(db, key);
   };
   const done = [];
   for (const { g, id, todo, pro } of await plan(db)) {
@@ -135,4 +174,4 @@ async function apply(db, now) {
   return done;
 }
 
-module.exports = { plan, apply };
+module.exports = { plan, apply, catPlan, applyCats, MAIN };

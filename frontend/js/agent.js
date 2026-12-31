@@ -146,7 +146,7 @@
       <div style="text-align:right"><div class="comm"><b>+${money(o.my_share)}</b></div>${TN.statusPill(o.status)}</div></div>`).join('')}</div>`
       : `<div class="empty" style="padding:24px">${icon('receipt', 'lg')}<b style="margin-top:10px">No orders yet</b>Share your link below to get your first sale.</div>`;
 
-    const storeUrl = `${location.origin}/products?ref=${encodeURIComponent(user.agent_code)}`; // every product, with the agent's name
+    const storeUrl = `${location.origin}/products?ref=${encodeURIComponent(user.agent_code)}`; // every product, on a page of its own
     const inviteUrl = `${location.origin}/register?role=${(user.level || 1) + 1}&code=${encodeURIComponent(user.agent_code)}`;
 
     // One link in one row: what it is for, the link (press to copy) and WhatsApp.
@@ -169,7 +169,7 @@
         <button type="button" class="btn sm ghost" id="ovAddMem">${icon('plus', 'sm')}Add ${esc(UNDER)}</button>
       </div>` : ''}
       <div class="ov-links">
-        ${linkRow({ ic: 'bag', title: 'Share all products', text: 'One link with every product and your name. Every order from it is yours, for 30 days.', url: storeUrl, message: `Software, websites and digital tools at ${settings.store_name}: ${storeUrl}` })}
+        ${linkRow({ ic: 'bag', title: 'Share all products', text: 'One link with every product. Every order from it is yours, for 30 days.', url: storeUrl, message: `Software, websites and digital tools at ${settings.store_name}: ${storeUrl}` })}
         ${canHaveTeam ? linkRow({ ic: 'users', team: true, title: `Invite a ${UNDER}`, text: 'They sign up here and join your team.', url: inviteUrl, message: `Join my team as a ${UNDER} at ${settings.store_name}! Register here: ${inviteUrl}` }) : ''}
       </div>
       <div class="stats agent-metrics">
