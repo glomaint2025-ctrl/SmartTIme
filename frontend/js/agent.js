@@ -293,26 +293,6 @@
       </div>
 
       <section class="card share-card" style="margin-top:14px">
-        <div class="card-title"><h3>${icon('image', 'sm')}Shareable Promo Designs</h3><span class="badge brand">Auto-personalized PNG</span></div>
-        <p class="small muted" style="margin:0 0 14px">Pick a ready-made design with your name, phone number and agent code already on it. Download or share straight to WhatsApp Status &amp; Facebook.</p>
-        <div class="poster-studio">
-          <div class="poster-preview-wrap"><canvas id="shCanvas" width="1080" height="1080" aria-label="Promo design preview"></canvas></div>
-          <div class="poster-controls">
-            <div class="poster-thumbs" id="shDesigns">
-              <button type="button" class="poster-opt active" data-tpl="partner"><i style="background:linear-gradient(135deg,#0a1d37,#e0b05a)"></i><span><b>Official Partner</b><small>All Gloma products</small></span></button>
-              <button type="button" class="poster-opt" data-tpl="loan"><i style="background:linear-gradient(135deg,#063029,#34d399)"></i><span><b>Gloma Loan</b><small>Rs. 55,000 one-time</small></span></button>
-              <button type="button" class="poster-opt" data-tpl="web"><i style="background:linear-gradient(135deg,#1b1748,#38bdf8)"></i><span><b>Business &amp; 3D Web</b><small>From Rs. 30,000</small></span></button>
-              <button type="button" class="poster-opt" data-tpl="team"><i style="background:linear-gradient(135deg,#2a163d,#f59e0b)"></i><span><b>Join My Team</b><small>Recruit partners</small></span></button>
-            </div>
-            <div class="share-acts" style="margin-top:14px">
-              <button type="button" class="btn primary" id="shDlPoster">${icon('download', 'sm')}Download PNG</button>
-              <button type="button" class="btn share-wa" id="shSharePoster">${icon('share', 'sm')}Share Poster</button>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <section class="card share-card" style="margin-top:14px">
         <div class="card-title"><h3>${icon('chat', 'sm')}Ready-to-send messages</h3><span class="small muted">1-tap copy or send</span></div>
         <div class="share-tpls" id="shTpls"></div>
       </section>`;
@@ -343,112 +323,6 @@
     if ($('#shTeamNative')) $('#shTeamNative').onclick = () => nativeShare(`Join ${settings.store_name}`, `Join my team as a ${UNDER} at ${settings.store_name}!`, inviteUrl);
     bindCopy(view);
     renderTpls(null);
-
-    // ---- Promo Poster Canvas Renderer (1080x1080 HD)
-    const DESIGNS = {
-      partner: { bg: ['#071323', '#0e2849', '#173d6b'], glow: 'rgba(224,176,90,0.22)', accent: '#e8b964', badge: 'OFFICIAL PARTNER',
-        title: ['Smart Digital Solutions', 'For Your Business'], sub: 'Software, Websites & AI Tools by Gloma International',
-        chips: ['Gloma Loan · Rs. 55,000', 'Websites · From Rs. 30,000', 'OnlineXco · Rs. 2,999/mo', 'GlomaMind AI'] },
-      loan: { bg: ['#041f1c', '#093832', '#0f4f45'], glow: 'rgba(52,211,153,0.22)', accent: '#34d399', badge: 'GLOMA LOAN SYSTEM',
-        title: ['Manage Your Daily', 'Loan Business Easily'], sub: 'Customers, loans & daily collections in one system',
-        chips: ['Rs. 55,000 One-Time', 'No Monthly Fees', 'Fast Setup & Support', '100% Reliable'] },
-      web: { bg: ['#0d102b', '#1b1d52', '#26296e'], glow: 'rgba(56,189,248,0.22)', accent: '#38bdf8', badge: 'BUSINESS WEBSITES',
-        title: ['Modern Websites &', '3D Web Experiences'], sub: 'Mobile-friendly, fast & designed to grow your brand',
-        chips: ['Normal Website · Rs. 30,000', '3D Website · Rs. 59,900', 'Mobile & PC Ready', '5–7 Days Delivery'] },
-      team: { bg: ['#190d29', '#2b1647', '#3b1e5e'], glow: 'rgba(245,158,11,0.24)', accent: '#fbbf24', badge: 'EARN WITH SMARTTIME',
-        title: ['Join My Sales Team', '& Earn Commission'], sub: 'Sell genuine Gloma software across Sri Lanka',
-        chips: ['No Stock Needed', 'High Commissions', 'Free Training', 'Register at smarttime.lk'] },
-    };
-    const rrect = (ctx, x, y, w, h, r) => {
-      ctx.beginPath(); ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r);
-      ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
-    };
-    let activeTpl = 'partner';
-    const drawPoster = (key) => {
-      const c = $('#shCanvas'); if (!c) return;
-      const ctx = c.getContext('2d'), W = 1080, H = 1080, d = DESIGNS[key] || DESIGNS.partner;
-      const g = ctx.createLinearGradient(0, 0, W, H);
-      g.addColorStop(0, d.bg[0]); g.addColorStop(0.55, d.bg[1]); g.addColorStop(1, d.bg[2]);
-      ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
-      // Soft radial glow
-      const rg = ctx.createRadialGradient(840, 220, 40, 840, 220, 460);
-      rg.addColorStop(0, d.glow); rg.addColorStop(1, 'rgba(0,0,0,0)');
-      ctx.fillStyle = rg; ctx.fillRect(0, 0, W, H);
-      // Subtle border frame
-      ctx.strokeStyle = 'rgba(255,255,255,0.10)'; ctx.lineWidth = 3;
-      rrect(ctx, 36, 36, W - 72, H - 72, 36); ctx.stroke();
-      // Top brand header
-      ctx.fillStyle = d.accent; ctx.beginPath(); ctx.arc(104, 118, 26, 0, Math.PI * 2); ctx.fill();
-      ctx.strokeStyle = '#071323'; ctx.lineWidth = 6; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
-      ctx.beginPath(); ctx.moveTo(92, 118); ctx.lineTo(101, 128); ctx.lineTo(118, 108); ctx.stroke();
-      ctx.fillStyle = '#ffffff'; ctx.font = '800 38px Figtree, system-ui, sans-serif';
-      ctx.fillText(settings.store_name || 'SmartTime', 146, 131);
-      // Badge pill
-      ctx.font = '700 22px Figtree, system-ui, sans-serif';
-      const bw = ctx.measureText(d.badge).width + 44;
-      ctx.fillStyle = 'rgba(255,255,255,0.10)'; rrect(ctx, W - 80 - bw, 92, bw, 50, 25); ctx.fill();
-      ctx.fillStyle = d.accent; ctx.fillText(d.badge, W - 80 - bw + 22, 125);
-      // Headline
-      ctx.fillStyle = '#ffffff'; ctx.font = '800 68px Figtree, system-ui, sans-serif';
-      ctx.fillText(d.title[0], 80, 285); ctx.fillText(d.title[1], 80, 368);
-      ctx.fillStyle = 'rgba(255,255,255,0.75)'; ctx.font = '500 30px Figtree, system-ui, sans-serif';
-      ctx.fillText(d.sub, 80, 434);
-      // 2x2 Feature chips
-      d.chips.forEach((txt, i) => {
-        const col = i % 2, row = Math.floor(i / 2);
-        const cx = 80 + col * 470, cy = 498 + row * 102;
-        ctx.fillStyle = 'rgba(255,255,255,0.08)'; rrect(ctx, cx, cy, 446, 80, 20); ctx.fill();
-        ctx.strokeStyle = 'rgba(255,255,255,0.12)'; ctx.lineWidth = 2; ctx.stroke();
-        ctx.fillStyle = d.accent; ctx.beginPath(); ctx.arc(cx + 34, cy + 40, 8, 0, Math.PI * 2); ctx.fill();
-        ctx.fillStyle = '#ffffff'; ctx.font = '700 26px Figtree, system-ui, sans-serif';
-        ctx.fillText(txt, cx + 58, cy + 49);
-      });
-      // Bottom personalized agent card
-      ctx.fillStyle = 'rgba(7,19,35,0.78)'; rrect(ctx, 76, 760, W - 152, 236, 28); ctx.fill();
-      ctx.strokeStyle = d.accent; ctx.lineWidth = 2.5; ctx.stroke();
-      ctx.fillStyle = 'rgba(255,255,255,0.6)'; ctx.font = '600 22px Figtree, system-ui, sans-serif';
-      ctx.fillText((LEVEL_NAME[user.level || 1] || 'Official Agent').toUpperCase(), 116, 816);
-      ctx.fillStyle = '#ffffff'; ctx.font = '800 42px Figtree, system-ui, sans-serif';
-      ctx.fillText(user.name, 116, 870);
-      ctx.fillStyle = 'rgba(255,255,255,0.82)'; ctx.font = '600 28px Figtree, system-ui, sans-serif';
-      ctx.fillText(`${user.phone || ''}${user.district ? `  ·  ${user.district}` : ''}`, 116, 918);
-      ctx.fillStyle = d.accent; ctx.font = '700 26px Figtree, system-ui, sans-serif';
-      ctx.fillText(location.host || 'smarttime.lk', 116, 964);
-      // Agent Code pill on right side of bottom card
-      ctx.fillStyle = d.accent; rrect(ctx, W - 370, 825, 254, 106, 20); ctx.fill();
-      ctx.fillStyle = '#0a1628'; ctx.font = '700 20px Figtree, system-ui, sans-serif';
-      ctx.fillText('AGENT CODE', W - 344, 864);
-      ctx.font = '800 34px ui-monospace, Menlo, monospace';
-      ctx.fillText(user.agent_code, W - 344, 908);
-    };
-    drawPoster(activeTpl);
-    $('#shDesigns').addEventListener('click', (e) => {
-      const b = e.target.closest('[data-tpl]'); if (!b) return;
-      activeTpl = b.dataset.tpl;
-      $$('.poster-opt', $('#shDesigns')).forEach((x) => x.classList.toggle('active', x === b));
-      drawPoster(activeTpl);
-    });
-    const downloadPoster = () => {
-      const a = document.createElement('a');
-      a.download = `smarttime-${activeTpl}-${user.agent_code}.png`;
-      a.href = $('#shCanvas').toDataURL('image/png');
-      a.click();
-      toast('Poster downloaded');
-    };
-    $('#shDlPoster').onclick = downloadPoster;
-    $('#shSharePoster').onclick = async () => {
-      const c = $('#shCanvas');
-      if (navigator.share && c.toBlob) {
-        c.toBlob(async (blob) => {
-          if (!blob) return downloadPoster();
-          const file = new File([blob], `smarttime-${activeTpl}-${user.agent_code}.png`, { type: 'image/png' });
-          if (navigator.canShare && navigator.canShare({ files: [file] })) {
-            try { await navigator.share({ title: settings.store_name, text: `${settings.store_name} — ${refLink()}`, files: [file] }); return; } catch (ex) { if (ex && ex.name === 'AbortError') return; }
-          }
-          downloadPoster();
-        }, 'image/png');
-      } else downloadPoster();
-    };
   }
 
   // ------------------------------------------------------------ training lessons and marketing files
