@@ -813,15 +813,16 @@ table.t tr.clickable { cursor: pointer; }
 .st-suspended { background: var(--bad-soft); color: var(--bad); }
 
 /* modal */
-.modal-back { position: fixed; inset: 0; z-index: 90; background: rgba(8, 9, 12, .5); backdrop-filter: blur(4px); display: flex; align-items: flex-end; justify-content: center; opacity: 0; transition: opacity .2s; }
+.modal-back { position: fixed; inset: 0; z-index: 90; background: rgba(8, 9, 12, .5); backdrop-filter: blur(4px); display: flex; align-items: flex-end; justify-content: center; padding: var(--vt, 0px) 0 var(--vb, 0px); opacity: 0; transition: opacity .2s; } /* --vt, --vb: what the phone keyboard covers (common.js) */
 .modal-back.open { opacity: 1; }
-.modal { width: 100%; max-width: 640px; max-height: 92vh; display: flex; flex-direction: column; background: var(--surface); border-radius: 24px 24px 0 0; box-shadow: var(--shadow-lg); transform: translateY(30px); transition: transform .25s cubic-bezier(.2,.8,.2,1); }
+.modal { width: 100%; max-width: 640px; max-height: 94%; display: flex; flex-direction: column; background: var(--surface); border-radius: 24px 24px 0 0; box-shadow: var(--shadow-lg); transform: translateY(30px); transition: transform .25s cubic-bezier(.2,.8,.2,1); }
 .modal.wide { max-width: 980px; }
 .modal-back.open .modal { transform: none; }
-@media (min-width: 640px) { .modal-back { align-items: center; padding: 20px; } .modal { border-radius: 24px; } }
+@media (min-width: 640px) { .modal-back { align-items: center; padding: calc(20px + var(--vt, 0px)) 20px calc(20px + var(--vb, 0px)); } .modal { max-height: 100%; border-radius: 24px; } }
+.modal:focus { outline: 0; } .modal-head, .modal-foot { flex: none; }
 .modal-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 18px 22px; border-bottom: 1px solid var(--line); }
 .modal-head h3 { margin: 0; font-size: 18px; }
-.modal-body { padding: 20px 22px; overflow-y: auto; }
+.modal-body { min-height: 0; padding: 20px 22px; overflow-y: auto; overscroll-behavior: contain; }
 .modal-foot { display: flex; justify-content: flex-end; gap: 10px; padding: 14px 22px calc(14px + env(safe-area-inset-bottom)); border-top: 1px solid var(--line); }
 .modal-body .form-grid { display: grid; gap: 14px; }
 
@@ -1500,7 +1501,7 @@ td > .split-line { margin-top: 0; }
   box-shadow: 0 25px 90px rgba(0, 0, 0, .6), 0 0 36px rgba(204, 146, 48, .14);
 }
 .modal.wide.product-modal {
-  max-width: 1240px; max-height: 94dvh;
+  position: relative; max-width: 1240px; max-height: 100%;
   --ink: #f2f7fc; --ink-2: #bdccd9; --ink-3: #8297ad;
   --line: #1b344e; --line-2: #2a4662;
   --surface: #0b1a2e; --surface-2: #10243b;
@@ -1635,8 +1636,8 @@ td > .split-line { margin-top: 0; }
 .product-modal #draftP { color: var(--ink-2); }
 .product-modal #saveP { min-width: 142px; }
 @media (max-width: 760px) {
-  .product-modal-back { padding: 0; }
-  .product-modal { width: 100%; height: 100dvh; max-height: 100dvh; border-radius: 18px 18px 0 0; }
+  .product-modal-back { padding: var(--vt, 0px) 0 var(--vb, 0px); }
+  .product-modal { width: 100%; height: 100%; max-height: 100%; border-radius: 18px 18px 0 0; }
   .product-modal .modal-head { top: 10px; right: 12px; }
   .product-wizard-intro { padding-right: 40px; }
   .product-modal .modal-body { padding: 12px 12px 18px; }
@@ -2057,7 +2058,7 @@ html:is([lang="si"], [lang="ta"]) :is(h1, h2, h3, h4) { line-height: 1.35; }
 .sec-switch input:checked::after { transform: translateX(22px); }
 .sec-switch input:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
 /* One user: a panel on the right side */
-.modal-back.sec-side { align-items: stretch; justify-content: flex-end; padding: 0; }
+.modal-back.sec-side { align-items: stretch; justify-content: flex-end; padding: var(--vt, 0px) 0 var(--vb, 0px); }
 .sec-side .modal { max-width: 480px; max-height: none; border-radius: 0; background: var(--surface); }
 .sec-side h4 { margin: 24px 0 2px; font-size: 16px; }
 .sec-side .sec-acts { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 12px; }

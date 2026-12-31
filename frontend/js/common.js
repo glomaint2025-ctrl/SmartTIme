@@ -231,7 +231,7 @@
   function modal({ title, body, foot, wide, onClose }) {
     const back = document.createElement('div');
     back.className = 'modal-back';
-    back.innerHTML = `<div class="modal ${wide ? 'wide' : ''}" role="dialog" aria-modal="true" aria-label="${esc(title)}">
+    back.innerHTML = `<div class="modal ${wide ? 'wide' : ''}" role="dialog" aria-modal="true" tabindex="-1" aria-label="${esc(title)}">
       <div class="modal-head"><h3>${esc(title)}</h3><button class="btn icon-btn sm ghost" data-close aria-label="Close">${icon('x', 'sm')}</button></div>
       <div class="modal-body">${body || ''}</div>
       ${foot ? `<div class="modal-foot">${foot}</div>` : ''}
@@ -240,8 +240,20 @@
     document.body.style.overflow = 'hidden';
     requestAnimationFrame(() => back.classList.add('open'));
     const prevFocus = document.activeElement;
+    // Phone keyboard: keep the whole window (title, form and buttons) in the part of the screen still in view.
+    const vv = window.visualViewport;
+    function fit() {
+      if (vv.scale > 1.01) return; // zoomed in by hand
+      const top = Math.max(0, vv.offsetTop), bottom = Math.max(0, back.offsetHeight - vv.height - top);
+      back.style.setProperty('--vt', `${Math.round(top)}px`);
+      back.style.setProperty('--vb', `${Math.round(bottom)}px`);
+      const f = document.activeElement;
+      if (bottom > 100 && f && f.matches('input, select, textarea') && back.contains(f)) f.scrollIntoView({ block: 'nearest' });
+    }
+    if (vv) { vv.addEventListener('resize', fit); vv.addEventListener('scroll', fit); fit(); }
     function close() {
       back.classList.remove('open');
+      if (vv) { vv.removeEventListener('resize', fit); vv.removeEventListener('scroll', fit); }
       document.removeEventListener('keydown', onKey);
       setTimeout(() => { back.remove(); if (!$('.modal-back')) document.body.style.overflow = ''; }, 200);
       if (prevFocus && prevFocus.focus) prevFocus.focus();
@@ -252,7 +264,12 @@
     document.addEventListener('keydown', onKey);
     back.addEventListener('mousedown', (e) => { if (e.target === back) close(); });
     $$('[data-close]', back).forEach((b) => b.addEventListener('click', close));
-    setTimeout(() => { const f = $('input:not([type=hidden]), select, textarea', back); if (f) f.focus(); }, 60);
+    // On touch screens do not jump into the first box: the keyboard would cover half the window.
+    setTimeout(() => {
+      if (back.contains(document.activeElement)) return;
+      const f = matchMedia('(pointer: coarse)').matches ? $('.modal', back) : $('input:not([type=hidden]), select, textarea', back);
+      if (f) f.focus({ preventScroll: true });
+    }, 60);
     return { el: back, body: $('.modal-body', back), close };
   }
   function confirmBox(message, { title = 'Are you sure?', okText = 'Confirm', danger = false } = {}) {
