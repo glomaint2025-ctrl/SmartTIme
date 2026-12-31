@@ -1771,6 +1771,7 @@ td > .split-line { margin-top: 0; }
 .tn-find .btn { height: 52px; padding: 0 26px; --b-bg: var(--gold); --b-ink: var(--gold-ink); color: var(--gold-ink); }
 .tn-mid .qs-popular { justify-content: center; }
 .tn-mid .qs-popular button { background: rgba(10, 31, 58, .9); }
+.tn-mid .qs-popular span { padding: 4px 10px; border-radius: 999px; background: rgba(10, 31, 58, .8); } /* the tiles behind it can be light */
 
 .qs-top { position: relative; overflow: hidden; padding: 56px 0 64px; background: var(--navy); color: #fff; }
 .qs-top .wrap { position: relative; }
@@ -2288,7 +2289,7 @@ html:is([lang="si"], [lang="ta"]) :is(h1, h2, h3, h4) { line-height: 1.35; }
 
 /* Training lessons and marketing files (admin and agents) */
 .mt-pic { position: relative; display: grid; place-items: center; overflow: hidden; background: var(--surface-2); color: var(--ink-3); }
-.mt-pic img { width: 100%; height: 100%; object-fit: cover; }
+.mt-pic img, .mt-pic video { width: 100%; height: 100%; object-fit: cover; pointer-events: none; }
 .mt-pic i { position: absolute; display: grid; place-items: center; width: 40px; height: 40px; border-radius: 50%; background: rgba(8, 18, 34, .78); color: #fff; }
 .mt-list { padding-block: 4px; } .mt-row { display: flex; align-items: center; gap: 14px; padding: 12px 0; border-top: 1px solid var(--line); } .mt-row:first-child { border-top: 0; }
 .mt-row .mt-pic { flex: none; width: 72px; height: 54px; border-radius: 10px; } .mt-row .mt-pic i { width: 26px; height: 26px; }
@@ -2307,7 +2308,7 @@ button.mt-card { cursor: pointer; height: 100%; } button.mt-card:hover { border-
 .mt-text { width: 100%; max-height: 150px; margin: 0; padding: 10px 12px; overflow: auto; border-radius: 10px; background: var(--surface-2); color: var(--ink-2); font: inherit; font-size: 14px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
 .mt-text.full { max-height: none; padding: 0; background: none; color: var(--ink); font-size: 15.5px; line-height: 1.7; } .mt-lesson { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; } .mt-lesson > img { max-width: 100%; max-height: 60vh; margin-inline: auto; border-radius: 12px; }
 .mt-top .chips { flex-wrap: wrap; }
-@media (max-width: 560px) { .mt-card > .mt-pic:not(:has(img)) { display: none; } .mt-row { flex-wrap: wrap; } .mt-row > .row { width: 100%; } .mt-top .select { width: 100%; } }
+@media (max-width: 560px) { .mt-card > .mt-pic:not(:has(img, video)) { display: none; } .mt-row { flex-wrap: wrap; } .mt-row > .row { width: 100%; } .mt-top .select { width: 100%; } }
 .stat .v:has(.lv-word) { white-space: normal; } .lv-word { display: block; font-size: 17px; line-height: 1.35; }
 /* The code at sign in: the sign-in page and Security -> Protection. */
 #codeForm:not([hidden]) { display: grid; gap: 14px; } #codeForm p { margin: 0; } #codeBack { justify-self: center; padding: 10px; color: var(--brand); font-weight: 600; }

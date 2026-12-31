@@ -514,7 +514,8 @@
   function materialPic(m) {
     const yt = /(?:youtube\.com\/(?:watch\?v=|shorts\/|embed\/)|youtu\.be\/)([\w-]{6,})/.exec(m.link || '');
     const src = m.image || (yt ? `https://i.ytimg.com/vi/${yt[1]}/hqdefault.jpg` : '');
-    return `<span class="mt-pic">${src ? `<img src="${esc(src)}" alt="" loading="lazy">` : icon(isVideo(m.link) ? 'play' : m.section === 'training' ? 'book' : 'image')}${src && isVideo(m.link) ? `<i>${icon('play', 'sm')}</i>` : ''}</span>`;
+    const mp4 = !src && /\.(mp4|webm)(\?|$)/i.test(m.link || '');
+    return `<span class="mt-pic">${src ? `<img src="${esc(src)}" alt="" loading="lazy">` : mp4 ? `<video src="${esc(m.link)}#t=0.5" muted playsinline preload="metadata"></video>` : icon(isVideo(m.link) ? 'play' : m.section === 'training' ? 'book' : 'image')}${(src || mp4) && isVideo(m.link) ? `<i>${icon('play', 'sm')}</i>` : ''}</span>`;
   }
   function skeletonCards(n) {
     return Array.from({ length: n }, () => `<div class="p-card"><div class="skel" style="aspect-ratio:4/3;border-radius:18px"></div>
