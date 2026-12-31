@@ -77,6 +77,7 @@
     if (w.lead_meet) todo.push({ icon: 'calendar', tone: 'brand', label: w.lead_meet === 1 ? '1 meeting today' : `${w.lead_meet} meetings today`, href: '#leads' });
     if (w.lead_follow) todo.push({ icon: 'phone', tone: 'info', label: w.lead_follow === 1 ? '1 customer to follow up' : `${w.lead_follow} customers to follow up`, href: '#leads' });
     if (w.unpaid) todo.push({ icon: 'clock', tone: 'warn', label: w.unpaid === 1 ? '1 order without a payment slip' : `${w.unpaid} orders without a payment slip`, sub: 'Remind your customer to pay', href: '#orders' });
+    if (!user.bank_details) todo.push({ icon: 'bank', tone: 'warn', label: 'Add your bank details', sub: 'Needed before we can pay your commissions', href: '#profile' });
     return { todo, feed: feed.map((x) => {
       const [ic, tone, page, text] = BELL[x.kind];
       return { icon: ic, tone, t: x.t, href: `#${page}`, label: text(x),
@@ -160,6 +161,10 @@
         <div><h2>Agent Dashboard</h2><p>Track your sales and earnings</p></div>
         <div class="agent-balance"><small>Available balance</small><b>${money(s.available)}</b></div>
       </header>
+      ${user.bank_details ? '' : `<div class="notice warn" style="margin-bottom:14px;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px">
+        <div style="display:flex;align-items:center;gap:10px">${icon('bank')}<div><b>Add your bank details</b><div class="small muted">Send your bank account details to the office so we can verify them and pay your commissions.</div></div></div>
+        <button type="button" class="btn sm brand" data-chat-ask="Please add my bank details for payouts:&#10;Account name: &#10;Bank and branch: &#10;Account number: ">${icon('send', 'sm')}Send bank details</button>
+      </div>`}
       ${canHaveTeam ? `<div class="row wrap-row agent-quick-actions" style="gap:8px;margin-bottom:14px">
         <button type="button" class="btn sm ghost" id="ovAddMem">${icon('plus', 'sm')}Add ${esc(UNDER)}</button>
       </div>` : ''}
