@@ -81,7 +81,7 @@
       { key: 'overview', label: 'Dashboard', icon: 'home' },
       { label: 'Orders', icon: 'receipt', tabs: [
         { key: 'orders', label: 'Orders', icon: 'receipt' },
-        { key: 'leads', label: 'Leads', icon: 'briefcase', title: 'Customer leads' },
+        { key: 'leads', label: 'Customers', icon: 'briefcase', title: 'Customers' },
         { key: 'renewals', label: 'Renewals', icon: 'refresh', title: 'Monthly and yearly plans' }] },
       { label: 'Products', icon: 'tag', tabs: [
         { key: 'products', label: 'Products', icon: 'tag' },
