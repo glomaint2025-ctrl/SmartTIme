@@ -98,9 +98,9 @@ module.exports = ({ route, HttpError, bad, str, int, cleanDistrict, localNow, co
       orders: orders.map(({ order_no, customer_name, total, created_at, same }) => ({ order_no, customer_name, total, created_at, same: !!same })) };
   });
   route('POST', '/api/agent/leads', { role: 'agent' }, async ({ body, user, log }) => {
-    const business = bizOf(body.business);
+    const person = str(body.person, { min: 2, max: 80, name: 'Customer name' });
+    const business = bizOf(body.business || person);
     const phone = phoneOf(body.phone);
-    const person = str(body.person, { min: 2, max: 80, name: 'Contact person' });
     const district = cleanDistrict(body.district);
     if (!district) throw bad('Please choose the district');
     const needs = str(body.needs, { max: 1000, name: 'What they need' });
@@ -131,7 +131,7 @@ module.exports = ({ route, HttpError, bad, str, int, cleanDistrict, localNow, co
   });
   // "This customer is with another agent": ask the office to look at it. Who has the customer is not told.
   route('POST', '/api/agent/leads/ask', { role: 'agent' }, async ({ body, user, log }) => {
-    const business = bizOf(body.business);
+    const business = bizOf(body.business || body.person);
     const phone = phoneOf(body.phone);
     if (!Object.hasOwn(WHY, String(body.reason))) throw bad('Choose a reason');
     const note = str(body.note, { max: 500, name: 'Note' });

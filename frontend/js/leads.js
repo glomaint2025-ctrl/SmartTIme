@@ -201,8 +201,7 @@
         save: async (f) => { await api('/api/agent/leads/ask', { method: 'POST', body: { ...what, reason: f.reason.value, note: f.note.value } }); toast('The office will look at it'); await load(); } });
       $('#ldNew').onclick = () => ask({ title: 'Add a customer', ok: 'Add customer',
         body: `<p style="margin:0">The first agent who adds a customer for a product keeps them for ${data.days} days.</p>
-          ${field('Business name', '<input class="input" name="business" maxlength="100" required>')}
-          <div class="grid-2">${field('Contact person', '<input class="input" name="person" maxlength="80" required>')}${field('Phone number', '<input class="input" name="phone" type="tel" maxlength="20" required placeholder="07X XXX XXXX">')}</div>
+          <div class="grid-2">${field('Customer name', '<input class="input" name="person" maxlength="80" required>')}${field('Phone number', '<input class="input" name="phone" type="tel" maxlength="20" required placeholder="07X XXX XXXX">')}</div>
           <div class="grid-2">${field('District', `<select class="select" name="district" required>${districts()}</select>`)}
             ${field('Product', `<select class="select" name="product_id" required><option value="">Choose a product</option>${data.products.map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join('')}</select>`)}</div>
           ${field('What they need', '<textarea class="textarea" name="needs" rows="2" maxlength="1000"></textarea>', '(optional)')}
@@ -210,7 +209,7 @@
         save: async (f, m) => {
           const body = Object.fromEntries(new FormData(f));
           const r = await api('/api/agent/leads', { method: 'POST', body });
-          if (r.taken) { m.close(); setTimeout(() => review({ business: body.business, phone: body.phone, product_id: body.product_id }), 250); return; }
+          if (r.taken) { m.close(); setTimeout(() => review({ business: body.person, phone: body.phone, product_id: body.product_id }), 250); return; }
           toast(r.status === 'review' ? 'Saved. The office checks it first.' : 'Customer added');
           b.st.tab = 'open'; b.st.q = $('#ldQ').value = ''; b.st.sel = r.id; await load();
         } });

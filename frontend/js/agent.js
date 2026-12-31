@@ -520,14 +520,13 @@
             <label class="field"><span>Email <span class="hint">(they sign in with it)</span></span><input class="input" name="email" type="email" required maxlength="120"></label></div>
           <div class="grid-2"><label class="field"><span>District</span><select class="select" name="district" required><option value="">Choose district</option>${TN.DISTRICTS.map((d) => `<option>${esc(d)}</option>`).join('')}</select></label>
             <label class="field"><span>City / town <span class="hint">(optional)</span></span><input class="input" name="city" maxlength="60"></label></div>
-          <label class="field"><span>Note to the store <span class="hint">(optional)</span></span><input class="input" name="note" maxlength="300" placeholder="e.g. my cousin, sells in Kandy town"></label>
           <div class="form-error" id="amerr" hidden></div><button hidden></button></form>`,
         foot: '<button type="button" class="btn ghost" data-close>Cancel</button><button type="button" class="btn primary" id="amok">Send for approval</button>',
       });
       const f = $('#amf', m.el);
       const send = async () => {
         const err = $('#amerr', m.el); err.hidden = true;
-        const body = Object.fromEntries(['name', 'phone', 'email', 'district', 'city', 'note'].map((k) => [k, f[k].value.trim()]));
+        const body = Object.fromEntries(['name', 'phone', 'email', 'district', 'city'].map((k) => [k, f[k].value.trim()]));
         if (body.name.length < 2) { err.textContent = 'Please type their full name'; err.hidden = false; return; }
         if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(body.email)) { err.textContent = 'Please type a valid email'; err.hidden = false; return; }
         if (!body.district) { err.textContent = 'Please choose their district'; err.hidden = false; return; }
