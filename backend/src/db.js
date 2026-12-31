@@ -1082,7 +1082,7 @@ const DEFAULT_SETTINGS = {
   comm_cap_first: '30',
   comm_cap_renew: '15',
   // How many days a new customer lead stays with the agent who wrote it down first.
-  lead_days: '14',
+  lead_days: '3',
   // Colour theme for the whole site: forest (the default, Gloma navy and gold), indigo, ocean, sunset, berry or royal.
   palette: 'forest',
   // Emails to the admins: a new device signed in, wrong passwords for an admin, bank details or payouts changed.

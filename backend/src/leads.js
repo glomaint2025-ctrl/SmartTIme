@@ -13,7 +13,7 @@ const stamp = (now, days) => { const d = new Date(`${now.replace(' ', 'T')}Z`); 
 const realDay = (v) => /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(v)) && new Date(v).toISOString().slice(0, 10) === v;
 
 module.exports = ({ route, HttpError, bad, str, int, cleanDistrict, localNow, countTry, mail, mailWrap }) => {
-  const days = async () => { const n = Number((await getSettings()).lead_days); return Number.isInteger(n) && n > 0 ? n : 14; };
+  const days = async () => { const n = Number((await getSettings()).lead_days); return Number.isInteger(n) && n > 0 ? n : 3; };
   const event = (id, user, kind, o = {}) => db.prepare('INSERT INTO lead_events (lead_id, kind, note, old_value, new_value, user_id, who, office) VALUES (?,?,?,?,?,?,?,?)')
     .run(id, kind, o.note || '', o.old || '', o.now || '', user.id, user.name, user.role === 'admin' ? 1 : 0);
   const touch = (id) => db.prepare('UPDATE leads SET updated_at = ? WHERE id = ?').run(localNow(), id);

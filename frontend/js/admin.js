@@ -2039,6 +2039,7 @@
       shown = byTeam().filter((a) => (!st.level || String(a.level) === st.level) && (!st.status || a.status === st.status) && (!st.dist || (st.dist === '-' ? !a.district : a.district === st.dist))
         && (!s || `${a.name} ${a.email} ${a.phone} ${a.agent_code} ${a.city} ${a.district}`.toLowerCase().includes(s)) && extraOk(a));
       if (SORT[af.sort]) shown.sort(SORT[af.sort]);
+      shown.sort((x, y) => (y.status === 'pending') - (x.status === 'pending'));
       if (!shown.length) {
         $('#ag').classList.remove('pl-open');
         $('#list').innerHTML = `<div class="empty card"><div class="ei">${icon('users', 'lg')}</div>${list.length ? '<b>No agents match</b>Try removing a filter.' : '<b>No agents yet</b>Add one with the "Add agent" button.'}</div>`;
