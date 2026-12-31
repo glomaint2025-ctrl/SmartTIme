@@ -14,19 +14,44 @@
     if (!r.ok) throw new Error(d.error || 'Upload failed. Check your connection.');
     return d.url;
   }
-  async function sendVideo(file) {
+  function uploadXhr(method, url, headers, body, onPct) {
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open(method, url);
+      for (const [k, v] of Object.entries(headers || {})) xhr.setRequestHeader(k, v);
+      xhr.upload.onprogress = (e) => { if (e.lengthComputable && onPct) onPct(Math.round((e.loaded / e.total) * 100)); };
+      xhr.onload = () => {
+        if (xhr.status >= 200 && xhr.status < 300) {
+          let d = {}; try { d = JSON.parse(xhr.responseText || '{}'); } catch {}
+          resolve(d);
+        } else {
+          let msg = 'Video upload failed. Please try again.';
+          try { const d = JSON.parse(xhr.responseText || '{}'); if (d.error) msg = d.error; } catch {}
+          reject(new Error(msg));
+        }
+      };
+      xhr.onerror = () => reject(new Error('Network error while uploading video.'));
+      xhr.send(body);
+    });
+  }
+  async function sendVideo(file, onPct) {
     const ct = file.type === 'video/webm' ? 'video/webm' : 'video/mp4';
     const sig = await api('/api/admin/materials/video-sign', { method: 'POST', body: { type: ct } });
     if (sig && sig.direct && sig.uploadUrl) {
-      const up = await fetch(sig.uploadUrl, { method: 'PUT', headers: { 'Content-Type': ct, 'x-upsert': 'true' }, body: file });
-      if (!up.ok) throw new Error('Video upload to storage failed. Please try again.');
+      await uploadXhr('PUT', sig.uploadUrl, { 'Content-Type': ct, 'x-upsert': 'true' }, file, onPct);
       return sig.publicUrl;
     }
-    const r = await fetch('/api/admin/upload-video', { method: 'POST', headers: { 'Content-Type': ct }, body: file });
-    const d = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(d.error || 'Video upload failed. Check your connection.');
+    const d = await uploadXhr('POST', '/api/admin/upload-video', { 'Content-Type': ct }, file, onPct);
     return d.url;
   }
+
+  const uploads = new Map(); // materialId -> { pct, err }
+  const ringHtml = (u) => {
+    if (!u) return '';
+    if (u.err) return `<span class="badge bad" title="${esc(u.err)}">Upload failed</span>`;
+    const r = 13, c = 2 * Math.PI * r, off = c - (c * Math.min(100, Math.max(0, u.pct))) / 100;
+    return `<span class="vid-ring" title="Uploading video ${u.pct}%"><svg width="34" height="34" viewBox="0 0 34 34"><circle cx="17" cy="17" r="${r}" class="vr-bg"/><circle cx="17" cy="17" r="${r}" class="vr-fg" stroke-dasharray="${c.toFixed(1)}" stroke-dashoffset="${off.toFixed(1)}"/></svg><b>${u.pct}%</b></span>`;
+  };
 
   TN.training = function ({ shell }) {
     let tab = 'training'; // kept while the admin panel is open
@@ -80,15 +105,41 @@
           if (pdf && pdf.size > PDF_MAX) throw new Error('The PDF is bigger than 4 MB. Put it on Google Drive and paste its link.');
           if (video && video.size > VIDEO_MAX) throw new Error('The video is bigger than 50 MB. Upload it to YouTube (Unlisted) and paste the link below.');
           if (pdf) kept.file = await sendPdf(pdf);
-          let linkVal = f.link.value.trim();
-          if (video) { linkVal = await sendVideo(video); f.link.value = linkVal; }
+          const linkVal = f.link.value.trim();
           // JPG, because WhatsApp and Facebook do not take every WebP photo.
           if (photo) kept.image = (await api('/api/admin/materials/photo', { method: 'POST', body: { data: await TN.resizeImage(photo, 2000, 'image/jpeg') } })).url;
           f.pdf.value = ''; f.photo.value = ''; f.video.value = ''; showKept(); // already sent, if saving fails below
-          await api(x ? `/api/admin/materials/${x.id}` : '/api/admin/materials', { method: x ? 'PUT' : 'POST', body: {
-            section, name: f.name.value, body: f.body.value, image: kept.image, file: kept.file, link: linkVal, lang: f.lang.value,
-            product_id: lesson ? null : f.product_id.value, sort: lesson ? f.sort.value : 0, active: f.active.checked } });
-          m.close(); toast(x ? 'Saved' : 'Added'); shell.refresh();
+          const payload = {
+            section, name: f.name.value, body: f.body.value || (video && !kept.image && !kept.file && !linkVal ? 'Video lesson' : ''),
+            image: kept.image, file: kept.file, link: linkVal, lang: f.lang.value,
+            product_id: lesson ? null : f.product_id.value, sort: lesson ? f.sort.value : 0, active: f.active.checked,
+          };
+          const saved = await api(x ? `/api/admin/materials/${x.id}` : '/api/admin/materials', { method: x ? 'PUT' : 'POST', body: payload });
+          const matId = x ? x.id : saved.id;
+          m.close();
+          if (video && matId) {
+            uploads.set(matId, { pct: 0, err: '' });
+            toast('Lesson saved. Uploading video in the background...');
+            shell.refresh();
+            sendVideo(video, (pct) => {
+              uploads.set(matId, { pct, err: '' });
+              const slot = $(`[data-up="${matId}"]`);
+              if (slot) slot.innerHTML = ringHtml({ pct, err: '' });
+            }).then(async (videoUrl) => {
+              await api(`/api/admin/materials/${matId}`, { method: 'PUT', body: { ...payload, link: videoUrl } });
+              uploads.delete(matId);
+              toast(`Video uploaded for "${payload.name}"`);
+              if (location.hash === '#training') shell.refresh();
+            }).catch((upErr) => {
+              uploads.set(matId, { pct: 0, err: upErr.message });
+              const slot = $(`[data-up="${matId}"]`);
+              if (slot) slot.innerHTML = ringHtml({ pct: 0, err: upErr.message });
+              toast(upErr.message, 'error');
+            });
+          } else {
+            toast(x ? 'Saved' : 'Added');
+            shell.refresh();
+          }
         } catch (ex) { err.textContent = ex.message; err.hidden = false; TN.setBusy(b, false); }
       });
     }
@@ -114,6 +165,7 @@
               <small>${[m.product, LANG[m.lang], m.body && 'Text', m.image && 'Photo', m.file && 'PDF', m.link && (TN.isVideo(m.link) ? 'Video' : 'Link')].filter(Boolean).map(esc).join(' &middot; ')}</small>
               ${lesson && m.active ? `<small>${m.done} of ${agents} agents finished it</small>` : ''}</div>
             ${m.active ? '' : '<span class="badge warn">Hidden</span>'}
+            <span data-up="${m.id}">${ringHtml(uploads.get(m.id))}</span>
             <div class="row" style="gap:6px"><button class="btn sm ghost" data-edit="${m.id}">${icon('edit', 'sm')}Change</button>
               <button class="btn icon-btn sm ghost" data-del="${m.id}" aria-label="Delete ${esc(m.name)}" title="Delete">${icon('trash', 'sm')}</button></div></div>`).join('')}</div>`
             : `<div class="empty card">${icon(lesson ? 'book' : 'image', 'lg')}<b>${lesson ? 'No lessons yet' : 'No marketing files yet'}</b>${lesson ? 'Add a text, a video or a PDF that teaches your agents.' : 'Add photos and texts your agents can share with customers.'}</div>`}`;
