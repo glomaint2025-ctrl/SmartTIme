@@ -299,51 +299,64 @@
   }
 
   // ------------------------------------------------------------ products
+  // One card for each product. A product with more plans has them on the card: the price, the share and the links follow the chosen one.
   async function products(view) {
-    const list = await api('/api/agent/products');
-    const cats = [...new Set(list.map((p) => p.category_name).filter(Boolean))];
-    const state = { q: '', cat: '', sort: 'comm' };
-    view.innerHTML = `
-      <div class="notice" style="margin-bottom:16px">${icon('info')}<div>Each row is one plan: the price your customer pays and the commission you earn. Commission is added to your balance after the delivery, when the time for refunds is over. Share the product link: it has the preview video and photos.</div></div>
+    const byId = new Map();
+    for (const x of await api('/api/agent/products')) { if (!byId.has(x.product_id)) byId.set(x.product_id, []); byId.get(x.product_id).push(x); }
+    const list = [...byId.values()]; // [[plan, plan], ...]
+    const state = { q: '', type: '', sort: 'comm' };
+    const picked = new Map(); // product id -> plan id, once the agent chose one
+    const ask = (x) => x.billing === 'ask';
+    const soldOut = (x) => !ask(x) && x.available !== null && x.available <= 0;
+    const best = (plans) => plans.reduce((m, x) => (x.my_share > m.my_share ? x : m));
+    const cheapest = (plans) => plans.reduce((m, x) => (ask(m) || (!ask(x) && x.price < m.price) ? x : m));
+    const chosen = (plans) => {
+      const open = plans.filter((x) => !soldOut(x));
+      return plans.find((x) => x.plan_id === picked.get(x.product_id)) || (state.sort === 'price' ? cheapest : best)(open.length ? open : plans);
+    };
+    view.innerHTML = `<p class="pc-lead">Your commission is added to your balance after the delivery, when the time for refunds is over.</p>
       <div class="toolbar">
-        <div class="input-group">${icon('search', 'sm')}<input class="input" id="q" type="search" placeholder="Search products" aria-label="Search"></div>
+        <div class="input-group">${icon('search', 'sm')}<input class="input" id="q" type="search" placeholder="Search products" aria-label="Search products"></div>
         <select class="select" id="type" aria-label="Type"><option value="">All types</option><option value="software">Software</option><option value="website">Websites</option><option value="digital">Downloads</option></select>
-        <select class="select" id="cat" aria-label="Category"><option value="">All categories</option>${cats.map((c) => `<option>${esc(c)}</option>`).join('')}</select>
-        <select class="select" id="sort" aria-label="Sort"><option value="comm">Highest commission</option><option value="rate">Highest % rate</option><option value="price">Lowest price</option><option value="name">Name</option></select>
+        <select class="select" id="sort" aria-label="Sort"><option value="comm">Highest commission</option><option value="price">Lowest price</option><option value="name">Name</option></select>
       </div>
       <div id="list"></div>`;
+    const stock = (x) => (ask(x) ? '' : x.available === null ? '<span>Made to order</span>' : soldOut(x) ? '<span class="badge bad">Sold out</span>'
+      : x.available <= 3 ? `<span class="badge warn">${x.available} left</span>` : '<span>In stock</span>');
+    const cardHtml = (plans) => {
+      const x = chosen(plans);
+      const link = x.signup || `${refLink(x.product_id)}&plan=${x.plan_id}`;
+      const per = ['month', 'year'].includes(x.billing) ? `<small>every ${x.billing}</small>` : '';
+      return `<article class="pc" data-card="${x.product_id}">${TN.media(x)}<div class="pc-in">
+          <div><h2>${esc(x.name)}</h2><p class="pc-meta"><span>${esc(TN.TYPE_LABEL[x.type])}</span>${stock(x)}${x.video ? `<span>${icon('play', 'sm')}<span>Video</span></span>` : ''}</p></div>
+          ${plans.length > 1 ? `<div class="pc-plans" role="group" aria-label="Choose a plan">${plans.map((y) => `<button type="button" data-plan="${y.plan_id}" aria-pressed="${y === x}">${esc(y.plan_name)}</button>`).join('')}</div>` : ''}
+          <div class="pc-pay">${ask(x) ? `<div><b>${TN.ASK_PRICE}</b></div>` : `<div><small>Customer pays</small><b>${money(x.price)}</b>${per}${setupLine(x)}${x.compare_price ? `<span class="price-old">${money(x.compare_price)}</span>` : ''}</div>
+            <div><small>You earn</small><b class="ok">${money(x.my_share)}</b><small>${x.upline_share ? `${money(x.upline_share)} to your leaders` : rateLabel(x)}</small>${renewLine(x)}${x.custom ? '<span class="badge brand">Special rate for you</span>' : ''}</div>`}</div>
+          <div class="pc-acts"><a class="btn primary" href="/product?id=${x.product_id}&plan=${x.plan_id}">${ask(x) ? 'Ask us' : 'Sell'}</a>
+            <button type="button" class="btn icon-btn ghost" data-copy="${esc(link)}" title="Copy product link" aria-label="Copy product link">${icon('link', 'sm')}</button>
+            <a class="btn icon-btn ghost" target="_blank" rel="noopener" title="Share on WhatsApp" aria-label="Share on WhatsApp" href="${esc(waLink(`${x.name} (${x.plan_name}) - ${cost(x)}${x.setup_fee ? ` ${TN.setupNote(x)}` : ''}${x.video ? '\nWatch the video and order here:' : ''}\n${link}`))}">${icon('whatsapp', 'sm')}</a></div>
+        </div></article>`;
+    };
     const render = () => {
-      const q = state.q.toLowerCase();
-      const rows = list.filter((p) => (!state.cat || p.category_name === state.cat) && (!state.type || p.type === state.type)
-        && (!q || `${p.name} ${p.plan_name} ${p.brand}`.toLowerCase().includes(q)));
-      rows.sort((a, b) => state.sort === 'comm' ? b.my_share - a.my_share
-        : state.sort === 'rate' ? b.my_share / (b.price + b.setup_fee || 1) - a.my_share / (a.price + a.setup_fee || 1)
-          : state.sort === 'price' ? a.price - b.price : a.name.localeCompare(b.name));
-      if (!rows.length) { $('#list').innerHTML = `<div class="empty card">${icon('search', 'lg')}<b>No products match</b></div>`; return; }
-      const actions = (p) => `<div class="row" style="gap:6px;justify-content:flex-end">
-        <button class="btn icon-btn sm ghost" data-copy="${esc(p.signup || refLink(p.product_id))}" title="Copy product link" aria-label="Copy link">${icon('link', 'sm')}</button>
-        <a class="btn icon-btn sm ghost" target="_blank" rel="noopener" title="Share on WhatsApp" aria-label="Share on WhatsApp" href="${esc(waLink(`${p.name} (${p.plan_name}) - ${cost(p)}${p.setup_fee ? ` ${TN.setupNote(p)}` : ''}${p.video ? '\nWatch the video and order here:' : ''}\n${p.signup || refLink(p.product_id)}`))}">${icon('whatsapp', 'sm')}</a>
-        <a class="btn sm primary" href="/product?id=${p.product_id}">Sell</a></div>`;
-      const stock = (p) => (p.available === null ? '<span class="badge">Made to order</span>' : p.available <= 0 ? '<span class="badge bad">Sold out</span>'
-        : p.available <= 3 ? `<span class="badge warn">${p.available} left</span>` : `<span class="badge ok">In stock</span>`);
-      const name = (p) => `<b>${esc(p.name)} <span class="muted" style="font-weight:600">&middot; ${esc(p.plan_name)}</span></b>`;
-      $('#list').innerHTML = `<div class="table-wrap d-only"><table class="t"><thead><tr>
-          <th>Product &middot; plan</th><th>Available</th><th class="num">Customer pays</th><th class="num">You earn</th><th class="num">Share / sell</th></tr></thead><tbody>
-        ${rows.map((p) => `<tr><td><div class="prod-cell">${TN.media(p)}<div>${name(p)}<small>${esc(TN.TYPE_LABEL[p.type])} &middot; ${esc(p.brand)}${p.video ? ` &middot; ${icon('play', 'sm')} video` : ''}</small>
-            ${p.custom ? '<span class="badge brand" style="margin-left:0;margin-top:4px">Special rate for you</span>' : ''}</div></div></td>
-          <td>${stock(p)}</td>
-          <td class="num"><b>${cost(p)}</b>${setupLine(p)}${p.compare_price ? `<div class="price-old">${money(p.compare_price)}</div>` : ''}</td>
-          <td class="num"><span class="comm"><b>${money(p.my_share)}</b><small>${p.upline_share ? `of ${money(p.commission)} &middot; ${money(p.upline_share)} to your leaders` : rateLabel(p)}</small>${renewLine(p)}</span></td>
-          <td class="num">${actions(p)}</td></tr>`).join('')}</tbody></table></div>
-        <div class="m-list m-only">${rows.map((p) => `<div class="m-item" style="flex-wrap:wrap">${TN.media(p)}
-          <div class="grow">${name(p)}<small style="display:block">${stock(p)}</small>
-            <div class="row" style="margin-top:6px;gap:16px"><div><small class="muted">Price</small><div class="tnum" style="font-weight:700">${cost(p)}</div>${setupLine(p)}</div>
-            <div><small class="muted">You earn</small><div class="tnum" style="font-weight:800;color:var(--ok)">${money(p.my_share)}</div>${renewLine(p)}</div></div></div>
-          <div style="width:100%">${actions(p)}</div></div>`).join('')}</div>`;
+      const q = state.q.trim().toLowerCase();
+      const price = (plans) => { const x = cheapest(plans); return ask(x) ? Infinity : x.price; };
+      const rows = list.filter((plans) => (!state.type || plans[0].type === state.type) && (!q || plans.some((x) => `${x.name} ${x.plan_name} ${x.brand} ${x.category_name || ''}`.toLowerCase().includes(q))));
+      rows.sort((m, n) => (state.sort === 'comm' ? best(n).my_share - best(m).my_share : state.sort === 'price' && price(m) !== price(n) ? price(m) - price(n) : 0) || m[0].name.localeCompare(n[0].name));
+      $('#list').innerHTML = rows.length ? `<div class="pc-grid">${rows.map(cardHtml).join('')}</div>` : `<div class="empty card">${icon('search', 'lg')}<b>No products match</b></div>`;
       bindCopy($('#list'));
     };
+    $('#list').addEventListener('click', (e) => {
+      const b = e.target.closest('[data-plan]');
+      if (!b) return;
+      const card = b.closest('[data-card]');
+      const id = Number(card.dataset.card);
+      picked.set(id, Number(b.dataset.plan));
+      card.outerHTML = cardHtml(byId.get(id));
+      const now = $(`#list [data-card="${id}"]`);
+      bindCopy(now);
+      $('.pc-plans [aria-pressed="true"]', now).focus({ preventScroll: true });
+    });
     $('#q').addEventListener('input', TN.debounce((e) => { state.q = e.target.value; render(); }, 150));
-    $('#cat').addEventListener('change', (e) => { state.cat = e.target.value; render(); });
     $('#type').addEventListener('change', (e) => { state.type = e.target.value; render(); });
     $('#sort').addEventListener('change', (e) => { state.sort = e.target.value; render(); });
     render();

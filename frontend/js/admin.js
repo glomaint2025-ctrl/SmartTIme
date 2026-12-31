@@ -216,6 +216,7 @@
       }
       draw(); onChange();
     });
+    box.addEventListener('redraw', draw);
     box.addEventListener('change', (e) => {
       const k = e.target.dataset.fk;
       if (!k) return;
@@ -1871,8 +1872,6 @@
   // The agent's district, shown under their name (a pin and the district, or "No district").
   const distTag = (a, cls = '') => `<span class="dist-tag ${cls}">${icon('pin', 'sm')}${a.district ? esc(a.district) : '<i>No district</i>'}</span>`;
   const districtOptions = (cur) => `<option value="">Choose district</option>${TN.DISTRICTS.map((d) => `<option ${cur === d ? 'selected' : ''}>${esc(d)}</option>`).join('')}`;
-  // Colour key for the three agent types (colours come from --lv1/--lv2/--lv3 in style.css).
-  const LEVEL_KEY = `<div class="lv-key" aria-label="Agent colours"><span class="k1"><i></i>${LEVEL_NAME[1]}</span><span class="k2"><i></i>${LEVEL_NAME[2]}</span><span class="k3"><i></i>${LEVEL_NAME[3]}</span></div>`;
   function childrenMap(all) {
     const m = new Map();
     for (const a of all) if (a.parent_id) { if (!m.has(a.parent_id)) m.set(a.parent_id, []); m.get(a.parent_id).push(a); }
@@ -1959,201 +1958,121 @@
   }
 
   async function agents(view) {
-    shell.actions(`<button class="btn sm ghost" id="sendAll" aria-label="Send to all">${icon('send', 'sm')}<span class="desktop-only">Send to all</span></button><button class="btn sm brand" id="addAgent">${icon('plus', 'sm')}<span class="desktop-only">Add agent</span></button>`);
-    let list = await api('/api/admin/agents');
-    let filter = '';
-    let q = '';
-    let dist = '';
-    // More filters: level, sales, balance, joined date, and sorting. "Everyone" lists every agent in one table.
-    const af = { level: '', sales: '', balance: '', joined: '', joined_from: '', joined_to: '', sort: '' };
-    let mode = TN.store.get('agentsMode') === 'all' ? 'all' : 'leaders';
-    view.innerHTML = `<div id="reqs"></div><div class="chips" id="chips" style="margin-bottom:10px"></div>
-      <div class="chips" id="lvChips" style="margin-bottom:14px"></div>
-      <div class="toolbar"><div class="input-group">${icon('search', 'sm')}<input class="input" id="q" type="search" placeholder="Search any agent: name, email, phone or code" aria-label="Search agents"></div>
-        <label class="dist-filter">${icon('pin', 'sm')}<span class="sr-only">District</span><select class="select" id="dist" aria-label="Filter by district"></select></label>
-        <div class="tt-switch" role="group" aria-label="Show"><button type="button" data-mode="leaders" aria-pressed="${mode === 'leaders'}">${icon('crown', 'sm')}Managers</button>
-          <button type="button" data-mode="all" aria-pressed="${mode === 'all'}">${icon('users', 'sm')}Everyone</button></div></div>
-      <div id="afbox"></div><div id="afsum"></div>
-      <div class="lv-note"><p class="small muted" id="modeNote"></p>${LEVEL_KEY}</div>
-      <div id="list"></div>`;
-    const afb = filterBar($('#afbox'), [
-      { key: 'level', label: 'Level', all: 'Any level', options: [['1', 'Business Development Managers'], ['2', 'Team Leaders'], ['3', 'Sales Partners']] },
+    shell.actions(`<button class="btn sm ghost" id="acsv" aria-label="Export CSV">${icon('download', 'sm')}<span class="desktop-only">Export CSV</span></button><button class="btn sm ghost" id="sendAll" aria-label="Send to all">${icon('send', 'sm')}<span class="desktop-only">Send to all</span></button><button class="btn sm brand" id="addAgent">${icon('plus', 'sm')}<span class="desktop-only">Add agent</span></button>`);
+    let list;
+    [list] = await Promise.all([api('/api/admin/agents'), teamRules()]);
+    const st = { q: '', level: '', status: '', dist: '', sel: null, tab: '' };
+    const af = { sales: '', balance: '', joined: '', joined_from: '', joined_to: '', sort: '' };
+    let shown = [];
+    view.innerHTML = `<div id="reqs"></div><div id="ag"><div class="toolbar">
+        <div class="input-group">${icon('search', 'sm')}<input class="input" id="q" type="search" placeholder="Search agents" title="Name, code, phone, email or town" aria-label="Search agents by name, code, phone, email or town"></div>
+        <select class="select" id="lv" aria-label="Level"></select><select class="select" id="stat" aria-label="Status"></select><select class="select" id="dist" aria-label="District"></select>
+        <div id="afbox"></div></div><div id="list"></div></div>`;
+    filterBar($('#afbox'), [
       { key: 'sales', label: 'Sales', all: 'Any', options: [['yes', 'Has sales'], ['no', 'No sales yet']] },
       { key: 'balance', label: 'Balance', all: 'Any', options: [['owed', 'Has a balance to pay'], ['zero', 'Nothing to pay']] },
       { key: 'joined', label: 'Joined', type: 'date' },
-      { key: 'sort', label: 'Sort by', all: 'Default', options: [['sales', 'Most sales'], ['earned', 'Most earned'], ['balance', 'Highest balance'], ['team', 'Biggest team'], ['newest', 'Newest first'], ['oldest', 'Oldest first'], ['name', 'Name A-Z']] },
+      { key: 'sort', label: 'Sort by', all: 'By team', options: [['sales', 'Most sales'], ['earned', 'Most earned'], ['balance', 'Highest balance'], ['team', 'Biggest team'], ['newest', 'Newest first'], ['oldest', 'Oldest first'], ['name', 'Name A-Z']] },
     ], af, () => render());
-    // Filters other than status/district/search (the "more filters" panel).
-    const extraOk = (a) => {
-      if (af.level && String(a.level) !== af.level) return false;
-      if (af.sales === 'yes' && !a.sales) return false;
-      if (af.sales === 'no' && a.sales) return false;
-      if (af.balance === 'owed' && !(a.stats.balance > 0)) return false;
-      if (af.balance === 'zero' && a.stats.balance > 0) return false;
-      if (!inSpan(a.created_at, dateSpan(af.joined, af.joined_from, af.joined_to))) return false;
-      return true;
-    };
-    const extraOn = () => !!(af.level || af.sales || af.balance || dateSpan(af.joined, af.joined_from, af.joined_to));
-    const sorter = (key, teamSales) => ({
-      sales: (x, y) => teamSales(y) - teamSales(x), earned: (x, y) => y.stats.earned - x.stats.earned, balance: (x, y) => y.stats.balance - x.stats.balance,
-      team: (x, y) => (y.team_size || 0) - (x.team_size || 0), newest: (x, y) => y.id - x.id, oldest: (x, y) => x.id - y.id, name: (x, y) => x.name.localeCompare(y.name),
-    }[key]);
-    view.querySelector('.tt-switch').addEventListener('click', (e) => {
-      const b = e.target.closest('[data-mode]'); if (!b) return;
-      mode = b.dataset.mode; TN.store.set('agentsMode', mode);
-      $$('[data-mode]', view).forEach((x) => x.setAttribute('aria-pressed', String(x.dataset.mode === mode)));
-      render();
-    });
-    $('#lvChips').addEventListener('click', (e) => {
-      const b = e.target.closest('[data-lv]'); if (!b) return;
-      af.level = b.dataset.lv;
-      if (af.level && mode !== 'all') {
-        mode = 'all'; TN.store.set('agentsMode', mode);
-        $$('[data-mode]', view).forEach((x) => x.setAttribute('aria-pressed', String(x.dataset.mode === mode)));
-      }
-      const sel = $('#afbox [data-k="level"]');
-      if (sel) sel.value = af.level;
-      if (afb && afb.sync) afb.sync();
-      render();
-    });
-    const reload = async () => { list = await api('/api/admin/agents'); render(); refreshBadges(); };
-
-    // Applications are handled on their own page. Here only the number.
-    function renderReqs() {
-      const n = list.filter((a) => a.status === 'pending').length;
-      $('#reqs').innerHTML = n ? `<a class="card req-card req-link" href="#applicants">${icon('clock', 'sm')}<span><b>${n} application${n === 1 ? '' : 's'}</b> waiting for approval</span>${icon('arrowRight', 'sm')}</a>` : '';
-    }
-
-    // Only Business Development Managers are listed. A leader shows when they, or anyone in their team, match
-    // the filter/search; matching team members appear as buttons that open their own profile.
-    function render() {
-      renderReqs();
+    const extraOk = (a) => (af.sales !== 'yes' || a.sales) && (af.sales !== 'no' || !a.sales) && (af.balance !== 'owed' || a.stats.balance > 0) && (af.balance !== 'zero' || !(a.stats.balance > 0))
+      && inSpan(a.created_at, dateSpan(af.joined, af.joined_from, af.joined_to));
+    const SORT = { sales: (x, y) => y.sales - x.sales, earned: (x, y) => y.stats.earned - x.stats.earned, balance: (x, y) => y.stats.balance - x.stats.balance,
+      team: (x, y) => (y.team_size || 0) - (x.team_size || 0), newest: (x, y) => y.id - x.id, oldest: (x, y) => x.id - y.id, name: (x, y) => x.name.localeCompare(y.name) };
+    // Each manager, then their leaders, each with their own partners.
+    const byTeam = () => {
       const kids = childrenMap(list);
       const ids = new Set(list.map((a) => a.id));
-      const roots = list.filter((a) => !a.parent_id || !ids.has(a.parent_id));
-      const teamOf = new Map(roots.map((r) => [r.id, descendants(r.id, kids).map((x) => x.a)]));
-      const s = q.trim().toLowerCase();
-      const statusOk = (a, f) => !f || a.status === f;
-      const textOk = (a) => !s || `${a.name} ${a.email} ${a.phone} ${a.agent_code} ${a.city} ${a.district}`.toLowerCase().includes(s);
-      const distOk = (a) => !dist || a.district === dist;
-      const teamHas = (r, f) => statusOk(r, f) || teamOf.get(r.id).some((a) => statusOk(a, f));
-      $('#chips').innerHTML = [['', 'All'], ['pending', 'Waiting approval'], ['active', 'Active'], ['suspended', 'Suspended']]
-        .map(([k, l]) => `<button class="chip ${filter === k ? 'active' : ''}" data-f="${k}">${l} <span class="count">${roots.filter((r) => teamHas(r, k)).length}</span></button>`).join('');
-      $('#lvChips').innerHTML = [['', 'All levels', list.length], ['1', 'Business Development Managers', list.filter((a) => a.level === 1).length], ['2', 'Team Leaders', list.filter((a) => a.level === 2).length], ['3', 'Sales Partners', list.filter((a) => a.level === 3).length]]
-        .map(([k, l, n]) => `<button type="button" class="chip ${af.level === k ? 'active' : ''}" data-lv="${k}">${k ? `<i class="lv-dot lv-${k}"></i>` : ''}${l} <span class="count">${n}</span></button>`).join('');
-      // District list with how many agents (any level) are in each; districts with nobody yet come last.
-      const perDist = new Map();
-      for (const a of list) if (a.district) perDist.set(a.district, (perDist.get(a.district) || 0) + 1);
-      const noDist = list.filter((a) => !a.district).length;
-      $('#dist').innerHTML = `<option value="">All districts (${list.length})</option>`
-        + TN.DISTRICTS.filter((d) => perDist.has(d)).map((d) => `<option value="${esc(d)}" ${dist === d ? 'selected' : ''}>${esc(d)} (${perDist.get(d)})</option>`).join('')
-        + (noDist ? `<option value="-" ${dist === '-' ? 'selected' : ''}>No district set (${noDist})</option>` : '')
-        + `<optgroup label="No agents yet">${TN.DISTRICTS.filter((d) => !perDist.has(d)).map((d) => `<option value="${esc(d)}" ${dist === d ? 'selected' : ''}>${esc(d)}</option>`).join('')}</optgroup>`;
+      return list.filter((a) => !ids.has(a.parent_id)).sort((x, y) => x.id - y.id).flatMap((r) => [r, ...descendants(r.id, kids).map((x) => x.a)]);
+    };
+    const options = (all, rows, cur) => `<option value="">${all} (${list.length})</option>${rows.map(([k, l, n]) => `<option value="${esc(k)}" ${cur === k ? 'selected' : ''}>${esc(l)} (${n})</option>`).join('')}`;
+    const count = (f) => list.filter(f).length;
+    const end = (a) => (a.status !== 'active' ? TN.statusPill(a.status) : a.stats.balance > 0 ? `<b>${money(a.stats.balance)}</b><small>to pay</small>` : a.stats.balance < 0 ? `<b class="bad">${money(-a.stats.balance)}</b><small>owes</small>` : '');
+    const row = (a) => `<button type="button" class="pl-row ag-row" data-sel="${a.id}"><span class="avatar lv-${a.level}">${esc(TN.initials(a.name))}</span>
+        <span class="pl-row-t"><b>${esc(a.name)}</b><small><span class="lv-text-${a.level}">${a.level === 1 ? 'Manager' : esc(LEVEL_NAME[a.level])}</span>, ${esc(a.district || 'no district')}</small></span><span class="ag-end">${end(a)}</span></button>`;
+    const phone = matchMedia('(max-width: 899px)');
+    let listY = 0; // phones: the list and the profile take turns, so remember where the list was
 
-      const inDist = (a) => (dist === '-' ? !a.district : distOk(a));
-      const ok = (a) => statusOk(a, filter) && textOk(a) && inDist(a) && extraOk(a);
-      const byIdA = new Map(list.map((a) => [a.id, a]));
-
-      // "Everyone": one row per agent, any level.
-      if (mode === 'all') {
-        $('#modeNote').textContent = 'Every agent, any level. Click one to open their profile.';
-        const flat = list.filter(ok).sort(sorter(af.sort, (a) => a.sales) || ((x, y) => y.id - x.id));
-        const sumA = (f) => flat.reduce((t, a) => t + f(a), 0);
-        $('#afsum').innerHTML = flat.length ? `<div class="fsum"><span><b>${flat.length}</b> agent${flat.length === 1 ? '' : 's'}</span><span>Sales <b>${money(sumA((a) => a.sales))}</b></span>
-          <span>Earned <b>${money(sumA((a) => a.stats.earned))}</b></span><span>To pay <b>${money(sumA((a) => Math.max(0, a.stats.balance)))}</b></span>
-          <span class="spacer"></span><button type="button" class="btn sm ghost" id="acsv">${icon('download', 'sm')}Export CSV</button></div>` : '';
-        const csvA = $('#acsv');
-        if (csvA) csvA.onclick = () => downloadCsv(`agents-${ymd(new Date())}.csv`, ['Name', 'Code', 'Level', 'Leader', 'District', 'City', 'Phone', 'Email', 'Status', 'Joined', 'Orders', 'Sales', 'Earned', 'Paid', 'Balance', 'Team'],
-          flat.map((a) => [a.name, a.agent_code, LEVEL_NAME[a.level], a.parent_name || '', a.district, a.city, a.phone, a.email, TN.STATUS_LABEL[a.status] || a.status, a.created_at, a.orders, a.sales, a.stats.earned, a.stats.paid, a.stats.balance, a.team_size || 0]));
-        if (!flat.length) { $('#list').innerHTML = `<div class="empty card"><div class="ei">${icon('users', 'lg')}</div><b>No agents match</b>Try removing a filter.</div>`; return; }
-        $('#list').innerHTML = `<div class="table-wrap d-only"><table class="t"><thead><tr><th>Agent</th><th>Level</th><th>Leader</th><th class="num">Sales</th><th class="num">Earned</th><th class="num">Balance</th><th>Joined</th><th>Status</th><th></th></tr></thead><tbody>
-          ${flat.map((a) => `<tr class="clickable" data-manage="${a.id}"><td><div class="row" style="align-items:flex-start"><div class="avatar lv-${a.level}">${esc(TN.initials(a.name))}</div><div><b>${esc(a.name)}</b>${distTag(a)}
-            <div class="small muted">${esc(a.agent_code)} &middot; ${esc(a.phone)}</div></div></div></td>
-            <td><span class="kind kind-${a.level} sm">${esc(LEVEL_NAME[a.level])}</span>${a.team_limit ? `<div class="small muted" style="margin-top:4px">team ${a.team_size}/${a.team_limit}</div>` : ''}</td>
-            <td class="small">${a.parent_id && byIdA.get(a.parent_id) ? `<button type="button" class="linkish" data-manage="${a.parent_id}">${esc(byIdA.get(a.parent_id).name)}</button>` : '<span class="muted">&mdash;</span>'}</td>
-            <td class="num">${money(a.sales)}<div class="small muted">${a.orders} order${a.orders === 1 ? '' : 's'}</div></td>
-            <td class="num">${money(a.stats.earned)}</td><td class="num"><b>${money(a.stats.balance)}</b></td>
-            <td class="small">${TN.fmtDate(a.created_at)}</td><td>${TN.statusPill(a.status)}</td><td class="num">${sendBtn(a)}</td></tr>`).join('')}</tbody></table></div>
-          <div class="m-list m-only">${flat.map((a) => `<div class="m-item" data-manage="${a.id}" style="cursor:pointer"><div class="avatar lv-${a.level}">${esc(TN.initials(a.name))}</div>
-            <div class="grow"><b>${esc(a.name)}</b>${distTag(a)}<small>${esc(LEVEL_NAME[a.level])} &middot; ${esc(a.agent_code)}${a.parent_name ? ` &middot; under ${esc(a.parent_name.split(' ')[0])}` : ''}</small><div style="margin-top:6px">${TN.statusPill(a.status)}</div></div>
-            <div class="end"><b class="tnum">${money(a.sales)}</b><div class="small muted" style="margin-bottom:6px">sales</div>${sendBtn(a)}</div></div>`).join('')}</div>`;
-        return;
+    // keep = the profile on the right is right already (only the list changed), so what is typed in it stays.
+    const showProfile = () => {
+      $$('#list [data-sel]').forEach((b) => { const on = Number(b.dataset.sel) === st.sel; b.classList.toggle('on', on); b.setAttribute('aria-current', String(on)); });
+      const box = $('#agPf');
+      if (!box || box.dataset.id === String(st.sel)) return;
+      box.dataset.id = st.sel;
+      manageAgent(list.find((a) => a.id === st.sel), reload, list, { box, tab: st.tab, open, onTab: (k) => { st.tab = k; } });
+    };
+    // Another agent, from the list or from a link in the profile.
+    function open(id, fromList) {
+      if (!shown.some((a) => a.id === id)) { // the filters hide them
+        Object.assign(st, { q: '', level: '', status: '', dist: '' });
+        $('#q').value = '';
+        for (const k of Object.keys(af)) if (k !== 'sort') af[k] = '';
+        $('#afbox').dispatchEvent(new Event('redraw'));
+        st.sel = id;
+        render();
       }
-
-      $('#modeNote').textContent = 'Managers and their teams. Open one to see the team; people in a team who match your search or filters show under their leader.';
-      const rows = [];
-      const anyFilter = s || filter || dist || extraOn();
-      for (const r of roots) {
-        const team = teamOf.get(r.id);
-        const selfHit = ok(r);
-        // Team members worth pointing at: they match the search, district or filters, or the status filter when it isn't the leader's.
-        const hits = anyFilter ? team.filter(ok) : [];
-        if (selfHit || hits.length) rows.push({ r, team, hits: selfHit && !s && !dist && !extraOn() ? hits.filter((a) => filter && a.status === filter) : hits });
-      }
-      const teamSales = (x) => x.team.reduce((t, a) => t + a.sales, x.r.sales);
-      const srt = sorter(af.sort, (x) => x);
-      rows.sort(srt && af.sort !== 'sales' ? (x, y) => srt(x.r, y.r)
-        : (x, y) => (af.sort ? 0 : (y.r.status === 'pending') - (x.r.status === 'pending')) || teamSales(y) - teamSales(x));
-      const sumR = (f) => rows.reduce((t, x) => t + f(x), 0);
-      $('#afsum').innerHTML = rows.length && anyFilter ? `<div class="fsum"><span><b>${rows.length}</b> team${rows.length === 1 ? '' : 's'}</span>
-        <span>Team sales <b>${money(sumR(teamSales))}</b></span></div>` : '';
-      if (!rows.length) { $('#list').innerHTML = `<div class="empty card"><div class="ei">${icon('users', 'lg')}</div><b>No agents here</b>${dist ? `No agents in ${esc(dist === '-' ? 'this list' : dist)} yet.` : anyFilter ? 'Try removing a filter.' : 'Add one with the "Add agent" button.'}</div>`; return; }
-
-      const quick = (a) => (a.status === 'pending' ? `<button class="btn sm brand" data-approve="${a.id}">Approve</button>` : '');
-      const hitChips = (hits) => (hits.length ? `<div class="row wrap-row" style="gap:6px;margin-top:6px"><span class="small muted">${dist ? `In ${esc(dist === '-' ? 'no district' : dist)}:` : 'Found in team:'}</span>${hits.slice(0, dist ? 12 : 6).map((a) =>
-        `<button type="button" class="chip" data-manage="${a.id}" style="height:28px;font-size:12.5px"><i class="lv-dot lv-${a.level}"></i>${esc(a.name)} <span class="count">${LEVEL_NAME[a.level]}${a.district && !dist ? ` &middot; ${esc(a.district)}` : ''}${a.status !== 'active' ? ` &middot; ${TN.STATUS_LABEL[a.status]}` : ''}</span></button>`).join('')}${hits.length > (dist ? 12 : 6) ? `<span class="small muted">+${hits.length - (dist ? 12 : 6)} more</span>` : ''}</div>` : '');
-      const teamCell = (r, team) => {
-        if (!team.length) return `<span class="muted small">No team yet</span><div class="small muted">0/${r.team_limit} direct</div>`;
-        const n2 = team.filter((a) => a.level === 2).length;
-        const n3 = team.filter((a) => a.level === 3).length;
-        return `<b>${team.length}</b> ${team.length === 1 ? 'person' : 'people'}
-          <div class="lvl-mini">${n2 ? `<span class="kind kind-2 sm">${n2} ${n2 === 1 ? 'Team Leader' : 'Team Leaders'}</span>` : ''}${n3 ? `<span class="kind kind-3 sm">${n3} ${n3 === 1 ? 'Sales Partner' : 'Sales Partners'}</span>` : ''}</div>
-          <div class="small muted">${money(team.reduce((t, a) => t + a.sales, 0))} team sales</div>`;
-      };
-
-      $('#list').innerHTML = `<div class="table-wrap d-only"><table class="t"><thead><tr><th>Manager</th><th>Code</th><th>Team</th><th class="num">Own sales</th><th class="num">Earned</th><th class="num">Balance</th><th>Status</th><th></th></tr></thead><tbody>
-        ${rows.map(({ r, team, hits }) => `<tr class="clickable" data-manage="${r.id}"><td><div class="row" style="align-items:flex-start"><div class="avatar lv-1">${esc(TN.initials(r.name))}</div><div><b>${esc(r.name)}</b>
-          ${distTag(r)}<div class="small muted">${esc(r.phone)}${r.city ? ` &middot; ${esc(r.city)}` : ''}</div>${hitChips(hits)}</div></div></td>
-          <td><span class="code-pill" style="font-size:12px;padding:3px 8px">${esc(r.agent_code)}</span>${r.commission_rate != null ? `<div class="small muted" style="margin-top:4px">${r.commission_rate}% on all</div>` : ''}${r.overrides ? `<div class="small muted">${r.overrides} custom plan${r.overrides === 1 ? '' : 's'}</div>` : ''}</td>
-          <td>${teamCell(r, team)}</td>
-          <td class="num">${money(r.sales)}<div class="small muted">${r.orders} order${r.orders === 1 ? '' : 's'}</div></td>
-          <td class="num">${money(r.stats.earned)}${r.stats.team_earned ? `<div class="small muted">${money(r.stats.team_earned)} from team</div>` : ''}</td>
-          <td class="num"><b>${money(r.stats.balance)}</b></td>
-          <td>${TN.statusPill(r.status)}</td>
-          <td class="num"><div class="row" style="gap:6px;justify-content:flex-end">${quick(r) || sendBtn(r)}<button class="btn sm ghost" data-manage="${r.id}">Open</button></div></td></tr>`).join('')}</tbody></table></div>
-        <div class="m-list m-only">${rows.map(({ r, team, hits }) => `<div class="m-item" data-manage="${r.id}" style="cursor:pointer;flex-wrap:wrap"><div class="avatar lv-1">${esc(TN.initials(r.name))}</div>
-          <div class="grow"><b>${esc(r.name)}</b>${distTag(r)}<small>${esc(r.agent_code)} &middot; team ${team.length} &middot; ${r.orders} orders</small><div style="margin-top:6px">${TN.statusPill(r.status)}</div></div>
-          <div class="end"><b class="tnum">${money(r.stats.balance)}</b><div class="small muted" style="margin-bottom:6px">balance</div>${quick(r) || sendBtn(r)}</div>
-          ${hits.length ? `<div style="width:100%">${hitChips(hits)}</div>` : ''}</div>`).join('')}</div>`;
+      st.sel = id;
+      showProfile();
+      if (phone.matches) {
+        if (!$('#ag').classList.contains('pl-open')) listY = scrollY;
+        $('#ag').classList.add('pl-open'); scrollTo(0, 0); $('#agPf').focus({ preventScroll: true });
+      } else if (!fromList) { const b = $(`#list [data-sel="${id}"]`); if (b) b.scrollIntoView({ block: 'nearest' }); scrollTo(0, 0); }
     }
-    $('#chips').addEventListener('click', (e) => { const c = e.target.closest('[data-f]'); if (c) { filter = c.dataset.f; render(); } });
-    $('#q').addEventListener('input', TN.debounce((e) => { q = e.target.value; render(); }, 150));
-    $('#dist').addEventListener('change', (e) => { dist = e.target.value; if (dist) filter = ''; render(); });
-    $('#list').addEventListener('click', async (e) => {
-      const ap = e.target.closest('[data-approve]');
-      if (ap) {
-        e.stopPropagation();
-        const w = list.find((x) => x.id === Number(ap.dataset.approve));
-        approveAgent(w, list, reload);
+    const reload = async () => {
+      const had = new Set(list.map((a) => a.id));
+      list = await api('/api/admin/agents');
+      refreshBadges();
+      if (location.hash !== '#agents' || !$('#ag')) return;
+      const added = list.find((a) => !had.has(a.id));
+      if ($('#agPf')) $('#agPf').dataset.id = '';
+      if (added) open(added.id); else render();
+    };
+
+    function render() {
+      // Applications are handled on their own page. Here only the number.
+      const n = count((a) => a.status === 'pending');
+      $('#reqs').innerHTML = n ? `<a class="card req-card req-link" href="#applicants">${icon('clock', 'sm')}<span><b>${n} application${n === 1 ? '' : 's'}</b> waiting for approval</span>${icon('arrowRight', 'sm')}</a>` : '';
+      $('#lv').innerHTML = options('All levels', [1, 2, 3].map((k) => [String(k), KIND[k].many, count((a) => a.level === k)]), st.level);
+      $('#stat').innerHTML = options('Any status', [['active', 'Active'], ['pending', 'Waiting approval'], ['suspended', 'Suspended']].map(([k, l]) => [k, l, count((a) => a.status === k)]), st.status);
+      const noDist = count((a) => !a.district);
+      $('#dist').innerHTML = options('All districts', [...TN.DISTRICTS.map((d) => [d, d, count((a) => a.district === d)]).filter((x) => x[2]), ...(noDist ? [['-', 'No district set', noDist]] : [])], st.dist);
+      const s = st.q.trim().toLowerCase();
+      shown = byTeam().filter((a) => (!st.level || String(a.level) === st.level) && (!st.status || a.status === st.status) && (!st.dist || (st.dist === '-' ? !a.district : a.district === st.dist))
+        && (!s || `${a.name} ${a.email} ${a.phone} ${a.agent_code} ${a.city} ${a.district}`.toLowerCase().includes(s)) && extraOk(a));
+      if (SORT[af.sort]) shown.sort(SORT[af.sort]);
+      if (!shown.length) {
+        $('#ag').classList.remove('pl-open');
+        $('#list').innerHTML = `<div class="empty card"><div class="ei">${icon('users', 'lg')}</div>${list.length ? '<b>No agents match</b>Try removing a filter.' : '<b>No agents yet</b>Add one with the "Add agent" button.'}</div>`;
         return;
       }
-      const sd = e.target.closest('[data-send]');
-      if (sd) { sendForm(list.find((x) => x.id === Number(sd.dataset.send))); return; }
-      const r = e.target.closest('[data-manage]');
-      if (r) manageAgent(list.find((a) => a.id === Number(r.dataset.manage)), reload, list);
+      if (!shown.some((a) => a.id === st.sel)) { st.sel = shown[0].id; $('#ag').classList.remove('pl-open'); }
+      if (!$('#agPf')) $('#list').innerHTML = '<div class="ag-split"><div class="ag-list"><p class="ag-sum" id="agSum"></p><div id="agRows" role="group" aria-label="Agents"></div></div><section class="ag-pf" id="agPf" tabindex="-1" aria-label="Agent profile"></section></div>';
+      const sum = (f) => shown.reduce((t, a) => t + f(a), 0);
+      $('#agSum').innerHTML = `<b>${shown.length}</b> agent${shown.length === 1 ? '' : 's'}, <b>${money(sum((a) => Math.max(0, a.stats.balance)))}</b> to pay`;
+      $('#agRows').innerHTML = shown.map(row).join('');
+      showProfile();
+    }
+    $('#q').addEventListener('input', TN.debounce((e) => { st.q = e.target.value; render(); }, 150));
+    for (const [id, k] of [['#lv', 'level'], ['#stat', 'status'], ['#dist', 'dist']]) $(id).addEventListener('change', (e) => { st[k] = e.target.value; render(); });
+    $('#list').addEventListener('click', (e) => {
+      const b = e.target.closest('[data-sel]');
+      if (b) open(Number(b.dataset.sel), true);
+      else if (e.target.closest('[data-back]')) {
+        $('#ag').classList.remove('pl-open');
+        scrollTo(0, listY);
+        const cur = $(`#list [data-sel="${st.sel}"]`); if (cur) cur.focus({ preventScroll: true });
+      }
     });
     $('#addAgent').onclick = () => addAgent(reload, list);
     $('#sendAll').onclick = () => sendAllForm(list);
-    // From the top search or dashboard: filter to that agent and open their profile.
-    const fromSearch = takeQuery();
-    if (fromSearch) {
-      q = fromSearch; filter = ''; $('#q').value = fromSearch;
-      render();
-      const hit = list.find((a) => a.agent_code === fromSearch);
-      if (hit) manageAgent(hit, reload, list);
-      return;
-    }
+    $('#acsv').onclick = () => downloadCsv(`agents-${ymd(new Date())}.csv`, ['Name', 'Code', 'Level', 'Leader', 'District', 'City', 'Phone', 'Email', 'Status', 'Joined', 'Orders', 'Sales', 'Earned', 'Paid', 'Balance', 'Team'],
+      shown.map((a) => [a.name, a.agent_code, LEVEL_NAME[a.level], a.parent_name || '', a.district, a.city, a.phone, a.email, TN.STATUS_LABEL[a.status] || a.status, a.created_at, a.orders, a.sales, a.stats.earned, a.stats.paid, a.stats.balance, a.team_size || 0]));
+    // From the top search, the map or the dashboard: open that agent. Other words go into the search box.
+    const asked = takeQuery();
+    const hit = asked && list.find((a) => a.agent_code === asked);
+    if (asked && !hit) { st.q = asked; $('#q').value = asked; }
+    if (hit) st.sel = hit.id;
     render();
+    if (hit) open(hit.id);
   }
 
   // Is sending emails set up (Gmail)? Asked once.
@@ -2305,7 +2224,6 @@
       go(who, body);
     };
   }
-  const sendBtn = (a) => `<button type="button" class="btn sm ghost" data-send="${a.id}" aria-label="Send to ${esc(a.name)}">${icon('send', 'sm')}Send</button>`;
   // The "email them a link" checkbox + password box for a new agent or admin.
   // With email set up, the password can stay empty: they choose their own from the email.
   const inviteFields = (mi, who) => `${mi.configured
@@ -2372,8 +2290,19 @@
     return `<span class="kind kind-${lvl || 1}${small ? ' sm' : ''}">${icon(k.ic, 'sm')}${k.name}<i>${k.hint}</i></span>`;
   };
 
+  // Team shares and limits are admin-only settings, so they are loaded once.
+  async function teamRules() {
+    if (settings.team_parent_pct != null) return;
+    try {
+      const s = await api('/api/admin/settings');
+      for (const k of ['team_parent_pct', 'team_grand_pct', 'team_limit_l1', 'team_limit_l2', 'empty_share']) settings[k] = s[k];
+    } catch { /* show the profile without share lines */ }
+  }
+
+  // The profile of one agent. On the Agents page it is beside the list: opts.box = where to draw it, opts.open(id) = go to another agent.
+  // Without a box (Messages) it opens as a window. onDone = something changed, or the window was closed.
   async function manageAgent(a, onDone, all = [], opts = {}) {
-    // Full team: who is above this agent, and everyone below them.
+    await teamRules();
     const kids = childrenMap(all);
     const byId = new Map(all.map((x) => [x.id, x]));
     const chain = uplineOf(a, byId);
@@ -2381,14 +2310,7 @@
     const lvl = a.level || 1;
     const first = esc(a.name.split(' ')[0]);
     const hasTeam = !!a.team_limit || totals.people > 0;
-    // Team shares and limits are admin-only settings, so load them once.
-    if (settings.team_parent_pct == null) {
-      try {
-        const s = await api('/api/admin/settings');
-        for (const k of ['team_parent_pct', 'team_grand_pct', 'team_limit_l1', 'team_limit_l2', 'empty_share']) settings[k] = s[k];
-      } catch { /* show the profile without share lines */ }
-    }
-    const p1 =Number(settings.team_parent_pct) || 0;
+    const p1 = Number(settings.team_parent_pct) || 0;
     const p2 = Number(settings.team_grand_pct) || 0;
     const parent = byId.get(a.parent_id);
     const grand = parent ? byId.get(parent.parent_id) : null;
@@ -2396,41 +2318,35 @@
     const byPost = settings.empty_share !== 'seller';
     const upPct = (x, near) => (byPost ? ((x.level || 1) === 1 ? p2 : p1) : near ? p1 : p2);
     const downPct = byPost && lvl === 1 ? p2 : p1;
-    // How many people sit at each level under this agent.
     const below = descendants(a.id, kids);
-    const byDepth = [1, 2].map((d) => below.filter((x) => x.depth === d).length);
-    const levelSplit = [byDepth[0] ? `${byDepth[0]} ${KIND[lvl + 1].many}` : '', byDepth[1] ? `${byDepth[1]} ${KIND[lvl + 2].many}` : ''].filter(Boolean).join(' · ');
+    const nTeam = (kids.get(a.id) || []).length;
+    const w = a.stats;
 
-    // Where this agent sits: Business Development Manager > Team Leader > Sales Partner, with their own step lit up.
-    const ladder = `<div class="ap-ladder" aria-label="Agent level">${[1, 2, 3].map((n) => `<div class="step ${n === lvl ? 'on' : n < lvl ? 'past' : ''}">
-        <span class="dot">${n}</span><div><b>${kindName(n)}</b><small>${n === 1 ? 'Up to ' + (Number(settings.team_limit_l1) || 10) + ' Team Leaders' : n === 2 ? 'Up to ' + (Number(settings.team_limit_l2) || 5) + ' Sales Partners' : 'No team'}</small></div></div>`).join('')}</div>`;
+    const head = `<div class="ag-top"><span class="avatar lv-${lvl}">${esc(TN.initials(a.name))}</span>
+        <div><h2>${esc(a.name)}</h2><p><span class="lv-text-${lvl}">${kindName(lvl)}</span> <span class="muted">${a.district ? `in ${esc(a.district)}` : 'without a district'}</span></p>${TN.statusPill(a.status)}</div></div>
+      <div class="ag-facts"><span class="code-pill">${esc(a.agent_code)}</span>${a.phone ? `<span>${icon('phone', 'sm')}${esc(a.phone)}</span>` : ''}<span>${icon('mail', 'sm')}${esc(a.email)}</span>
+        ${a.city ? `<span>${icon('pin', 'sm')}${esc(a.city)}</span>` : ''}<span>${icon('calendar', 'sm')}Joined ${TN.fmtDate(a.created_at)}</span></div>
+      ${chain.length ? `<p class="ag-up">Reports to ${chain.slice().reverse().map((p) => `<button type="button" class="linkish" data-manage="${p.id}">${esc(p.name)}</button>`).join(', then ')}</p>` : ''}
+      <div class="ag-acts">${a.status === 'pending' ? `<button type="button" class="btn brand" id="okA">${icon('check', 'sm')}Approve</button>` : ''}
+        <button type="button" class="btn ${a.status === 'pending' ? 'ghost' : 'brand'}" id="editA">${icon('edit', 'sm')}Edit</button>
+        <button type="button" class="btn ghost" id="payBtn">${icon('wallet', 'sm')}Record payout</button>
+        ${a.status !== 'pending' ? `<button type="button" class="btn ghost" id="msgA">${icon('chat', 'sm')}Message</button>` : ''}
+        <button type="button" class="btn ghost" id="sendA">${icon('send', 'sm')}Send email or SMS</button></div>
+      <dl class="ag-money">${[['Own sales', money(a.sales), `${a.orders} order${a.orders === 1 ? '' : 's'}`], ['Earned', money(w.earned), `${money(w.pending)} pending`],
+        [w.balance < 0 ? 'Owes' : 'To pay', money(Math.abs(w.balance)), `${money(w.paid)} paid so far`, w.balance < 0], ...(hasTeam ? [['Team sales', money(totals.sales), `${first} got ${money(w.team_earned)}`]] : [])]
+        .map(([k, v, sub, bad]) => `<div><dt>${k}</dt><dd><b${bad ? ' class="bad"' : ''}>${v}</b><small>${sub}</small></dd></div>`).join('')}</dl>`;
 
-    const head = `<div class="ap-head lvl-${lvl}">
-        <div class="ap-top">
-          <span class="avatar xl">${esc(TN.initials(a.name))}</span>
-          <div class="ap-name">
-            ${kindBadge(lvl)}
-            <h2>${esc(a.name)}</h2>
-            ${distTag(a, 'lg')}
-            <div class="ap-meta"><span class="code-pill" style="font-size:12px;padding:3px 9px">${esc(a.agent_code)}</span>${TN.statusPill(a.status)}
-              <span>${icon('mail', 'sm')}${esc(a.email)}</span>${a.phone ? `<span>${icon('phone', 'sm')}${esc(a.phone)}</span>` : ''}${a.city ? `<span>${icon('pin', 'sm')}${esc(a.city)}</span>` : ''}
-              <span>${icon('calendar', 'sm')}Joined ${TN.fmtDate(a.created_at)}</span></div>
-          </div>
-          <div class="ap-actions">
-            <button type="button" class="btn brand" id="editA">${icon('edit', 'sm')}Edit</button>
-            <button type="button" class="btn ghost" id="payBtn">${icon('wallet', 'sm')}Record payout</button>
-            ${a.status !== 'pending' ? `<button type="button" class="btn ghost" id="msgA">${icon('chat', 'sm')}Message</button>` : ''}
-            <button type="button" class="btn ghost" id="sendA">${icon('send', 'sm')}Send email or SMS</button>
-          </div>
-        </div>
-        ${ladder}
-        ${chain.length ? `<div class="ap-upline"><span class="small muted">Reports to</span>
-          ${chain.map((p) => `<button type="button" class="chip" data-manage="${p.id}">${esc(p.name)} <span class="count">${KIND[p.level] ? KIND[p.level].hint : ''}</span></button>`).join(`<span class="sep">${icon('chevronRight', 'sm')}</span>`)}
-          <span class="sep">${icon('chevronRight', 'sm')}</span><span class="chip here">${first}</span></div>` : ''}
-      </div>`;
+    const tabs = [...(hasTeam ? [['team', `Team${totals.people ? ` ${totals.people}` : ''}`]] : []), ['orders', 'Orders'], ['details', 'Details'], ['pricing', `Own prices${a.overrides ? ` ${a.overrides}` : ''}`]];
+    let tab = tabs.some((t) => t[0] === opts.tab) ? opts.tab : tabs[0][0];
 
-    const tabs = [['overview', 'Overview', 'chart'], ...(hasTeam ? [['team', `Team <span class="count">${totals.people}</span>`, 'users']] : []), ['pricing', `Custom pricing${a.overrides ? ` <span class="count">${a.overrides}</span>` : ''}`, 'tag']];
-    let tab = tabs.some((t) => t[0] === opts.tab) ? opts.tab : 'overview';
+    // The whole team, each person under their leader.
+    const got = (x) => (a.from_team && a.from_team[x.id]) || 0;
+    const branch = (id) => ((kids.get(id) || []).length ? `<ul class="ag-tree">${kids.get(id).map((x) => `<li data-who="${esc(`${x.name} ${x.agent_code} ${x.phone || ''} ${x.email || ''} ${x.city || ''} ${x.district || ''}`.toLowerCase())}">
+        <button type="button" data-manage="${x.id}"><span class="avatar lv-${x.level}">${esc(TN.initials(x.name))}</span><span class="ag-who"><b>${esc(x.name)}</b><small>${esc(LEVEL_NAME[x.level])}, ${esc(x.district || 'no district')}</small></span>
+          ${x.status !== 'active' ? TN.statusPill(x.status) : ''}<span class="ag-n">${x.sales ? money(x.sales) : '<span class="muted">No sales yet</span>'}${got(x) ? `<small>${first} got ${money(got(x))}</small>` : ''}</span></button>${branch(x.id)}</li>`).join('')}</ul>` : '');
+    const teamHtml = () => `<div class="ag-cap">${a.team_limit ? `<span class="ag-seats lv-${lvl + 1}" aria-hidden="true">${Array.from({ length: a.team_limit }, (_, i) => `<i${i < nTeam ? ' class="on"' : ''}></i>`).join('')}</span><span>${nTeam} of ${a.team_limit} ${LEVEL_NAME[lvl + 1]}s</span>` : ''}
+        ${below.length > 8 ? `<input class="input" id="tq" type="search" placeholder="Find in this team" aria-label="Find in this team">` : ''}</div>
+      ${below.length ? branch(a.id) : `<p class="ag-none">${first} has no ${LEVEL_NAME[lvl + 1]}s yet.</p>`}<p class="ag-none" id="tnone" hidden>Nobody found in this team.</p>`;
 
     // Team share lines change with the level: leaders receive, level 3 only gives.
     const shareLines = [
@@ -2441,292 +2357,81 @@
     ].join('');
     const dl = (k, v) => `<div><dt>${k}</dt><dd>${v}</dd></div>`;
 
-    const m = TN.modal({
-      title: 'Agent profile', wide: true, onClose: onDone,
-      body: `${head}
-        <div class="ap-tabs" role="tablist">${tabs.map(([k, l, ic]) => `<button type="button" role="tab" data-tab="${k}" aria-selected="${k === tab}">${icon(ic, 'sm')}${l}</button>`).join('')}</div>
-
-        <section data-panel="overview" role="tabpanel">
-          <div class="stats">
-            ${TN.statCard({ label: 'Orders', value: String(a.orders), sub: money(a.sales) + ' sales', ic: 'receipt' })}
-            ${TN.statCard({ label: 'Earned', value: money(a.stats.earned), sub: `${money(a.stats.pending)} pending`, ic: 'chart' })}
-            ${TN.statCard({ label: 'Paid', value: money(a.stats.paid), ic: 'check' })}
-            ${TN.statCard({ label: 'Balance', value: money(a.stats.balance), ic: 'wallet', hl: true })}
-          </div>
-          <div class="dash-grid">
-            <div class="card" style="padding:18px"><div class="card-title"><h3>Account details</h3><button type="button" class="btn sm ghost" data-edit>${icon('edit', 'sm')}Edit</button></div>
-              <dl class="ap-dl">
-                ${dl('Name', esc(a.name))}${dl('Agent type', kindBadge(lvl, true))}
-                ${dl('Email', esc(a.email))}${dl('Phone', esc(a.phone) || '<span class="muted">Not set</span>')}
-                ${dl('District', esc(a.district) || '<span class="muted">Not set</span>')}${dl('City / town', esc(a.city) || '<span class="muted">Not set</span>')}
-                ${a.work_districts.length ? dl('Also works in', esc(a.work_districts.join(', '))) : ''}
-                ${dl('Status', TN.statusPill(a.status))}
-                ${dl('Leader', parent ? esc(parent.name) : '<span class="muted">None (top of team)</span>')}${dl('Team size', a.team_limit ? `${a.team_size} of ${a.team_limit} direct` : '<span class="muted">Cannot add subs</span>')}
-              </dl>
-              ${a.bank_details ? `<div class="notice" style="margin-top:12px;padding:10px 12px;white-space:pre-line">${icon('bank', 'sm')}<div><b>Bank details</b><br>${esc(a.bank_details)}</div></div>` : ''}
-            </div>
-            <div class="card" style="padding:18px"><h3>How ${first} earns</h3>
-              <ul class="ap-rules">
-                <li>${icon('percent', 'sm')}<span>${a.commission_rate != null ? `<b>${a.commission_rate}%</b> on all items (replaces plan defaults).` : 'Uses each plan\'s <b>default</b> commission.'}</span></li>
-                <li>${icon('sparkle', 'sm')}<span>${a.overrides ? `<b>${a.overrides}</b> custom plan rule${a.overrides === 1 ? '' : 's'} (these win).` : 'No custom plan rules.'}</span></li>
-                ${shareLines}
-              </ul>
-              <p class="small muted" style="margin:12px 0 0">Team shares are set in Settings. Custom plan rules are in the Custom pricing tab.</p>
-            </div>
-          </div>
-          <div class="card" style="padding:18px;margin-top:16px"><h3 style="margin-bottom:12px">Notes and moves</h3><div id="apLog"><div class="skel" style="height:44px;border-radius:12px"></div></div></div>
+    const body = `${head}
+        <div class="ag-tabs" role="tablist">${tabs.map(([k, l]) => `<button type="button" role="tab" data-tab="${k}" aria-selected="${k === tab}">${l}</button>`).join('')}</div>
+        ${hasTeam ? `<section data-panel="team" role="tabpanel">${teamHtml()}</section>` : ''}
+        <section data-panel="orders" role="tabpanel"><div id="agOrders"><div class="skel" style="height:120px;border-radius:12px"></div></div></section>
+        <section data-panel="details" role="tabpanel">
+          <dl class="ap-dl">${dl('District', esc(a.district) || '<span class="muted">Not set</span>')}${dl('City / town', esc(a.city) || '<span class="muted">Not set</span>')}
+            ${a.work_districts.length ? dl('Also works in', esc(a.work_districts.join(', '))) : ''}${dl('Leader', parent ? esc(parent.name) : '<span class="muted">None (top of team)</span>')}
+            ${dl('Bank details', a.bank_details ? `<span style="white-space:pre-line">${esc(a.bank_details)}</span>` : '<span class="muted">Not set</span>')}</dl>
+          <h3>How ${first} earns</h3>
+          <ul class="ap-rules">
+            <li>${icon('percent', 'sm')}<span>${a.commission_rate != null ? `<b>${a.commission_rate}%</b> on all items (replaces plan defaults).` : 'Uses each plan\'s <b>default</b> commission.'}</span></li>
+            <li>${icon('sparkle', 'sm')}<span>${a.overrides ? `<b>${a.overrides}</b> own price rule${a.overrides === 1 ? '' : 's'} (these win).` : 'No own price rules.'}</span></li>
+            ${shareLines}</ul>
+          <h3>Notes and moves</h3><div id="apLog"><div class="skel" style="height:44px;border-radius:12px"></div></div>
         </section>
-
-        ${hasTeam ? `<section data-panel="team" role="tabpanel">
-          <div class="stats" style="margin-bottom:14px">
-            ${TN.statCard({ label: 'People under', value: String(totals.people), sub: levelSplit, ic: 'users' })}
-            ${TN.statCard({ label: 'Team orders', value: String(totals.orders), ic: 'receipt' })}
-            ${TN.statCard({ label: 'Team sales', value: money(totals.sales), ic: 'chart' })}
-            ${TN.statCard({ label: 'Earned from team', value: money(a.stats.team_earned), ic: 'wallet' })}
-          </div>
-          ${totals.people ? '<div id="teamX"></div>' : `<div class="ov-empty" style="min-height:110px">${icon('users')}<span>${first} has no ${LEVEL_NAME[lvl + 1]}s yet.</span></div>`}
-        </section>` : ''}
-
         <section data-panel="pricing" role="tabpanel">
-          <div class="card-title" style="margin-bottom:12px"><span class="small muted">Special price or commission for ${first}'s customers, per plan.</span>
-            <div class="input-group" style="max-width:240px">${icon('search', 'sm')}<input class="input" id="oq" type="search" placeholder="Filter" style="height:38px"></div></div>
+          <div class="ag-cap"><span>Special price or commission for ${first}'s customers, for each plan.</span><input class="input" id="oq" type="search" placeholder="Find a product" aria-label="Find a product"></div>
           <div id="ovs"><div class="skel" style="height:200px"></div></div>
-        </section>`,
-    });
-    m.el.querySelector('.modal').classList.add('ap-modal');
+        </section>`;
+    let m;
+    if (opts.box) {
+      // A new element each time, so nothing of the agent before is left behind.
+      const el = document.createElement('div');
+      el.innerHTML = `<button type="button" class="btn sm ghost pl-back" data-back>${icon('arrowLeft', 'sm')}All agents</button>${body}`;
+      opts.box.replaceChildren(el);
+      m = { el, close: () => {} };
+    } else {
+      m = TN.modal({ title: 'Agent profile', wide: true, onClose: onDone, body });
+      m.el.querySelector('.modal').classList.add('ag-pf');
+    }
 
-    let ovLoaded = false;
+    const loaded = new Set();
     const showTab = (k) => {
       tab = k;
       $$('[data-tab]', m.el).forEach((b) => b.setAttribute('aria-selected', String(b.dataset.tab === k)));
       $$('[data-panel]', m.el).forEach((p) => { p.hidden = p.dataset.panel !== k; });
-      if (k === 'pricing' && !ovLoaded) { ovLoaded = true; loadOverrides(); }
+      if (loaded.has(k)) return;
+      loaded.add(k);
+      if (k === 'pricing') loadOverrides();
+      if (k === 'orders') loadOrders();
     };
-    $('.ap-tabs', m.el).addEventListener('click', (e) => { const b = e.target.closest('[data-tab]'); if (b) showTab(b.dataset.tab); });
+    $('.ag-tabs', m.el).addEventListener('click', (e) => { const b = e.target.closest('[data-tab]'); if (b) { showTab(b.dataset.tab); if (opts.onTab) opts.onTab(tab); } });
+    async function loadOrders() {
+      const MAX = 20;
+      try {
+        const { orders: rows } = await api(`/api/admin/orders?agent=${a.id}`);
+        $('#agOrders', m.el).innerHTML = rows.length ? `<div class="ag-orders">${rows.slice(0, MAX).map((o) => `<button type="button" data-order="${esc(o.order_no)}"><span class="ag-who"><b>${esc(o.items.map((i) => i.product_name).filter((x, i, l) => l.indexOf(x) === i).join(', '))}</b>
+            <small>${esc(o.order_no)}, ${TN.fmtDate(o.created_at)}, ${esc(o.customer_name)}</small></span>${TN.statusPill(o.status)}<span class="ag-n">${money(o.total)}</span></button>`).join('')}</div>
+          ${rows.length > MAX ? `<p class="small muted">The newest ${MAX} of ${rows.length} are shown.</p>` : ''}` : `<p class="ag-none">${first} has no orders yet.</p>`;
+      } catch (ex) { $('#agOrders', m.el).textContent = ex.message; }
+    }
 
-    // Jump to another agent's profile from the team tree or the "Above" links.
-    const openOther = (el) => {
-      const id = Number(el.dataset.manage);
-      const next = byId.get(id);
-      if (!next || id === a.id) return;
+    // Another agent's profile, from the team or from "Reports to".
+    m.el.addEventListener('click', (e) => {
+      const o = e.target.closest('[data-order]');
+      if (o) { m.close(); goSearch('orders', o.dataset.order); return; }
+      const next = e.target.closest('[data-manage]') && byId.get(Number(e.target.closest('[data-manage]').dataset.manage));
+      if (!next || next.id === a.id) return;
+      if (opts.open) { opts.open(next.id); return; }
       m.close();
       setTimeout(() => manageAgent(next, onDone, all), 220);
-    };
-    m.el.addEventListener('click', (e) => { const n = e.target.closest('[data-manage]'); if (n) openOther(n); });
-
-    // Team view: the whole team at once. "Tree" draws leader > their people > the people under those with lines,
-    // "List" is a grouped table. Clicking anyone shows their full details in the panel below.
-    const teamBox = $('#teamX', m.el);
-    if (teamBox) {
-      const STATUS = { active: 'Active', pending: 'Waiting approval', suspended: 'Suspended' };
-      const got = (x) => (a.from_team && a.from_team[x.id]) || 0;
-      let view = TN.store.get('teamView3') === 'list' ? 'list' : 'map';
-      let sel = null;
-      // Find box and district filter: matches get a ring, everyone else fades (the team shape stays the same).
-      let dsel = '';
-      let q = '';
-      const teamDists = new Map();
-      for (const x of [a, ...below.map((b) => b.a)]) if (x.district) teamDists.set(x.district, (teamDists.get(x.district) || 0) + 1);
-
-      // Full screen: the team view is lifted out of the profile window onto the whole page, and put back on exit.
-      let full = false;
-      let holder = null;
-      const escFull = (e) => { if (e.key === 'Escape') { e.stopImmediatePropagation(); e.preventDefault(); setFull(false); } };
-      const setFull = (on) => {
-        if (on === full) return;
-        full = on;
-        if (on) {
-          holder = document.createComment('team view');
-          teamBox.parentNode.insertBefore(holder, teamBox);
-          const wrap = document.createElement('div');
-          wrap.className = 'tt-fullwrap';
-          wrap.setAttribute('role', 'dialog');
-          wrap.setAttribute('aria-label', `${a.name}'s team`);
-          document.body.appendChild(wrap);
-          wrap.appendChild(teamBox);
-          teamBox.classList.add('tt-full');
-          window.addEventListener('keydown', escFull, true);
-        } else {
-          const wrap = teamBox.parentNode;
-          holder.parentNode.insertBefore(teamBox, holder);
-          holder.remove();
-          wrap.remove();
-          teamBox.classList.remove('tt-full');
-          window.removeEventListener('keydown', escFull, true);
-        }
-        render();
-        if (!on) teamBox.scrollIntoView({ block: 'nearest' });
-      };
-
-      // Team map, left to right like a wireframe: this agent -> the people under them (one row each) -> those people's teams.
-      const cls = (x) => `lv-${x.level}${x.sales ? ' sold' : ''}${x.status !== 'active' ? ' off' : ''}`;
-      const tipOf = (x) => `${x.name} · ${kindName(x.level)}${x.district ? ` · ${x.district}` : ''}${x.sales ? ` · sales ${money(x.sales)}` : ' · no sales yet'}${got(x) ? ` · ${first} got ${money(got(x))}` : ''}`;
-      const findText = (x) => `${x.name} ${x.agent_code} ${x.phone || ''} ${x.email || ''} ${x.city || ''} ${x.district || ''}`.toLowerCase();
-      const rootCard = () => `<button type="button" class="wf-card root lv-${a.level}" data-tt="${a.id}" aria-pressed="false">
-          <span class="avatar lv-${a.level}">${esc(TN.initials(a.name))}</span>
-          <span class="wf-id"><b>${esc(a.name)}</b>${distTag(a)}
-            <small>Team sales ${money(totals.sales)}</small><small class="ok">From team ${money(a.stats.team_earned)}</small></span></button>`;
-      const subCard = (x) => {
-        const n = (kids.get(x.id) || []).length;
-        return `<button type="button" class="wf-card ${cls(x)}" data-tt="${x.id}" aria-pressed="false" title="${esc(tipOf(x))}">
-          <span class="avatar lv-${x.level}">${esc(TN.initials(x.name))}</span>
-          <span class="wf-id"><b>${esc(x.name)}</b>${distTag(x)}
-            <small>${x.sales ? `Sales ${money(x.sales)}` : 'No sales yet'}</small>${got(x) ? `<small class="ok">${first} got ${money(got(x))}</small>` : ''}</span>
-          ${n ? `<span class="wf-n" title="${n} in ${esc(x.name.split(' ')[0])}'s team">${n}</span>` : ''}
-          ${x.status !== 'active' ? `<span class="wf-st">${esc(STATUS[x.status] || x.status)}</span>` : ''}</button>`;
-      };
-      const kidPill = (x) => `<button type="button" class="wf-kid ${cls(x)}" data-tt="${x.id}" aria-pressed="false" title="${esc(tipOf(x))}">
-          <span class="avatar">${esc(TN.initials(x.name))}</span>
-          <span class="wf-kid-id"><b>${esc(x.name)}</b><small>${icon('pin', 'sm')}${x.district ? esc(x.district) : 'No district'}${x.sales ? ` &middot; ${money(x.sales)}` : ''}</small></span></button>`;
-      const mapView = () => {
-        const d1 = kids.get(a.id) || [];
-        return `<div class="wf-scroll"><div class="wf">
-          <div class="wf-root">${rootCard()}</div>
-          <div class="wf-branches">${d1.map((c) => {
-            const gk = kids.get(c.id) || [];
-            return `<div class="wf-row">${subCard(c)}${gk.length ? `<div class="wf-kids">${gk.map(kidPill).join('')}</div>` : ''}</div>`;
-          }).join('')}</div></div></div>`;
-      };
-
-      const list = () => {
-        const sumOf = (f) => below.reduce((s, { a: x }) => s + f(x), 0);
-        return `<div class="table-wrap"><table class="t tt-table"><thead><tr><th>Agent</th><th class="num">Orders</th><th class="num">Sales</th>
-            <th class="num">Earned</th><th class="num">To leaders</th><th class="num">${first} got</th><th class="num">Balance</th></tr></thead><tbody>
-          ${below.map(({ a: x, depth }) => `<tr class="tt-row d${depth} lv-${x.level}" data-tt="${x.id}" tabindex="0">
-            <td><div class="tt-who">${depth > 1 ? '<span class="tt-branch" aria-hidden="true"></span>' : ''}<span class="avatar">${esc(TN.initials(x.name))}</span>
-              <span style="min-width:0"><b>${esc(x.name)}</b>${distTag(x)}<small class="muted">${kindName(x.level)} &middot; ${esc(x.agent_code)}${x.status !== 'active' ? ` ${TN.statusPill(x.status)}` : ''}</small></span></div></td>
-            <td class="num">${x.orders}</td><td class="num">${money(x.sales)}</td>
-            <td class="num" style="color:var(--ok);font-weight:700">${money(x.stats.earned)}</td>
-            <td class="num">${x.stats.gave_up ? money(x.stats.gave_up) : '<span class="muted">&mdash;</span>'}</td>
-            <td class="num">${got(x) ? `<b>${money(got(x))}</b>` : '<span class="muted">&mdash;</span>'}</td>
-            <td class="num"><b>${money(x.stats.balance)}</b></td></tr>`).join('')}</tbody>
-          <tfoot><tr><td><b>Whole team (${below.length})</b></td><td class="num"><b>${sumOf((x) => x.orders)}</b></td><td class="num"><b>${money(sumOf((x) => x.sales))}</b></td>
-            <td class="num"><b>${money(sumOf((x) => x.stats.earned))}</b></td><td class="num"><b>${money(sumOf((x) => x.stats.gave_up))}</b></td>
-            <td class="num"><b>${money(sumOf(got))}</b></td><td class="num"><b>${money(sumOf((x) => x.stats.balance))}</b></td></tr></tfoot></table></div>`;
-      };
-
-      const detail = () => {
-        if (!sel) return `<div class="tt-hint">${icon('user')}<span>Click anyone in the team to see their full details here.</span></div>`;
-        const x = byId.get(sel);
-        const up = uplineOf(x, byId);
-        const t = teamTotals(x.id, kids);
-        const box = (l, v, tone) => `<div class="tx-stat"><small>${l}</small><b class="tnum"${tone ? ` style="color:var(--${tone})"` : ''}>${v}</b></div>`;
-        const isRoot = x.id === a.id;
-        return `<div class="tt-detail lv-${x.level}">
-          <div class="tt-dhead"><span class="avatar xl">${esc(TN.initials(x.name))}</span>
-            <div class="tt-dname">${kindBadge(x.level, true)}<h3>${esc(x.name)}</h3>${distTag(x, 'lg')}
-              <div class="ap-meta"><span class="code-pill" style="font-size:12px;padding:3px 9px">${esc(x.agent_code)}</span>${TN.statusPill(x.status)}
-                <span>${icon('mail', 'sm')}${esc(x.email)}</span>${x.phone ? `<span>${icon('phone', 'sm')}${esc(x.phone)}</span>` : ''}${x.city ? `<span>${icon('pin', 'sm')}${esc(x.city)}</span>` : ''}
-                <span>${icon('calendar', 'sm')}Joined ${TN.fmtDate(x.created_at)}</span></div></div>
-            <div class="tt-dact">${isRoot ? '' : `<button type="button" class="btn sm brand" data-manage="${x.id}">${icon('user', 'sm')}Open full profile</button>`}
-              <button type="button" class="btn icon-btn sm ghost" data-tt-close aria-label="Close details">${icon('x', 'sm')}</button></div></div>
-          ${up.length ? `<div class="ap-upline"><span class="small muted">Reports to</span>${up.map((p) => `<button type="button" class="chip" data-tt="${p.id}">${esc(p.name)} <span class="count">${(KIND[p.level] || KIND[1]).hint}</span></button>`).join(`<span class="sep">${icon('chevronRight', 'sm')}</span>`)}
-            <span class="sep">${icon('chevronRight', 'sm')}</span><span class="chip here">${esc(x.name.split(' ')[0])}</span></div>` : ''}
-          <div class="tx-stats">
-            ${box('Orders', x.orders)}${box('Sales', money(x.sales))}${box('Earned', money(x.stats.earned), 'ok')}${box('Pending', money(x.stats.pending))}
-            ${box('Paid out', money(x.stats.paid))}${box('Balance', money(x.stats.balance))}${box('Gave to leaders', money(x.stats.gave_up))}
-            ${isRoot ? box('From team', money(x.stats.team_earned), 'ok') : box(`${first} got`, money(got(x)), 'brand')}
-            ${box('Team', x.team_limit ? `${x.team_size}/${x.team_limit}` : 'No team')}${t.people ? box('Team sales', money(t.sales)) : ''}
-          </div></div>`;
-      };
-
-      const render = () => {
-        const sellers = below.filter((x) => x.a.sales > 0).length;
-        teamBox.innerHTML = `<div class="tt-bar">
-            ${full ? `<h3 class="tt-fulltitle">${esc(a.name)}'s team</h3>` : ''}
-            <div class="tt-legend">
-              <span class="tt-count lv-${lvl}"><i></i>${esc(a.name.split(' ')[0])} &middot; ${kindName(lvl)}</span>
-              ${byDepth[0] ? `<span class="tt-count lv-${lvl + 1}"><i></i><b>${byDepth[0]}</b> ${KIND[lvl + 1].many}</span>` : ''}
-              ${byDepth[1] ? `<span class="tt-count lv-${lvl + 2}"><i></i><b>${byDepth[1]}</b> ${KIND[lvl + 2].many}</span>` : ''}
-              <span class="tt-count sold"><i></i><b>${sellers}</b> of ${below.length} have sales</span>
-            </div>
-            <div class="tt-switch" role="group" aria-label="Team view">
-              <button type="button" data-view="map" aria-pressed="${view === 'map'}">${icon('users', 'sm')}Map</button>
-              <button type="button" data-view="list" aria-pressed="${view === 'list'}">${icon('receipt', 'sm')}List</button></div>
-            <div class="wf-find"><div class="input-group">${icon('search', 'sm')}<input class="input" type="search" data-find value="${esc(q)}" placeholder="Find: name, code, phone or email" aria-label="Find someone in this team"></div>
-              <span class="wf-found" data-found aria-live="polite"></span></div>
-            ${teamDists.size ? `<label class="dist-filter sm">${icon('pin', 'sm')}<span class="sr-only">District</span><select data-dist aria-label="Show one district">
-              <option value="">All districts</option>${TN.DISTRICTS.filter((d) => teamDists.has(d)).map((d) => `<option value="${esc(d)}" ${dsel === d ? 'selected' : ''}>${esc(d)} (${teamDists.get(d)})</option>`).join('')}</select></label>` : ''}
-            <button type="button" class="tt-fullbtn" data-full aria-pressed="${full}">${icon(full ? 'shrink' : 'expand', 'sm')}<span>${full ? 'Exit full screen' : 'Full screen'}</span></button></div>
-          <div class="tt-view">${view === 'map' ? mapView() : list()}${full ? '' : `<div class="wf-fab"><button type="button" data-full>${icon('expand', 'sm')}Full screen</button></div>`}</div>
-          <div class="tt-dbox">${detail()}</div>`;
-        mark();
-      };
-      // Highlight the chosen person without redrawing; with Find or a district, ring the matches and fade the rest.
-      const matches = (x) => (!dsel || x.district === dsel) && (!q || findText(x).includes(q));
-      const mark = () => {
-        const filtering = !!(dsel || q);
-        $$('.tt-view [data-tt]', teamBox).forEach((el) => {
-          const on = Number(el.dataset.tt) === sel;
-          el.classList.toggle('sel', on);
-          if (el.tagName === 'BUTTON') el.setAttribute('aria-pressed', String(on));
-          const x = byId.get(Number(el.dataset.tt));
-          const hit = filtering && !!x && matches(x);
-          el.classList.toggle('dist-off', filtering && !!x && !hit);
-          el.classList.toggle('dist-on', hit);
-        });
-        const v = $('.tt-view', teamBox);
-        if (v) v.classList.toggle('dist-filtered', filtering);
-        const out = $('[data-found]', teamBox);
-        if (out) {
-          const n = below.filter(({ a: x }) => matches(x)).length;
-          out.textContent = filtering ? (n ? `${n} found` : 'Nobody found') : '';
-          out.classList.toggle('none', filtering && !n);
-        }
-      };
-      // Bring the first match into view (sideways in the map, and in the window).
-      const showFirst = () => {
-        const hit = $$('.tt-view .dist-on', teamBox).find((el) => Number(el.dataset.tt) !== a.id) || $('.tt-view .dist-on', teamBox);
-        if (!hit) return;
-        const sc = hit.closest('.wf-scroll');
-        if (sc) {
-          const hr = hit.getBoundingClientRect();
-          sc.scrollTo({ left: Math.max(0, sc.scrollLeft + hr.left - sc.getBoundingClientRect().left - 40), behavior: 'smooth' });
-        }
-        hit.scrollIntoView({ block: 'center', behavior: 'smooth' });
-      };
-      const select = (id) => {
-        sel = id;
-        mark();
-        const box = $('.tt-dbox', teamBox);
-        box.innerHTML = detail();
-        if (id) box.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-      };
-      teamBox.addEventListener('click', (e) => {
-        const mg = e.target.closest('[data-manage]');
-        // In full screen the team view is outside the profile window, so open the other profile from here.
-        if (mg) { if (full) { setFull(false); openOther(mg); } return; }
-        if (e.target.closest('[data-full]')) { setFull(!full); return; }
-        const v = e.target.closest('[data-view]');
-        if (v) { view = v.dataset.view; TN.store.set('teamView3', view); render(); return; }
-        if (e.target.closest('[data-tt-close]')) { select(null); return; }
-        const t = e.target.closest('[data-tt]');
-        if (t) select(Number(t.dataset.tt));
+    });
+    // Find in a big team: a person who matches stays, with the leaders above them.
+    if ($('#tq', m.el)) {
+      $('#tq', m.el).addEventListener('input', (e) => {
+        const q = e.target.value.trim().toLowerCase();
+        const items = $$('.ag-tree li', m.el);
+        for (const li of items) li.hidden = !!q && ![li, ...li.querySelectorAll('li')].some((x) => x.dataset.who.includes(q));
+        $('#tnone', m.el).hidden = !items.length || items.some((li) => !li.hidden);
       });
-      teamBox.addEventListener('change', (e) => {
-        if (!e.target.matches('[data-dist]')) return;
-        dsel = e.target.value;
-        mark();
-        showFirst();
-      });
-      const onFind = TN.debounce(() => { mark(); if (q) showFirst(); }, 150);
-      teamBox.addEventListener('input', (e) => { if (e.target.matches('[data-find]')) { q = e.target.value.trim().toLowerCase(); onFind(); } });
-      teamBox.addEventListener('keydown', (e) => {
-        // Enter in Find opens the first match's details.
-        if (e.target.matches('[data-find]') && e.key === 'Enter') {
-          e.preventDefault();
-          const first1 = below.find(({ a: x }) => matches(x));
-          if (q && first1) select(first1.a.id);
-          return;
-        }
-        const r = e.target.closest('tr[data-tt]');
-        if (r && e.target === r && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); r.click(); }
-      });
-      render();
     }
 
     // Account changes happen only in this separate Edit window. After saving, the profile reloads with fresh data.
     const reopen = async () => {
+      if (opts.box) { await onDone(); return; }
       const fresh = await api('/api/admin/agents');
       const me = fresh.find((x) => x.id === a.id);
       m.close();
@@ -2774,14 +2479,14 @@
       if ($('#linkA', e.el)) $('#linkA', e.el).onclick = (ev) => sendLink(a.id, ev.currentTarget);
       $('#delA', e.el).onclick = async () => {
         if (!(await TN.confirmBox(`Delete ${a.name}? This only works if they have no orders and no team. Otherwise, set the status to Suspended.`, { okText: 'Delete agent', danger: true }))) return;
-        try { await api(`/api/admin/agents/${a.id}`, { method: 'DELETE' }); toast('Agent deleted'); e.close(); m.close(); }
+        try { await api(`/api/admin/agents/${a.id}`, { method: 'DELETE' }); toast('Agent deleted'); e.close(); m.close(); if (opts.box) onDone(); }
         catch (ex) { toast(ex.message, 'error'); }
       };
     };
     $('#editA', m.el).onclick = openEdit;
     api(`/api/admin/agents/${a.id}/history`).then((h) => { $('#apLog', m.el).innerHTML = applicants.historyHtml(h); }, (ex) => { $('#apLog', m.el).textContent = ex.message; });
-    $$('[data-edit]', m.el).forEach((b) => { b.onclick = openEdit; });
-    $('#payBtn', m.el).onclick = () => payoutForm(a.id, () => { m.close(); });
+    if ($('#okA', m.el)) $('#okA', m.el).onclick = () => approveAgent(a, all, reopen);
+    $('#payBtn', m.el).onclick = () => payoutForm(a.id, () => { m.close(); if (opts.box) onDone(); });
     $('#sendA', m.el).onclick = () => sendForm(a);
     if ($('#msgA', m.el)) $('#msgA', m.el).onclick = () => { m.close(); openStoreChat(a.id); };
 
@@ -2790,25 +2495,21 @@
     function renderOv() {
       const s = ($('#oq', m.el).value || '').toLowerCase();
       const list = rows.filter((r) => !s || `${r.product_name} ${r.name}`.toLowerCase().includes(s));
-      $('#ovs', m.el).innerHTML = `<div class="table-wrap"><table class="t" style="min-width:860px"><thead><tr><th>Product &middot; plan</th><th class="num">Cost</th><th class="num">Normal</th>
-        <th>Special price</th><th>Commission rule</th><th class="num">Agent gets</th><th class="num">You keep</th><th></th></tr></thead><tbody>
-        ${list.map((r) => {
-          const o = r.override || {};
-          return `<tr data-pid="${r.id}" style="${r.active ? '' : 'opacity:.55'}"><td><b>${esc(r.product_name)}</b><div class="small muted">${esc(r.name)}</div>${r.override ? '<span class="badge brand">Custom</span>' : ''}</td>
-          <td class="num">${r.cost_known ? money(r.cost_price) : '<span class="muted">Not added</span>'}</td>
-          <td class="num">${money(r.base_price)}<div class="small muted">${money(r.base_commission)} comm.</div></td>
-          <td><input class="input" data-f="price" type="number" min="1" placeholder="${r.base_price}" value="${o.price == null ? '' : o.price}" style="height:36px;width:120px"></td>
-          <td><div class="row" style="gap:6px"><select class="select" data-f="ctype" style="height:36px;width:118px;font-size:13px">
-              <option value="" ${!o.commission_type ? 'selected' : ''}>Default</option><option value="percent" ${o.commission_type === 'percent' ? 'selected' : ''}>Percent %</option><option value="fixed" ${o.commission_type === 'fixed' ? 'selected' : ''}>Fixed</option></select>
-            <input class="input" data-f="cval" type="number" min="0" step="0.5" value="${o.commission_value == null ? '' : o.commission_value}" style="height:36px;width:92px" ${o.commission_type ? '' : 'disabled'}></div></td>
-          <td class="num" data-out="comm"><b style="color:var(--ok)">${money(r.commission)}</b></td>
-          <td class="num" data-out="profit"><b>${money(r.profit)}</b></td>
-          <td class="num"><div class="row" style="gap:4px;justify-content:flex-end"><button class="btn sm primary" data-save>Save</button>${r.override ? `<button class="btn icon-btn sm ghost" data-reset title="Remove custom rule" aria-label="Remove custom rule">${icon('refresh', 'sm')}</button>` : ''}</div></td></tr>`;
-        }).join('')}</tbody></table></div>`;
+      $('#ovs', m.el).innerHTML = list.length ? `<div class="op-list">${list.map((r) => {
+        const o = r.override || {};
+        return `<div class="op" data-pid="${r.id}" style="${r.active ? '' : 'opacity:.6'}">
+          <div class="op-top"><span class="ag-who"><b>${esc(r.product_name)}</b><small>${esc(r.name)}</small></span>${r.override ? '<span class="badge brand">Own rule</span>' : ''}
+            <span class="ag-n"><small>Normal price</small>${money(r.base_price)}</span><span class="ag-n"><small>Your cost</small>${r.cost_known ? money(r.cost_price) : '<span class="muted">Not added</span>'}</span></div>
+          <div class="op-in"><label><small>Special price</small><input class="input" data-f="price" type="number" min="1" placeholder="${r.base_price}" value="${o.price == null ? '' : o.price}"></label>
+            <label><small>Commission</small><select class="select" data-f="ctype"><option value="" ${!o.commission_type ? 'selected' : ''}>Default</option><option value="percent" ${o.commission_type === 'percent' ? 'selected' : ''}>Percent %</option><option value="fixed" ${o.commission_type === 'fixed' ? 'selected' : ''}>Fixed</option></select></label>
+            <label><small>Amount</small><input class="input" data-f="cval" type="number" min="0" step="0.5" value="${o.commission_value == null ? '' : o.commission_value}" ${o.commission_type ? '' : 'disabled'}></label>
+            <span><small>Agent gets</small><span data-out="comm"><b style="color:var(--ok)">${money(r.commission)}</b></span></span><span><small>You keep</small><span data-out="profit"><b>${money(r.profit)}</b></span></span>
+            <span class="op-act"><button type="button" class="btn sm primary" data-save>Save</button>${r.override ? `<button type="button" class="btn icon-btn sm ghost" data-reset title="Remove this rule" aria-label="Remove this rule">${icon('refresh', 'sm')}</button>` : ''}</span></div></div>`;
+      }).join('')}</div>` : '<p class="ag-none">No product found.</p>';
     }
     const ovBox = $('#ovs', m.el);
     ovBox.addEventListener('input', (e) => {
-      const tr = e.target.closest('tr[data-pid]');
+      const tr = e.target.closest('[data-pid]');
       if (!tr) return;
       const r = rows.find((x) => x.id === Number(tr.dataset.pid));
       const ctype = tr.querySelector('[data-f=ctype]').value;
@@ -2822,7 +2523,7 @@
     });
     ovBox.addEventListener('change', (e) => { if (e.target.matches('[data-f=ctype]')) e.target.dispatchEvent(new Event('input', { bubbles: true })); });
     ovBox.addEventListener('click', async (e) => {
-      const tr = e.target.closest('tr[data-pid]');
+      const tr = e.target.closest('[data-pid]');
       if (!tr) return;
       const pid = tr.dataset.pid;
       if (e.target.closest('[data-save]')) {

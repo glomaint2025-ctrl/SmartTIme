@@ -45,7 +45,9 @@
   document.title = `${p.name} | ${settings.store_name}`;
   const isWeb = p.type === 'website';
   const firstOpen = p.plans.find(TN.canBuy) || p.plans.find((pl) => pl.billing === 'ask') || p.plans[0];
-  let plan = firstOpen;
+  // An agent's link can name the plan (?plan=ID).
+  const asked = p.plans.find((pl) => pl.id === Number(new URLSearchParams(location.search).get('plan')));
+  let plan = asked && (TN.canBuy(asked) || asked.billing === 'ask') ? asked : firstOpen;
   let qty = 1;
 
   // Gallery: video first (if any), then photos. With nothing uploaded, show the category tile.

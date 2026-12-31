@@ -2240,11 +2240,12 @@ route('DELETE', '/api/admin/categories/:id', { role: 'admin' }, async ({ params,
 
 // ---------------------------------------------------------------- admin: orders
 route('GET', '/api/admin/orders', { role: 'admin' }, async ({ query }) => {
-  // Optional filters done here: status, and a date range (from/to as YYYY-MM-DD) so old orders can be found too.
+  // Optional filters done here: status, agent (an id), and a date range (from/to as YYYY-MM-DD) so old orders can be found too.
   const conds = [];
   const args = [];
   const status = query.get('status');
   if (status) { conds.push('o.status = ?'); args.push(status); }
+  if (/^\d{1,9}$/.test(query.get('agent') || '')) { conds.push('o.agent_id = ?'); args.push(Number(query.get('agent'))); }
   const day = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(String(v || '')) ? String(v) : '');
   if (day(query.get('from'))) { conds.push('substr(o.created_at, 1, 10) >= ?'); args.push(day(query.get('from'))); }
   if (day(query.get('to'))) { conds.push('substr(o.created_at, 1, 10) <= ?'); args.push(day(query.get('to'))); }
