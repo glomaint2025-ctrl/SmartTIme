@@ -2569,14 +2569,14 @@ html:is([lang="si"], [lang="ta"]) :is(h1, h2, h3, h4) { line-height: 1.35; }
 .nav-drop a[aria-current] { background: var(--surface-2); color: var(--brand); } .nav-drop a:focus-visible { outline: 2px solid var(--brand); outline-offset: -2px; }
 .nav-drop .badge { height: 18px; margin-left: auto; padding: 0 6px; font-size: 10.5px; background: var(--brand); color: var(--brand-ink); }
 @media (min-width: 1024px) { .top-nav-wrap { position: relative; z-index: 25; } .nav-drop { position: absolute; top: calc(100% + 10px); left: 0; min-width: 210px; border: 1px solid var(--line-2); border-radius: 14px; background: var(--surface); box-shadow: 0 18px 40px rgba(0, 0, 0, .35); } .nav-group:last-child .nav-drop { left: auto; right: 0; } }
-.side-sec { display: flex; flex-direction: column; gap: 2px; margin-top: 12px; }
-.side-label { padding: 0 12px 4px; font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--ink-3); opacity: .75; }
+.side-sec { display: flex; flex-direction: column; gap: 1px; margin-top: 6px; }
+.side-label { padding: 0 10px 2px; font-size: 10px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--ink-3); opacity: .75; }
 @media (min-width: 1024px) {
-  .admin-app .main { padding-left: 248px; }
-  .admin-app .topbar { margin-left: -248px; }
-  .admin-app .top-nav-wrap { position: fixed; top: 70px; left: 0; bottom: 0; width: 248px; z-index: 25; justify-content: flex-start; align-items: stretch; padding: 14px 12px 24px; border-bottom: 0; border-right: 1px solid var(--line); background: #071323; overflow-y: auto; }
-  .admin-app .top-nav { display: flex; flex-direction: column; align-items: stretch; justify-content: flex-start; gap: 2px; padding: 0; border: 0; border-radius: 0; background: none; box-shadow: none; width: 100%; }
-  .admin-app .top-nav-link { width: 100%; justify-content: flex-start; height: 36px; padding: 0 12px; border-radius: 10px; font-size: 13.5px; gap: 10px; }
+  .admin-app .main { padding-left: 236px; }
+  .admin-app .topbar { margin-left: -236px; }
+  .admin-app .top-nav-wrap { position: fixed; top: 70px; left: 0; bottom: 0; width: 236px; z-index: 25; justify-content: flex-start; align-items: stretch; padding: 10px 10px 14px; border-bottom: 0; border-right: 1px solid var(--line); background: #071323; overflow-y: auto; scrollbar-width: thin; }
+  .admin-app .top-nav { display: flex; flex-direction: column; align-items: stretch; justify-content: flex-start; gap: 1px; padding: 0; border: 0; border-radius: 0; background: none; box-shadow: none; width: 100%; }
+  .admin-app .top-nav-link { width: 100%; justify-content: flex-start; height: 29px; padding: 0 10px; border-radius: 8px; font-size: 13px; gap: 9px; }
   .admin-app .top-nav-link .badge { margin-left: auto; }
 }
 @media (max-width: 1023px) { .nav-group > .top-nav-link { width: 100%; } .nav-group > .top-nav-link > .badge:not([hidden]) + .icon { margin-left: 0; } .nav-group > .top-nav-link > .icon:last-child { margin-left: auto; } .nav-drop { padding: 2px 0 6px 26px; } .nav-drop a { min-height: 48px; font-size: 16px; } }
