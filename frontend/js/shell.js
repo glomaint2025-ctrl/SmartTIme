@@ -71,10 +71,10 @@
     // The lists of pages in the menu: one is open at a time.
     const openDrop = (btn) => $$('.nav-group > button').forEach((b) => { const on = b === btn; b.setAttribute('aria-expanded', String(on)); b.nextElementSibling.hidden = !on; });
     $$('.nav-group > button').forEach((b) => { b.onclick = () => openDrop(b.getAttribute('aria-expanded') === 'true' ? null : b); });
-    document.addEventListener('click', (e) => { if (e.target.closest('.nav-drop a') || !e.target.closest('.nav-group')) openDrop(null); });
+    document.addEventListener('click', (e) => { if ((!isAdmin || narrow.matches) && (e.target.closest('.nav-drop a') || !e.target.closest('.nav-group'))) openDrop(null); });
     document.addEventListener('keydown', (e) => {
       const b = e.key === 'Escape' && $('.nav-group > button[aria-expanded="true"]');
-      if (b) { openDrop(null); if (!narrow.matches) b.focus(); }
+      if (b && (!isAdmin || narrow.matches)) { openDrop(null); if (!narrow.matches) b.focus(); }
     });
     const setNav = (open) => {
       navWrap.classList.toggle('open', open);
@@ -215,6 +215,7 @@
       const group = groupOf(item.key);
       $$('[data-nav]').forEach((el) => el.classList.toggle('active', el.dataset.nav === (group.tabs || [group])[0].key));
       $$('[data-page]').forEach((el) => { if (el.dataset.page === item.key) el.setAttribute('aria-current', 'page'); else el.removeAttribute('aria-current'); });
+      if (isAdmin && !narrow.matches && group && group.tabs) openDrop($(`button[data-nav="${group.tabs[0].key}"]`));
       $('#pageTitle').textContent = item.title || item.label;
       $('#topActions').innerHTML = '';
       closePops();
