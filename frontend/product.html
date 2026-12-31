@@ -27,11 +27,13 @@
 <div class="sticky-buy" id="stickyBuy"></div>
 
 <script src="/js/common.js"></script>
+<script src="/js/offer.js"></script>
 <script>
 (async () => {
   const { esc, icon, $, $$, money } = TN;
-  const { settings, user } = await TN.mountStore('product');
   const id = Number(new URLSearchParams(location.search).get('id'));
+  if (await TN.offerPage(id, Number(new URLSearchParams(location.search).get('plan')))) return; // an agent's link has its own page
+  const { settings, user } = await TN.mountStore('product');
   let data;
   try {
     const q = TN.refQuery();

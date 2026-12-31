@@ -313,6 +313,7 @@
     try {
       const a = await api(`/api/ref/${encodeURIComponent(code)}`);
       store.set('ref', { code: a.code, name: a.name, at: Date.now() });
+      return a;
     } catch { /* unknown code: ignore */ }
   }
   function clearRef() { store.del('ref'); }
@@ -745,7 +746,7 @@
 
   const TN = {
     icon, esc, $, $$, money, num, initials, fmtDate, timeAgo, store, debounce, api, toast, modal, confirmBox, setBusy, copyText,
-    toggleTheme, applyTheme, applyPalette, getRef, clearRef, refQuery, Buying, buyNow, loadSettings, loadMe, loadProducts, loadCategories, inMyLanguage, media, productCard,
+    toggleTheme, applyTheme, applyPalette, getRef, captureRef, clearRef, refQuery, Buying, buyNow, loadSettings, loadMe, loadProducts, loadCategories, inMyLanguage, media, productCard,
     skeletonCards, discountPct, stockNote, productUrl, mountStore, robot, agreeBox, orderLines, orderTotals, barChart, lastNDays,
     statusPill, STATUS_LABEL, DISTRICTS, chatHtml, videoEmbed, maxQty, LEVEL_NAME, TYPE_LABEL, TYPE_ICON, rememberOrder, myOrders, resizeImage, isVideo, materialPic,
     perMonth, planMonths, isLength, canBuy, ASK_PRICE, setupNote,

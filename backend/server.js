@@ -518,7 +518,7 @@ route('GET', '/api/products/:id', async ({ params, query, user }) => {
 route('GET', '/api/ref/:code', async ({ params }) => {
   const a = await getAgentByCode(params.code);
   if (!a) throw new HttpError(404, 'Agent code not found');
-  return { name: a.name, code: a.agent_code };
+  return { name: a.name, code: a.agent_code, district: a.district || '' };
 });
 
 // The people at the office a customer can choose at the checkout: names only, never their email.

@@ -147,6 +147,13 @@
     const storeUrl = refLink();
     const inviteUrl = `${location.origin}/register?role=${(user.level || 1) + 1}&code=${encodeURIComponent(user.agent_code)}`;
 
+    // One link in one row: what it is for, the link (press to copy) and WhatsApp.
+    const linkRow = (x) => `<section class="ov-link">
+          <div class="ov-link-t"><span class="ov-link-i ${x.team ? 'team' : ''}">${icon(x.ic)}</span><div><h3>${esc(x.title)}</h3><p>${x.text}</p></div></div>
+          <button type="button" class="ov-link-u" data-copy="${esc(x.url)}"><code>${esc(x.url.replace(/^https?:\/\//, ''))}</code><span>${icon('copy', 'sm')}Copy</span></button>
+          <a class="btn share-wa" target="_blank" rel="noopener" href="${esc(waLink(x.message))}">${icon('whatsapp', 'sm')}WhatsApp</a>
+        </section>`;
+
     view.innerHTML = `
       <header class="agent-overview-head">
         <div><h2>Agent Dashboard</h2><p>Track your sales and earnings</p></div>
@@ -155,25 +162,9 @@
       ${canHaveTeam ? `<div class="row wrap-row agent-quick-actions" style="gap:8px;margin-bottom:14px">
         <button type="button" class="btn sm ghost" id="ovAddMem">${icon('plus', 'sm')}Add ${esc(UNDER)}</button>
       </div>` : ''}
-      <div class="share-grid" style="margin-bottom:14px">
-        <section class="card share-card">
-          <div class="card-title"><h3>${icon('link', 'sm')}Customer Referral Link</h3><span class="badge ok">30-day tracking</span></div>
-          <p class="small muted" style="margin:0 0 10px">Share this link with customers. Orders placed through it are credited to you automatically.</p>
-          <div class="share-link-box"><code>${esc(storeUrl)}</code></div>
-          <div class="share-acts">
-            <button type="button" class="btn sm primary" data-copy="${esc(storeUrl)}">${icon('copy', 'sm')}Copy link</button>
-            <a class="btn sm share-wa" target="_blank" rel="noopener" href="${esc(waLink(`Software, websites and digital tools at ${settings.store_name}: ${storeUrl}`))}">${icon('whatsapp', 'sm')}WhatsApp</a>
-          </div>
-        </section>
-        ${canHaveTeam ? `<section class="card share-card">
-          <div class="card-title"><h3>${icon('users', 'sm')}Invite a ${esc(UNDER)}</h3><span class="badge brand">Code: ${esc(user.agent_code)}</span></div>
-          <p class="small muted" style="margin:0 0 10px">Share this registration link to add someone to your team. Your code is pre-filled automatically.</p>
-          <div class="share-link-box"><code>${esc(inviteUrl)}</code></div>
-          <div class="share-acts">
-            <button type="button" class="btn sm primary" data-copy="${esc(inviteUrl)}">${icon('copy', 'sm')}Copy invite</button>
-            <a class="btn sm share-wa" target="_blank" rel="noopener" href="${esc(waLink(`Join my team as a ${UNDER} at ${settings.store_name}! Register here: ${inviteUrl}`))}">${icon('whatsapp', 'sm')}WhatsApp</a>
-          </div>
-        </section>` : ''}
+      <div class="ov-links">
+        ${linkRow({ ic: 'bag', title: 'Share with customers', text: 'Every order from this link is yours, for 30 days.', url: storeUrl, message: `Software, websites and digital tools at ${settings.store_name}: ${storeUrl}` })}
+        ${canHaveTeam ? linkRow({ ic: 'users', team: true, title: `Invite a ${UNDER}`, text: 'They sign up here and join your team.', url: inviteUrl, message: `Join my team as a ${UNDER} at ${settings.store_name}! Register here: ${inviteUrl}` }) : ''}
       </div>
       <div class="stats agent-metrics">
         ${TN.statCard({ label: 'Total sales', value: money(s.delivered_sales), sub: `${s.delivered_orders} delivered order${s.delivered_orders === 1 ? '' : 's'}`, ic: 'bag', tone: 'info' })}

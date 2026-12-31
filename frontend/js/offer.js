@@ -1,0 +1,118 @@
+/* The page a customer sees from an agent's product link (/product?id=1&ref=CODE): who sent it, the product, the price and one button.
+   No menu and no other products. Without an agent code in the link, product.html shows the usual page. */
+TN.offerPage = async (id, asked) => {
+  'use strict';
+  const { esc, icon, $, $$, money } = TN;
+  const code = new URLSearchParams(location.search).get('ref') || '';
+  if (!code) return false;
+  // Asked for together. Without the settings the page still works, as on the other store pages.
+  const [agent, product, set] = await Promise.all([
+    TN.captureRef(),
+    TN.api(`/api/products/${id}?ref=${encodeURIComponent(code)}`).catch(() => null),
+    TN.loadSettings().catch(() => null),
+  ]);
+  if (!agent || !product) return false;
+  const s = set || { store_name: 'SmartTime' };
+  const p = TN.inMyLanguage(product.product);
+  const isWeb = p.type === 'website';
+  const open = (pl) => TN.canBuy(pl) || pl.billing === 'ask';
+  let plan = p.plans.find((pl) => pl.id === asked && open(pl)) || p.plans.find(TN.canBuy) || p.plans.find(open) || p.plans[0];
+  let qty = 1;
+  document.title = `${p.name} | ${s.store_name}`;
+
+  const wa = (text) => (s.whatsapp ? `https://wa.me/${s.whatsapp}?text=${encodeURIComponent(`${text} (agent ${agent.code})`)}` : '');
+  const askUrl = wa(`Hi, I have a question about ${p.name}`);
+  const phone = s.hotline || s.contact_phone;
+  const priceUrl = wa(`Hi, what is the price of ${p.name}?`) || (phone ? `tel:${phone.replace(/[^\d+]/g, '')}` : '');
+
+  const isLink = (u) => /^https:\/\/(www\.|m\.)?(youtube\.com|youtu\.be|vimeo\.com)\//i.test(u);
+  const video = p.video || p.images.find(isLink);
+  const pics = [video && TN.videoEmbed(video, p.name), ...p.images.filter((u) => !isLink(u)).map((u) => `<img src="${esc(u)}" alt="${esc(p.name)}">`)].filter(Boolean);
+
+  const planRow = (pl) => {
+    const ask = pl.billing === 'ask';
+    const off = pl.compare_price ? Math.round((1 - pl.price / pl.compare_price) * 100) : 0;
+    return `<label class="plan-row-opt ${open(pl) ? '' : 'sold'}"><input type="radio" name="plan" value="${pl.id}" ${pl === plan ? 'checked' : ''} ${open(pl) ? '' : 'disabled'}>
+      <span class="pr-name"><b>${esc(pl.name)}</b>${off > 0 ? `<small class="pr-off">Save ${off}%</small>` : ''}${open(pl) ? '' : '<small class="stock-note out">Sold out</small>'}</span>
+      <span class="pr-price"><b>${ask ? TN.ASK_PRICE : money(pl.price)}</b>${TN.perMonth(pl)}</span></label>`;
+  };
+  const delivery = p.delivery_mode === 'auto'
+    ? `<b>${esc(p.delivery_time || 'Right after payment is confirmed')}</b>: your ${p.type === 'digital' ? 'download link' : 'key / activation details'} appears on your order page.`
+    : `<b>${esc(p.delivery_time || 'We will contact you')}</b>. We start when your payment is confirmed.`;
+  const step = (title, text) => `<li><h3>${title}</h3><p>${text}</p></li>`;
+  const acts = (where) => `<div class="of-acts ${where}">${askUrl ? `<a class="btn ghost of-ask" href="${esc(askUrl)}" target="_blank" rel="noopener" aria-label="Ask a question on WhatsApp">${icon('whatsapp')}<span>WhatsApp</span></a>` : ''}
+    <button type="button" class="btn lg of-go"></button></div>`;
+
+  document.body.className = 'store-page offer';
+  document.body.querySelectorAll('.sticky-buy').forEach((x) => x.remove());
+  const main = $('main');
+  main.className = 'of';
+  main.innerHTML = `
+    <div class="of-top"><div class="of-in">
+      <div class="of-bar"><span class="logo" role="img" aria-label="SmartTime"><span class="gn"><i class="gn-mark"></i><span class="gn-word">SmartTime</span></span></span>${window.I18N ? I18N.menu() : ''}</div>
+      <div class="of-from"><span class="of-av" aria-hidden="true">${esc(TN.initials(agent.name))}</span>
+        <div><h1>${esc(agent.name)} sent you this</h1><p>${agent.district ? `SmartTime agent in ${esc(agent.district)}` : 'SmartTime agent'}</p></div></div>
+    </div></div>
+    <div class="of-in of-body">
+      <article class="of-card">
+        <div class="of-pics" ${pics.length > 1 ? `tabindex="0" role="group" aria-label="Photos"` : ''}>${pics.length ? pics.map((x) => `<div>${x}</div>`).join('') : `<div>${TN.media(p)}</div>`}</div>
+        <div class="of-info">
+          <h2>${esc(p.name)}</h2>
+          ${p.tagline ? `<p class="of-tag">${esc(p.tagline)}</p>` : ''}
+          <div class="of-price"><strong id="ofPrice"></strong><s id="ofWas"></s><span id="ofPer"></span></div>
+          <p class="of-setup" id="ofSetup"></p>
+          ${p.plans.length > 1 ? `<div class="pdp-plans" role="radiogroup" aria-label="${p.plans.every((x) => TN.isLength(x.name)) ? 'How long do you need it?' : 'Choose a plan'}">${p.plans.map(planRow).join('')}</div>` : ''}
+          ${isWeb ? '' : `<div class="pdp-qty" id="ofQty"><span>Quantity</span><div class="qty lg"><button type="button" data-q="-1" aria-label="Decrease">${icon('minus', 'sm')}</button><span></span><button type="button" data-q="1" aria-label="Increase">${icon('plus', 'sm')}</button></div></div>`}
+          <p class="of-note" id="ofNote"></p>
+          ${acts('here')}
+        </div>
+      </article>
+      <div class="of-more">
+        <div>
+          ${p.features.length ? `<section><h2>What you get</h2><ul class="pdp-perks">${p.features.map((f) => `<li>${icon('check', 'sm')}<span>${esc(f)}</span></li>`).join('')}</ul></section>` : ''}
+          ${p.description ? `<section><h2>About ${esc(p.name)}</h2><p class="pdp-detail-copy">${esc(p.description)}</p></section>` : ''}
+          ${p.specs.length ? `<section><h2>Details</h2><table class="spec-table">${p.specs.map((x) => `<tr><td>${esc(x.k)}</td><td>${esc(x.v)}</td></tr>`).join('')}</table></section>` : ''}
+        </div>
+        <section><h2>What happens next</h2><ol class="of-steps">
+          ${step('Order here', 'No account or sign in needed to buy.')}${step('Make the payment', 'Pay by bank transfer and upload the slip.')}${step(isWeb ? 'We build your website' : 'You get your product', delivery)}</ol>
+          ${p.requirements_prompt ? `<h2>What we ask at checkout</h2><p class="pdp-detail-copy">${esc(p.requirements_prompt)}</p>` : ''}</section>
+      </div>
+      <footer class="of-foot"><a href="/terms">Terms</a><a href="/privacy">Privacy Policy</a><a href="/track">My orders</a>${phone ? `<a href="tel:${esc(phone.replace(/[^\d+]/g, ''))}">${esc(phone)}</a>` : ''}</footer>
+    </div>${acts('stick')}`;
+
+  function refresh() {
+    const ask = plan.billing === 'ask';
+    const max = TN.maxQty(p, plan);
+    const sold = !ask && max <= 0;
+    const every = ['month', 'year'].includes(plan.billing) ? plan.billing : '';
+    qty = Math.max(1, Math.min(qty, max || 1));
+    const put = (sel, text) => { $(sel).textContent = text; $(sel).hidden = !text; };
+    put('#ofPrice', ask ? TN.ASK_PRICE : money(plan.price));
+    put('#ofWas', plan.compare_price ? money(plan.compare_price) : '');
+    put('#ofPer', every && `every ${every}`);
+    put('#ofSetup', TN.setupNote(plan));
+    put('#ofNote', !every ? '' : plan.setup_fee ? `This order is ${money(plan.setup_fee + plan.price * qty)}: the setup fee and 1 ${every}. We never charge you automatically.`
+      : `This order pays for 1 ${every}. We never charge you automatically.`);
+    if (!isWeb) {
+      $('#ofQty').hidden = ask || max < 2;
+      $('#ofQty .qty span').textContent = qty;
+      $('#ofQty [data-q="-1"]').disabled = qty <= 1;
+      $('#ofQty [data-q="1"]').disabled = qty >= max;
+    }
+    $$('.of-go').forEach((b) => {
+      b.disabled = sold || (ask && !priceUrl);
+      b.innerHTML = `<span>${sold ? 'Sold out' : ask ? 'Ask for the price' : 'Order now'}</span>${sold ? '' : icon('arrowRight', 'sm')}`;
+    });
+  }
+  main.addEventListener('change', (e) => { if (e.target.name === 'plan') { plan = p.plans.find((x) => x.id === Number(e.target.value)); refresh(); } });
+  main.addEventListener('click', (e) => {
+    const q = e.target.closest('[data-q]');
+    if (q) { qty += Number(q.dataset.q); refresh(); return; }
+    if (!e.target.closest('.of-go')) return;
+    if (plan.billing !== 'ask') TN.buyNow(plan.id, qty);
+    else if (s.whatsapp) window.open(priceUrl, '_blank', 'noopener');
+    else location.href = priceUrl;
+  });
+  refresh();
+  return true;
+};
