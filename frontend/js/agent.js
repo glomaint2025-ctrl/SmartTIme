@@ -415,215 +415,87 @@
   }
 
   // ------------------------------------------------------------ team
-  // The person's district under their name (set by the admin).
-  const distTag = (m, cls = '') => `<span class="dist-tag ${cls}">${icon('pin', 'sm')}${m.district ? esc(m.district) : '<i>No district</i>'}</span>`;
+  // Everyone under this agent. A leader opens to show their Sales Partners; a person opens with their details, call and WhatsApp.
   async function team(view) {
     const t = await api('/api/agent/team');
-    const pct = Math.round((t.used / Math.max(1, t.limit)) * 100);
     const direct = t.members.filter((m) => m.depth === 1);
-    const deeper = t.members.filter((m) => m.depth === 2);
-    const earnedFromTeam = t.members.reduce((s, m) => s + m.my_earned, 0);
-    const pendingFromTeam = t.members.reduce((s, m) => s + m.my_pending, 0);
-    const exampleBase = 1000;
-    // Team view: a Map (left to right: you -> your people -> their people) or a List, with a Find box, a district
-    // filter and full screen. Clicking someone shows their details (and WhatsApp) under the view.
-    const kidsOf = (id) => (id === 'me' ? direct : deeper.filter((d) => d.parent_id === id));
+    const kidsOf = (id) => t.members.filter((m) => m.depth === 2 && m.parent_id === id);
     const byId = new Map(t.members.map((m) => [m.id, m]));
-    const me = { name: user.name, level: t.level, district: user.district || '', agent_code: user.agent_code, status: 'active' };
-    const teamSales = t.members.reduce((s, m) => s + m.sales, 0);
-    let tview = TN.store.get('myTeamView3') === 'list' ? 'list' : 'map';
-    let sel = null;
-    let dsel = '';
+    const sum = (k) => t.members.reduce((n, m) => n + m[k], 0);
+    const firstName = (x) => esc(x.name.split(' ')[0]);
+    const opened = new Set(direct.filter((x) => kidsOf(x.id).length).slice(0, 1).map((x) => x.id));
     let q = '';
-    let full = false;
-    let holder = null;
-    const teamDists = new Map();
-    for (const x of t.members) if (x.district) teamDists.set(x.district, (teamDists.get(x.district) || 0) + 1);
-    const tipOf = (x) => `${x.name} · ${LEVEL_NAME[x.level]}${x.district ? ` · ${x.district}` : ''}${x.sales ? ` · sales ${money(x.sales)}` : ' · no sales yet'}${x.my_earned ? ` · you got ${money(x.my_earned)}` : ''}`;
-    const cls = (x) => `lv-${x.level}${x.sales ? ' sold' : ''}${x.status !== 'active' ? ' off' : ''}`;
-    const findText = (x) => `${x.name} ${x.agent_code} ${x.phone || ''} ${x.city || ''} ${x.district || ''}`.toLowerCase();
-    const stLabel = (s) => (s === 'pending' ? 'Waiting approval' : TN.STATUS_LABEL[s] || s);
-    const waiting = t.members.filter((m) => m.status === 'pending' && m.depth === 1);
-
-    // Team map, left to right like a wireframe: you -> your people (one row each) -> their people on the same row.
-    const youCard = () => `<div class="wf-card root lv-${t.level}" data-root>
-        <span class="avatar lv-${t.level}">${esc(TN.initials(user.name))}</span>
-        <span class="wf-id"><b>${esc(user.name)} <span class="wf-you">You</span></b>${distTag(me)}
-          <small>Team sales ${money(teamSales)}</small><small class="ok">You earned ${money(earnedFromTeam)}</small></span></div>`;
-    const subCard = (x) => {
-      const n = kidsOf(x.id).length;
-      return `<button type="button" class="wf-card ${cls(x)}" data-tt="${x.id}" aria-pressed="false" title="${esc(tipOf(x))}">
+    const state = (x) => (x.status === 'pending' ? '<small class="tm-wait">Waiting approval</small>' : x.status !== 'active' ? `<small class="tm-off">${esc(TN.STATUS_LABEL[x.status] || x.status)}</small>` : '');
+    const row = (x, inTree) => {
+      const kids = inTree && x.depth === 1 ? kidsOf(x.id).length : 0;
+      const on = opened.has(x.id);
+      return `<button type="button" class="tm-row ${x.status !== 'active' ? 'off' : ''}" ${kids ? `data-toggle="${x.id}" aria-expanded="${on}"` : `data-who="${x.id}" aria-haspopup="dialog"`}>
         <span class="avatar lv-${x.level}">${esc(TN.initials(x.name))}</span>
-        <span class="wf-id"><b>${esc(x.name)}</b>${distTag(x)}
-          <small>${x.sales ? `Sales ${money(x.sales)}` : 'No sales yet'}</small>${x.my_earned ? `<small class="ok">You got ${money(x.my_earned)}</small>` : ''}</span>
-        ${n ? `<span class="wf-n" title="${n} in ${esc(x.name.split(' ')[0])}'s team">${n}</span>` : ''}
-        ${x.status !== 'active' ? `<span class="wf-st">${esc(stLabel(x.status))}</span>` : ''}</button>`;
+        <span class="ag-who"><b>${esc(x.name)}</b>${state(x) || `<small><span>${esc(x.district || 'No district')}</span>${kids ? `, <span>${kids === 1 ? '1 partner' : `${kids} partners`}</span>` : !inTree && x.parent_name ? `, <span>${esc(x.parent_name)}</span>` : ''}</small>`}</span>
+        ${x.sales ? `<span class="ag-n">${money(x.sales)}<small>sales</small></span>` : ''}${kids ? icon('chevronDown', 'sm') : ''}</button>`;
     };
-    const kidPill = (x) => `<button type="button" class="wf-kid ${cls(x)}" data-tt="${x.id}" aria-pressed="false" title="${esc(tipOf(x))}">
-        <span class="avatar">${esc(TN.initials(x.name))}</span>
-        <span class="wf-kid-id"><b>${esc(x.name)}</b><small>${x.status === 'pending' ? 'Waiting approval' : `${icon('pin', 'sm')}${x.district ? esc(x.district) : 'No district'}${x.sales ? ` &middot; ${money(x.sales)}` : ''}`}</small></span></button>`;
-    const mapView = () => `<div class="wf-scroll"><div class="wf${direct.length === 1 ? ' one' : ''}">
-        <div class="wf-root">${youCard()}</div>
-        <div class="wf-branches">${direct.map((c) => {
-          const gk = kidsOf(c.id);
-          return `<div class="wf-row">${subCard(c)}${gk.length ? `<div class="wf-kids">${gk.map(kidPill).join('')}</div>` : ''}</div>`;
-        }).join('')}</div></div></div>`;
-
-    const listView = () => `<div class="table-wrap"><table class="t tt-table"><thead><tr><th>Agent</th><th class="num">Orders</th><th class="num">Their sales</th>
-        <th class="num">You earned</th><th class="num">Pending for you</th><th class="num">Their team</th></tr></thead><tbody>
-      ${t.members.map((x) => `<tr class="tt-row d${x.depth} lv-${x.level}" data-tt="${x.id}" tabindex="0">
-        <td><div class="tt-who">${x.depth > 1 ? '<span class="tt-branch" aria-hidden="true"></span>' : ''}<span class="avatar">${esc(TN.initials(x.name))}</span>
-          <span style="min-width:0"><b>${esc(x.name)}</b>${distTag(x)}<small class="muted">${LEVEL_NAME[x.level]} &middot; ${esc(x.agent_code)}${x.status !== 'active' ? ` ${TN.statusPill(x.status)}` : ''}</small></span></div></td>
-        <td class="num">${x.orders}</td><td class="num">${money(x.sales)}</td>
-        <td class="num" style="color:var(--ok);font-weight:700">${money(x.my_earned)}</td><td class="num">${money(x.my_pending)}</td>
-        <td class="num">${x.team_limit ? `${x.team_size}/${x.team_limit}` : '<span class="muted">&mdash;</span>'}</td></tr>`).join('')}</tbody>
-      <tfoot><tr><td><b>Whole team (${t.members.length})</b></td><td class="num"><b>${t.members.reduce((s, x) => s + x.orders, 0)}</b></td><td class="num"><b>${money(teamSales)}</b></td>
-        <td class="num"><b>${money(earnedFromTeam)}</b></td><td class="num"><b>${money(pendingFromTeam)}</b></td><td></td></tr></tfoot></table></div>`;
-
-    const detail = () => {
-      const cur = sel && byId.get(sel);
-      if (!cur) return `<div class="tt-hint">${icon('user')}<span>Click anyone in your team to see their details here.</span></div>`;
-      const st = (label, value, tone) => `<div class="tx-stat"><small>${label}</small><b class="tnum" ${tone ? `style="color:var(--${tone})"` : ''}>${value}</b></div>`;
-      const sub = kidsOf(cur.id);
-      // A request still waiting for the store: no stats yet, and the agent who asked can cancel it.
-      if (cur.status === 'pending') {
-        return `<div class="tx-focus">
-          <div class="tx-id"><span class="avatar xl lv-${cur.level}">${esc(TN.initials(cur.name))}</span>
-            <div style="min-width:0;flex:1"><div class="row wrap-row" style="gap:8px"><h3 style="margin:0">${esc(cur.name)}</h3><span class="st st-pending">Waiting approval</span></div>
-              ${distTag(cur, 'lg')}<div class="small muted" style="margin-top:4px">${esc(cur.email || '')}${cur.phone ? ` &middot; ${esc(cur.phone)}` : ''} &middot; asked ${TN.fmtDate(cur.created_at)}</div></div>
-            <button type="button" class="btn icon-btn sm ghost" data-tt-close aria-label="Close details">${icon('x', 'sm')}</button></div>
-          <div class="notice">${icon('clock')}<div>The store will check this request. When it's approved, ${esc(cur.name.split(' ')[0])} gets an email to set a password and sign in${cur.depth === 1 ? ', and you get an email too' : ''}.</div></div>
-          ${cur.parent_id === user.id ? `<div><button type="button" class="btn sm ghost" data-cancel-req="${cur.id}">${icon('x', 'sm')}Cancel this request</button></div>` : ''}</div>`;
-      }
-      return `<div class="tx-focus">
-          <div class="tx-id"><span class="avatar xl lv-${cur.level}">${esc(TN.initials(cur.name))}</span>
-            <div style="min-width:0;flex:1"><div class="row wrap-row" style="gap:8px"><h3 style="margin:0">${esc(cur.name)}</h3><span class="code-pill" style="font-size:12px;padding:3px 9px">${esc(cur.agent_code)}</span>${TN.statusPill(cur.status)}</div>
-              ${distTag(cur, 'lg')}
-              <div class="small muted" style="margin-top:4px"><b class="lv-text-${cur.level}">${LEVEL_NAME[cur.level]}</b> &middot; ${cur.depth === 1 ? 'In your team' : `Under <button type="button" class="linkish" data-tt="${cur.parent_id}">${esc(cur.parent_name || '')}</button>`}${cur.phone ? ` &middot; <a href="tel:${esc(cur.phone)}">${esc(cur.phone)}</a>` : ''}${cur.city ? ` &middot; ${esc(cur.city)}` : ''} &middot; joined ${TN.fmtDate(cur.created_at)}</div></div>
-            <button type="button" class="btn icon-btn sm ghost" data-tt-close aria-label="Close details">${icon('x', 'sm')}</button></div>
-          <div class="tx-stats">${st('Orders', cur.orders)}${st('Their sales', money(cur.sales))}${st('You earned', money(cur.my_earned), 'ok')}${st('Pending for you', money(cur.my_pending))}
-            ${st('Their team', cur.team_limit ? `${cur.team_size}/${cur.team_limit}` : '&mdash;')}${st('Your share', `${cur.depth === 1 ? t.parent_pct : t.grand_pct}%`)}</div>
-          ${sub.length ? `<div class="row wrap-row" style="gap:6px"><span class="small muted">${esc(cur.name.split(' ')[0])}'s team:</span>${sub.map((x) => `<button type="button" class="chip" data-tt="${x.id}" style="height:28px;font-size:12.5px"><i class="lv-dot lv-${x.level}"></i>${esc(x.name)}${x.district ? ` <span class="count">${esc(x.district)}</span>` : ''}</button>`).join('')}</div>` : ''}
-          <div class="row wrap-row" style="gap:8px"><button type="button" class="btn sm primary" data-chat="${cur.id}">${icon('chat', 'sm')}Message</button>
-            ${cur.phone ? `<a class="btn sm brand" href="https://wa.me/${esc(String(cur.phone).replace(/\D/g, '').replace(/^0/, '94'))}" target="_blank" rel="noopener">${icon('whatsapp', 'sm')}WhatsApp</a>` : ''}</div></div>`;
+    const leader = (x) => (opened.has(x.id) ? `${row(x, true)}<div class="tm-kids">${kidsOf(x.id).map((k) => row(k, true)).join('')}</div>
+        <button type="button" class="btn sm ghost tm-more" data-who="${x.id}" aria-haspopup="dialog">Details of ${firstName(x)}</button>` : row(x, true));
+    const draw = () => {
+      const found = q && t.members.filter((x) => `${x.name} ${x.agent_code} ${x.phone || ''} ${x.city || ''} ${x.district || ''}`.toLowerCase().includes(q));
+      $('#tmList').innerHTML = !t.members.length ? `<p class="ag-none">${t.limit ? 'Nobody in your team yet. Use "Add team member" to register someone.' : 'Sales Partners cannot have a team.'}</p>`
+        : found && !found.length ? '<p class="ag-none">Nobody found.</p>'
+          : `<div class="tm-box">${(found || direct).map((x) => `<div class="tm-g">${found ? row(x) : leader(x)}</div>`).join('')}</div>`;
     };
 
-    // Full screen: the team view is lifted onto the whole page, and put back on exit (Esc too).
-    const escFull = (e) => { if (e.key === 'Escape') { e.stopImmediatePropagation(); e.preventDefault(); setFull(false); } };
-    const setFull = (on) => {
-      if (on === full) return;
-      full = on;
-      const box = $('#teamX');
-      if (on) {
-        holder = document.createComment('team view');
-        box.parentNode.insertBefore(holder, box);
-        const wrap = document.createElement('div');
-        wrap.className = 'tt-fullwrap';
-        wrap.setAttribute('role', 'dialog');
-        wrap.setAttribute('aria-label', 'Your team');
-        document.body.appendChild(wrap);
-        wrap.appendChild(box);
-        box.classList.add('tt-full');
-        window.addEventListener('keydown', escFull, true);
-      } else {
-        const wrap = box.parentNode;
-        if (holder.parentNode) holder.parentNode.insertBefore(box, holder);
-        holder.remove();
-        wrap.remove();
-        if (!box.isConnected) { window.removeEventListener('keydown', escFull, true); return; }
-        box.classList.remove('tt-full');
-        window.removeEventListener('keydown', escFull, true);
-      }
-      renderTeam(box);
-      if (!on) box.scrollIntoView({ block: 'nearest' });
-    };
-    // Highlight the chosen person; with Find or a district picked, matches get a ring and everyone else fades.
-    const matches = (x) => (!dsel || x.district === dsel) && (!q || findText(x).includes(q));
-    const mark = (box) => {
-      const filtering = !!(dsel || q);
-      $$('.tt-view [data-tt]', box).forEach((el) => {
-        const on = Number(el.dataset.tt) === sel;
-        el.classList.toggle('sel', on);
-        if (el.tagName === 'BUTTON') el.setAttribute('aria-pressed', String(on));
-        const x = byId.get(Number(el.dataset.tt));
-        const hit = filtering && !!x && matches(x);
-        el.classList.toggle('dist-off', filtering && !!x && !hit);
-        el.classList.toggle('dist-on', hit);
+    const full = t.used >= t.limit;
+    view.innerHTML = `<div class="tm">
+      <div class="tm-head"><dl class="tm-sum"><div><dt>${UNDER ? `${UNDER}s` : 'Team size'}</dt><dd>${t.used} / ${t.limit}</dd></div>
+          <div><dt>You earned</dt><dd class="ok">${money(sum('my_earned'))}</dd></div><div><dt>Pending</dt><dd>${money(sum('my_pending'))}</dd></div></dl>
+        ${t.limit && !full ? `<div class="tm-add"><button type="button" class="btn brand" id="addMember">${icon('plus', 'sm')}Add team member</button></div>` : ''}</div>
+      ${t.upline ? `<p class="tm-note">Your leader: ${esc(t.upline.name)}</p>` : ''}${t.limit && full ? `<p class="tm-note">Your team is full (${t.used} of ${t.limit}).</p>` : ''}
+      ${t.members.length > 5 ? `<div class="input-group tm-find">${icon('search', 'sm')}<input class="input" id="tmQ" type="search" placeholder="Name, code, phone or district" aria-label="Find someone in your team"></div>` : ''}
+      <div id="tmList"></div>
+      ${t.limit ? `<details class="tm-how"><summary>How team commission works${icon('chevronDown', 'sm')}</summary><div class="list-rows small">
+        <div>${icon('users', 'sm')}<span>When <b>a ${UNDER} in your team</b> sells, you get <b>${t.parent_pct}%</b> of their commission.</span></div>
+        ${t.level === 1 && t.grand_pct ? `<div>${icon('users', 'sm')}<span>When <b>their Sales Partners</b> sell, you get <b>${t.grand_pct}%</b> of that commission.</span></div>` : ''}
+        <div>${icon('info', 'sm')}<span>Example: a sale with ${money(1000)} commission by one of them gives you ${money(Math.round(1000 * t.parent_pct / 100))}. It comes out of the same commission, so the customer pays the same price.</span></div>
+        <div>${icon('target', 'sm')}<span>Your team can have up to <b>${t.limit}</b> ${UNDER}s.${t.level === 1 ? ' Each of them can have their own Sales Partners too.' : ' They cannot have a team.'}</span></div></div></details>` : ''}</div>`;
+    draw();
+
+    const person = (x) => {
+      const pending = x.status === 'pending';
+      const fact = (k, v, cls = '') => `<div><dt>${k}</dt><dd class="${cls}">${v}</dd></div>`;
+      const m = TN.modal({ title: x.name, body: `<div class="ag-top"><span class="avatar lv-${x.level}">${esc(TN.initials(x.name))}</span>
+          <div><h2>${esc(x.name)}</h2><p><span class="lv-text-${x.level}">${LEVEL_NAME[x.level]}</span></p>${state(x)}</div></div>
+        ${pending ? `<div class="notice">${icon('clock')}<div>The store will check this request. When it's approved, ${firstName(x)} gets an email to set a password and sign in${x.depth === 1 ? ', and you get an email too' : ''}.</div></div>`
+          : `<div class="tm-acts">${x.phone ? `<a class="btn brand" href="tel:${esc(x.phone)}">${icon('phone', 'sm')}Call</a>
+            <a class="btn ghost" href="https://wa.me/${esc(String(x.phone).replace(/\D/g, '').replace(/^0/, '94'))}" target="_blank" rel="noopener">${icon('whatsapp', 'sm')}WhatsApp</a>` : ''}
+            <button type="button" class="btn ghost" data-chat="${x.id}">${icon('chat', 'sm')}Message</button></div>`}
+        <dl class="tm-facts">${pending ? '' : fact('Their sales', money(x.sales)) + fact('Orders', x.orders) + fact('You earned', money(x.my_earned), 'ok') + fact('Pending for you', money(x.my_pending))
+          + fact('Your share', `${x.depth === 1 ? t.parent_pct : t.grand_pct}%`) + (x.team_limit ? fact('Their team', `${x.team_size} / ${x.team_limit}`) : '')}
+          ${x.depth === 2 ? fact('Team Leader', `<button type="button" class="linkish" data-who="${x.parent_id}">${esc(x.parent_name || '')}</button>`) : ''}
+          ${fact('District', `<span>${esc(x.district || 'Not set')}</span>${x.city && x.city !== x.district ? `, <span>${esc(x.city)}</span>` : ''}`)}
+          ${x.phone ? fact('Phone', esc(x.phone)) : ''}${pending && x.email ? fact('Email', esc(x.email)) : ''}${pending ? '' : fact('Agent code', `<span class="code-pill">${esc(x.agent_code)}</span>`)}${fact(pending ? 'Asked on' : 'Joined on', TN.fmtDate(x.created_at))}</dl>
+        ${pending && x.depth === 1 ? '<button type="button" class="btn ghost" data-cancel-req>Cancel this request</button>' : ''}` });
+      m.el.classList.add('tm-sheet');
+      $('.modal', m.el).classList.add('dashboard-dark');
+      $('.modal-head [data-close]', m.el).focus({ preventScroll: true });
+      m.el.addEventListener('click', async (e) => {
+        const next = e.target.closest('[data-who]');
+        const chat = e.target.closest('[data-chat]');
+        if (next) { m.close(); person(byId.get(Number(next.dataset.who))); } else if (chat) { m.close(); goChat(chat.dataset.chat); } else if (e.target.closest('[data-cancel-req]')) {
+          if (!(await TN.confirmBox(`Cancel the request for ${x.name}? You can register them again later.`, { okText: 'Cancel request', danger: true }))) return;
+          try { await api(`/api/agent/team/${x.id}`, { method: 'DELETE' }); toast('Request cancelled'); m.close(); team(view); } catch (ex) { toast(ex.message, 'error'); }
+        }
       });
-      const v = $('.tt-view', box);
-      if (v) v.classList.toggle('dist-filtered', filtering);
-      const out = $('[data-found]', box);
-      if (out) {
-        const n = t.members.filter(matches).length;
-        out.textContent = filtering ? (n ? `${n} found` : 'Nobody found') : '';
-        out.classList.toggle('none', filtering && !n);
-      }
     };
-    // Bring the first match into view (sideways in the map, and on the page).
-    const showFirst = (box) => {
-      const hit = $('.tt-view .dist-on', box);
-      if (!hit) return;
-      const sc = hit.closest('.wf-scroll');
-      if (sc) {
-        const hr = hit.getBoundingClientRect();
-        sc.scrollTo({ left: Math.max(0, sc.scrollLeft + hr.left - sc.getBoundingClientRect().left - 40), behavior: 'smooth' });
-      }
-      hit.scrollIntoView({ block: 'center', behavior: 'smooth' });
-    };
-    const renderTeam = (box) => {
-      if (!t.members.length) {
-        box.innerHTML = `<div class="ov-empty" style="min-height:90px">${icon('users')}<span>${t.limit ? 'Nobody in your team yet. Use "Add team member" above to register someone.' : 'Sales Partners cannot have a team.'}</span></div>`;
-        return;
-      }
-      const sellers = t.members.filter((x) => x.sales > 0).length;
-      box.innerHTML = `<div class="tt-bar">
-          ${full ? '<h3 class="tt-fulltitle">Your team</h3>' : ''}
-          <div class="tt-legend">
-            <span class="tt-count lv-${t.level}"><i></i>You &middot; ${LEVEL_NAME[t.level]}</span>
-            ${direct.length ? `<span class="tt-count lv-${t.level + 1}"><i></i><b>${direct.length}</b> ${LEVEL_NAME[t.level + 1]}s</span>` : ''}
-            ${deeper.length ? `<span class="tt-count lv-${t.level + 2}"><i></i><b>${deeper.length}</b> ${LEVEL_NAME[t.level + 2]}s</span>` : ''}
-            <span class="tt-count sold"><i></i><b>${sellers}</b> of ${t.members.length} have sales</span>
-          </div>
-          <div class="tt-switch" role="group" aria-label="Team view">
-            <button type="button" data-view="map" aria-pressed="${tview === 'map'}">${icon('users', 'sm')}Map</button>
-            <button type="button" data-view="list" aria-pressed="${tview === 'list'}">${icon('receipt', 'sm')}List</button></div>
-          <div class="wf-find"><div class="input-group">${icon('search', 'sm')}<input class="input" type="search" data-find value="${esc(q)}" placeholder="Find: name, code or phone" aria-label="Find someone in your team"></div>
-            <span class="wf-found" data-found aria-live="polite"></span></div>
-          ${teamDists.size ? `<label class="dist-filter sm">${icon('pin', 'sm')}<span class="sr-only">District</span><select data-dist aria-label="Show one district">
-            <option value="">All districts</option>${TN.DISTRICTS.filter((d) => teamDists.has(d)).map((d) => `<option value="${esc(d)}" ${dsel === d ? 'selected' : ''}>${esc(d)} (${teamDists.get(d)})</option>`).join('')}</select></label>` : ''}
-          <button type="button" class="tt-fullbtn" data-full aria-pressed="${full}">${icon(full ? 'shrink' : 'expand', 'sm')}<span>${full ? 'Exit full screen' : 'Full screen'}</span></button></div>
-        <div class="tt-view">${tview === 'map' ? mapView() : listView()}${full ? '' : `<div class="wf-fab"><button type="button" data-full>${icon('expand', 'sm')}Full screen</button></div>`}</div>
-        <div class="tt-dbox">${detail()}</div>`;
-      mark(box);
-    };
-
-    view.innerHTML = `
-      <div class="stats">
-        ${TN.statCard({ label: 'Team size', value: `${t.used} / ${t.limit}`, sub: `<div class="progress" style="margin-top:4px"><i style="width:${pct}%"></i></div>`, ic: 'users', hl: true })}
-        ${TN.statCard({ label: 'Earned from team', value: money(earnedFromTeam), sub: 'Approved commission', ic: 'chart' })}
-        ${TN.statCard({ label: 'Pending from team', value: money(pendingFromTeam), sub: 'Becomes earned after the delivery', ic: 'clock' })}
-        ${TN.statCard({ label: 'Your level', value: `<span class="lv-word">${LEVEL_NAME[t.level]}</span>`, sub: t.upline ? `Your leader: ${esc(t.upline.name)}` : 'You lead your own team', ic: 'target' })}
-      </div>
-      <div class="dash-grid">
-        <div class="card"><h3>How team commission works</h3>
-          <div class="list-rows small">
-            <div>${icon('users', 'sm')}<span>When <b>a ${UNDER} in your team</b> sells, you get <b>${t.parent_pct}%</b> of their commission.</span></div>
-            ${t.level === 1 && t.grand_pct ? `<div>${icon('users', 'sm')}<span>When <b>their Sales Partners</b> sell, you get <b>${t.grand_pct}%</b> of that commission.</span></div>` : ''}
-            <div>${icon('info', 'sm')}<span>Example: a sale with ${money(exampleBase)} commission by one of them gives you ${money(Math.round(exampleBase * t.parent_pct / 100))}. It comes out of the same commission, so the customer pays the same price.</span></div>
-            <div>${icon('target', 'sm')}<span>Your team can have up to <b>${t.limit}</b> ${UNDER}s.${t.level === 1 ? ' Each of them can have their own Sales Partners too.' : ' They cannot have a team.'}</span></div>
-          </div></div>
-        <div class="card"><h3>New team members</h3>
-          ${t.limit ? `<p class="muted small" style="margin:0 0 12px">Know someone who wants to sell? Register them here. The store checks and approves each one; then they get an email to set their password and sign in.</p>
-            ${t.used >= t.limit ? `<div class="notice warn" style="margin-bottom:12px">${icon('info')}<div>Your team is full (${t.used} of ${t.limit}).</div></div>`
-              : `<button type="button" class="btn brand" id="addMember">${icon('plus', 'sm')}Add team member</button>`}
-            ${waiting.length ? `<div class="req-mine"><b class="small">Waiting for the store (${waiting.length})</b>${waiting.map((w) => `<button type="button" class="chip" data-tt="${w.id}" style="height:30px;font-size:12.5px">${icon('clock', 'sm')}${esc(w.name)}</button>`).join('')}</div>` : ''}`
-            : '<p class="muted small" style="margin:0">Sales Partners cannot have a team of their own.</p>'}
-        </div>
-      </div>
-      <div class="card" style="margin-top:14px"><div class="card-title"><h3>Team</h3><span class="small muted">${direct.length} direct${deeper.length ? ` &middot; ${deeper.length} under them` : ''}</span></div>
-        <div id="teamX"></div></div>`;
-    bindCopy(view);
-    const box = $('#teamX');
+    $('#tmList').addEventListener('click', (e) => {
+      const b = e.target.closest('[data-toggle], [data-who]');
+      if (!b) return;
+      if (b.dataset.who) { person(byId.get(Number(b.dataset.who))); return; }
+      const id = Number(b.dataset.toggle);
+      if (!opened.delete(id)) opened.add(id);
+      const g = b.closest('.tm-g');
+      g.innerHTML = leader(byId.get(id));
+      $('[data-toggle]', g).focus({ preventScroll: true });
+    });
+    if ($('#tmQ')) $('#tmQ').addEventListener('input', TN.debounce((e) => { q = e.target.value.trim().toLowerCase(); draw(); }, 150));
     // Register a new team member: the store approves it before the account works.
     const addMember = () => {
       const m = TN.modal({
@@ -657,56 +529,6 @@
       $('#amok', m.el).onclick = send;
     };
     if ($('#addMember')) $('#addMember').onclick = addMember;
-    // The "waiting" chips above the team view open that person below.
-    $$('.req-mine [data-tt]', view).forEach((b) => { b.onclick = () => { select(Number(b.dataset.tt)); }; });
-    // Take back a request that is still waiting.
-    box.addEventListener('click', async (e) => {
-      const c = e.target.closest('[data-cancel-req]');
-      if (!c) return;
-      const x = byId.get(Number(c.dataset.cancelReq));
-      if (!(await TN.confirmBox(`Cancel the request for ${x.name}? You can register them again later.`, { okText: 'Cancel request', danger: true }))) return;
-      try { await api(`/api/agent/team/${x.id}`, { method: 'DELETE' }); toast('Request cancelled'); team(view); }
-      catch (ex) { toast(ex.message, 'error'); }
-    });
-    const select = (id) => {
-      sel = id;
-      mark(box);
-      const d = $('.tt-dbox', box);
-      d.innerHTML = detail();
-      if (id) d.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-    };
-    box.addEventListener('click', (e) => {
-      const chat = e.target.closest('[data-chat]');
-      if (chat) { if (full) setFull(false); goChat(chat.dataset.chat); return; }
-      if (e.target.closest('[data-full]')) { setFull(!full); return; }
-      const v = e.target.closest('[data-view]');
-      if (v) { tview = v.dataset.view; TN.store.set('myTeamView3', tview); renderTeam(box); return; }
-      if (e.target.closest('[data-tt-close]')) { select(null); return; }
-      const tt = e.target.closest('[data-tt]');
-      if (tt) select(Number(tt.dataset.tt));
-    });
-    box.addEventListener('change', (e) => {
-      if (!e.target.matches('[data-dist]')) return;
-      dsel = e.target.value;
-      mark(box);
-      showFirst(box);
-    });
-    const onFind = TN.debounce(() => { mark(box); if (q) showFirst(box); }, 150);
-    box.addEventListener('input', (e) => { if (e.target.matches('[data-find]')) { q = e.target.value.trim().toLowerCase(); onFind(); } });
-    box.addEventListener('keydown', (e) => {
-      // Enter in Find opens the first match's details.
-      if (e.target.matches('[data-find]') && e.key === 'Enter') {
-        e.preventDefault();
-        const first = t.members.find(matches);
-        if (q && first) select(first.id);
-        return;
-      }
-      const r = e.target.closest('tr[data-tt]');
-      if (r && e.target === r && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); r.click(); }
-    });
-    // Leaving the Team page while in full screen: put the view back so nothing stays on top.
-    window.addEventListener('hashchange', () => { if (full) setFull(false); }, { once: true });
-    renderTeam(box);
   }
 
   // ------------------------------------------------------------ messages
