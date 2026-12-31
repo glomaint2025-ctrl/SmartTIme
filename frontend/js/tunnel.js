@@ -1,6 +1,6 @@
 /* The tunnel of products behind the big search on the home page (and, smaller, on the shop page).
-   Each picture is the main photo of a real product and opens its page. It stops when it is off screen, and stands still
-   for people who ask their device for less motion. */
+   Each picture is the main photo of a real product, or its drawn picture (pictures.js), and opens its page.
+   It stops when it is off screen, and stands still for people who ask their device for less motion. */
 (function () {
   'use strict';
   TN.tunnel = async function tunnel(hero, { rings = 8, speed = 170 } = {}) {
@@ -14,20 +14,25 @@
     const DEPTH = 375 * rings;
     const FRONT = 480; // how close a picture comes before it starts again at the far end
 
+    // One image for each product: many tiles fly at once, so a drawn picture is a plain image here, without its movement.
+    const tiles = TN.productPictures(products).map(([pic, bg]) => {
+      const drawn = pic.startsWith('<svg') && pic.replace('<svg', '<svg xmlns="http://www.w3.org/2000/svg" width="400" height="250" font-family="Figtree, Helvetica, Arial, sans-serif" font-weight="600"');
+      return `<div class="media" style="background:${bg}">${drawn ? `<img src="data:image/svg+xml,${encodeURIComponent(drawn)}" alt="" decoding="async">` : pic.replace('loading="lazy"', 'decoding="async"')}</div>`;
+    });
+
     const stage = document.createElement('div');
     stage.className = 'tunnel';
     stage.setAttribute('aria-hidden', 'true'); // the same products are in the list below, in reading order
     let cards = [];
     for (let r = 0; r < rings; r++) {
       for (let j = 0; j < PER_RING; j++) {
-        const p = products[(r * 5 + j) % products.length];
+        const at = (r * 5 + j) % products.length;
         const a = document.createElement('a');
-        a.href = TN.productUrl(p);
+        a.href = TN.productUrl(products[at]);
         a.tabIndex = -1;
         a.draggable = false;
-        a.innerHTML = TN.media(p).replace('loading="lazy"', 'decoding="async"');
-        const img = a.querySelector('img');
-        if (img) img.onerror = () => { a.hidden = true; }; // a photo that was deleted or moved
+        a.innerHTML = tiles[at];
+        a.querySelector('img').onerror = () => { a.hidden = true; }; // a photo that was deleted or moved
         stage.append(a);
         cards.push({ a, angle: (j + (r % 2) * 0.5) * (360 / PER_RING), z: (r * DEPTH) / rings });
       }
