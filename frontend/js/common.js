@@ -73,6 +73,7 @@
     key: '<circle cx="8" cy="15" r="4"/><path d="m11 12 9-9M17 6l3 3M14.5 8.5l2 2"/>',
     book: '<path d="M4 5a2 2 0 0 1 2-2h13v16H6a2 2 0 0 0-2 2V5z"/><path d="M4 19a2 2 0 0 1 2-2h13"/>',
     music: '<path d="M9 18V5l11-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="16" r="3"/>',
+    pause: '<path d="M9 6v12M15 6v12"/>',
     play: '<path d="M7 4.5v15a1 1 0 0 0 1.5.9l12-7.5a1 1 0 0 0 0-1.7l-12-7.5A1 1 0 0 0 7 4.5z"/>',
     download: '<path d="M12 4v12M7 11l5 5 5-5M4 20h16"/>',
     chat: '<path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/><path d="M8.5 11h7M8.5 14h4"/>',
@@ -522,7 +523,7 @@
     // Customers never sign in, so there is no "Sign in" here. Agents sign in from the footer or "Become an agent".
     const acct = !user ? null : user.role === 'agent' ? { href: '/agent', label: 'Dashboard' } : { href: '/admin', label: 'Admin' };
     const link = (href, label, key) => `<a href="${href}" class="${active === key || (active === 'product' && key === 'shop') ? 'active' : ''}">${label}</a>`;
-    const links = link('/', 'Home', 'home') + link('/products', 'Products', 'shop') + link('/track', 'My orders', 'track') + link('/register', 'Become an agent', 'agent');
+    const links = link('/', 'Home', 'home') + link('/#how-it-works', 'How it works', 'how') + link('/products', 'Products', 'shop') + link('/track', 'My orders', 'track') + link('/register', 'Become an agent', 'agent');
     return `<header class="site-header" id="siteHeader"><div class="wrap">
       <a href="/" class="logo" aria-label="${esc(s.store_name)} home"><span class="gn"><i class="gn-mark"></i><span class="gn-word">SmartTime</span></span></a>
       <nav class="nav-links" aria-label="Main">${links}</nav>
@@ -562,7 +563,7 @@
         <p style="max-width:34ch">${esc(s.tagline)}</p></div>
       <div><h4>Products</h4><a href="/products">All products</a><a href="/products?type=software">Software</a><a href="/products?type=website">Websites</a><a href="/products?type=digital">Downloads</a></div>
       <div><h4>Help</h4><a href="/track">My orders</a><a href="/terms">Terms</a><a href="/privacy">Privacy Policy</a></div>
-      <div><h4>Agents</h4><a href="/register">Become an agent</a><a href="/login">Agent sign in</a></div>
+      <div><h4>Agents</h4><a href="/#how-it-works">How it works</a><a href="/register">Become an agent</a><a href="/login">Agent sign in</a></div>
       ${footerContact(s)}
     </div><p class="small foot-end"><button type="button" data-toggle-theme>${icon('sun', 'sm')}Light or dark mode</button><span>&copy; ${new Date().getFullYear()} ${esc(s.store_name)}. All prices in ${esc(String(s.currency).replace(/\.$/, ''))}.</span></p></div></footer>`;
   }

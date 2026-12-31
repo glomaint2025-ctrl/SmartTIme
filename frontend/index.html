@@ -27,6 +27,21 @@
       <div class="qs-popular" id="popular"></div>
     </div>
   </section>
+  <section class="hw wrap" id="how-it-works">
+    <div class="hw-head"><h2 tabindex="-1">See one sale, from start to payday</h2><p>This is what you do as a SmartTime agent, and what your phone shows you.</p></div>
+    <div class="hw-stage" aria-hidden="true"></div>
+    <div class="hw-side">
+      <ol class="hw-steps">
+        <li><button type="button"><span class="hw-n">1</span><b>Sign up</b><span class="hw-text"><span>Give your name, phone number and district. It is free.</span></span></button></li>
+        <li><button type="button"><span class="hw-n">2</span><b>Get your code</b><span class="hw-text"><span>We check your details, then send you a password and your own code.</span></span></button></li>
+        <li><button type="button"><span class="hw-n">3</span><b>Share a product</b><span class="hw-text"><span>Pick a product and send your own link on WhatsApp.</span></span></button></li>
+        <li><button type="button"><span class="hw-n">4</span><b>Your customer pays</b><span class="hw-text"><span>They pay us by bank transfer. We confirm it and deliver.</span></span></button></li>
+        <li><button type="button"><span class="hw-n">5</span><b>You get paid</b><span class="hw-text"><span>Your commission shows in your wallet. After the days for refunds, we send it to your bank.</span></span></button></li>
+      </ol>
+      <div class="hw-acts"><a href="/register" class="btn go lg">Become an agent</a><button type="button" class="btn ghost lg" id="hwPause"></button></div>
+      <p class="hw-note">Example numbers. Each product shows its own commission.</p>
+    </div>
+  </section>
   <div class="wrap" id="products">
     <div class="qs-tabs" id="tabs" role="group" aria-label="Categories"></div>
     <div class="qs-head"><div><h2 id="title">All products</h2><p id="resultCount" aria-live="polite">&nbsp;</p></div></div>
@@ -59,10 +74,12 @@
 <script src="/js/common.js"></script>
 <script src="/js/browse.js"></script>
 <script src="/js/tunnel.js"></script>
+<script src="/js/how.js"></script>
 <script>
 TN.mountStore('home').then(() => {
   TN.browse({ limit: 12 });
   TN.tunnel(document.getElementById('hero'));
+  TN.howItWorks(document.getElementById('how-it-works'));
 });
 </script>
 </body>
