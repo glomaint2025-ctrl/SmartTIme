@@ -52,6 +52,7 @@
   // The bell. Each part of a line is a text of its own, so it can be translated.
   let matTab = 'training'; // the open tab of the training page
   let showOrder = ''; // the order to show when the orders page opens
+  let openAddMember = false; // set by quick "Add member" button on Overview
   const BELL = {
     order: ['receipt', 'brand', 'orders', (x) => `New order ${x.order}`], slip: ['bank', 'warn', 'orders', (x) => `Payment slip sent for ${x.order}`],
     paid: ['wallet', 'ok', 'orders', (x) => `Payment confirmed for ${x.order}`], renewal: ['refresh', 'ok', 'orders', () => 'A customer paid for their plan again'], delivered: ['check', 'ok', 'orders', (x) => `Order ${x.order} is delivered`],
@@ -148,6 +149,10 @@
         <div><h2>Agent Dashboard</h2><p>Track your sales and earnings</p></div>
         <div class="agent-balance"><small>Available balance</small><b>${money(s.available)}</b></div>
       </header>
+      <div class="row wrap-row agent-quick-actions" style="gap:8px;margin-bottom:14px">
+        ${canHaveTeam ? `<button type="button" class="btn sm ghost" id="ovAddMem">${icon('plus', 'sm')}Add ${esc(UNDER)}</button>` : ''}
+        <button type="button" class="btn sm ghost" id="ovShare">${icon('share', 'sm')}Share link</button>
+      </div>
       <div class="stats agent-metrics">
         ${TN.statCard({ label: 'Total sales', value: money(s.delivered_sales), sub: `${s.delivered_orders} delivered order${s.delivered_orders === 1 ? '' : 's'}`, ic: 'bag', tone: 'info' })}
         ${TN.statCard({ label: 'Your commission', value: money(s.earned), sub: `${money(s.pending)} pending`, ic: 'wallet', tone: 'ok' })}
@@ -206,6 +211,14 @@
         </div>
       </div>`;
     bindCopy(view);
+    if ($('#ovAddMem')) $('#ovAddMem').onclick = () => { openAddMember = true; location.hash = 'team'; };
+    if ($('#ovShare')) $('#ovShare').onclick = async () => {
+      const url = refLink();
+      if (navigator.share) {
+        try { await navigator.share({ title: settings.store_name, text: `Software, websites and digital tools at ${settings.store_name}`, url }); return; } catch (ex) { if (ex && ex.name === 'AbortError') return; }
+      }
+      TN.copyText(url);
+    };
     view.querySelectorAll("[data-chat]").forEach((b) => { b.onclick = () => goChat(b.dataset.chat); });
   }
 
@@ -529,6 +542,7 @@
       $('#amok', m.el).onclick = send;
     };
     if ($('#addMember')) $('#addMember').onclick = addMember;
+    if (openAddMember) { openAddMember = false; if ($('#addMember')) addMember(); }
   }
 
   // ------------------------------------------------------------ messages
