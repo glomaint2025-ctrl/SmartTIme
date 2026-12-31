@@ -162,8 +162,8 @@
         <div class="agent-balance"><small>Available balance</small><b>${money(s.available)}</b></div>
       </header>
       ${user.bank_details ? '' : `<div class="notice warn" style="margin-bottom:14px;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px">
-        <div style="display:flex;align-items:center;gap:10px">${icon('bank')}<div><b>Add your bank details</b><div class="small muted">Send your bank account details to the office so we can verify them and pay your commissions.</div></div></div>
-        <button type="button" class="btn sm brand" data-chat-ask="Please add my bank details for payouts:&#10;Account name: &#10;Bank and branch: &#10;Account number: ">${icon('send', 'sm')}Send bank details</button>
+        <div style="display:flex;align-items:center;gap:10px">${icon('bank')}<div><b>Add your bank details</b><div class="small muted">Save your bank account details so the office can verify them and pay your commissions.</div></div></div>
+        <button type="button" class="btn sm brand" id="ovAddBank">${icon('bank', 'sm')}Add bank details</button>
       </div>`}
       ${canHaveTeam ? `<div class="row wrap-row agent-quick-actions" style="gap:8px;margin-bottom:14px">
         <button type="button" class="btn sm ghost" id="ovAddMem">${icon('plus', 'sm')}Add ${esc(UNDER)}</button>
@@ -222,7 +222,43 @@
       </div>`;
     bindCopy(view);
     if ($('#ovAddMem')) $('#ovAddMem').onclick = () => { openAddMember = true; location.hash = 'team'; };
+    if ($('#ovAddBank')) $('#ovAddBank').onclick = () => openBankModal(() => overview(view));
     view.querySelectorAll("[data-chat]").forEach((b) => { b.onclick = () => goChat(b.dataset.chat); });
+  }
+
+  function openBankModal(onSaved) {
+    const lines = String(user.bank_details || '').split('\n');
+    const m = TN.modal({
+      title: user.bank_details ? 'Update bank details' : 'Add bank details',
+      body: `<form class="form-grid" id="bkf">
+        <div class="notice" style="padding:10px 12px">${icon('shield', 'sm')}<div class="small">Type your account number twice to prevent mistakes. The office will verify it before your payout.</div></div>
+        <label class="field"><span>Account holder name</span><input class="input" name="holder" required minlength="2" maxlength="80" value="${esc(lines[0] || '')}" placeholder="e.g. K. A. Perera"></label>
+        <label class="field"><span>Bank and branch</span><input class="input" name="bank" required minlength="2" maxlength="120" value="${esc(lines[1] || '')}" placeholder="e.g. Commercial Bank - Colombo"></label>
+        <label class="field"><span>Account number</span><input class="input" name="account" required minlength="5" maxlength="40" autocomplete="off" placeholder="Enter account number"></label>
+        <label class="field"><span>Confirm account number</span><input class="input" name="account_confirm" required minlength="5" maxlength="40" autocomplete="off" placeholder="Type account number again"></label>
+        <div class="form-error" id="bkerr" hidden></div><button hidden></button></form>`,
+      foot: '<button type="button" class="btn ghost" data-close>Cancel</button><button type="button" class="btn primary" id="bksave">Save bank details</button>',
+    });
+    const f = $('#bkf', m.el);
+    f.account_confirm.addEventListener('paste', (e) => e.preventDefault());
+    const save = async () => {
+      const err = $('#bkerr', m.el); err.hidden = true;
+      const body = Object.fromEntries(['holder', 'bank', 'account', 'account_confirm'].map((k) => [k, f[k].value.trim()]));
+      const norm = (s) => s.replace(/[\s-]+/g, '');
+      if (body.holder.length < 2) { err.textContent = 'Enter the account holder name'; err.hidden = false; return; }
+      if (body.bank.length < 2) { err.textContent = 'Enter the bank and branch'; err.hidden = false; return; }
+      if (body.account.length < 5) { err.textContent = 'Enter a valid account number'; err.hidden = false; return; }
+      if (norm(body.account) !== norm(body.account_confirm)) { err.textContent = 'Account numbers do not match. Please type it twice.'; err.hidden = false; f.account_confirm.focus(); return; }
+      const btn = $('#bksave', m.el); TN.setBusy(btn, true, 'Saving');
+      try {
+        const r = await api('/api/agent/bank', { method: 'PUT', body });
+        user.bank_details = r.bank_details;
+        toast('Bank details saved. The office will verify them before your payout.');
+        m.close(); shell.refreshBell(); if (onSaved) onSaved();
+      } catch (ex) { err.textContent = ex.message; err.hidden = false; TN.setBusy(btn, false); }
+    };
+    f.addEventListener('submit', (e) => { e.preventDefault(); save(); });
+    $('#bksave', m.el).onclick = save;
   }
 
   function bindCopy(root) {
@@ -714,8 +750,8 @@
           ${user.bank_details ? `<div class="notice" style="padding:10px 12px;white-space:pre-line">${icon('bank', 'sm')}<div>${esc(user.bank_details)}</div></div>`
             : `<div class="notice warn" style="padding:10px 12px">${icon('alert', 'sm')}<div>The store doesn't have your bank details yet, so they can't pay you.</div></div>`}</div>
         <div class="notice" style="margin-top:14px">${icon('info', 'sm')}<div class="small">Only the store can change these details. Something wrong or changed? Ask the store and they'll update it.</div></div>
-        <div style="margin-top:12px"><button type="button" class="btn primary" data-chat-ask="${esc(ask)}">${icon('chat', 'sm')}Ask the store to change something</button>
-          ${user.bank_details ? '' : `<button type="button" class="btn ghost" data-chat-ask="Please add my bank details for payouts:&#10;Account name: &#10;Bank and branch: &#10;Account number: ">${icon('bank', 'sm')}Send bank details</button>`}</div></div>
+        <div style="margin-top:12px;display:flex;flex-wrap:wrap;gap:8px"><button type="button" class="btn primary" id="pfBank">${icon('bank', 'sm')}${user.bank_details ? 'Update bank details' : 'Add bank details'}</button>
+          <button type="button" class="btn ghost" data-chat-ask="${esc(ask)}">${icon('chat', 'sm')}Ask the store to change other details</button></div></div>
       <div class="stack">
         <div class="card"><h3>Agent code</h3><span class="code-pill">${esc(user.agent_code)}</span>
           <p class="muted small" style="margin-top:10px">Member since ${TN.fmtDate(user.created_at)}</p></div>
@@ -724,6 +760,7 @@
           <label class="field"><span>New password</span><input class="input" type="password" name="password" autocomplete="new-password" minlength="8" required></label>
           <div><button class="btn ghost">Update password</button></div></div></form>
       </div></div>`;
+    if ($('#pfBank')) $('#pfBank').onclick = () => openBankModal(() => profile(view));
     $('#pw').addEventListener('submit', async (e) => {
       e.preventDefault();
       const f = e.target; const b = f.querySelector('button');

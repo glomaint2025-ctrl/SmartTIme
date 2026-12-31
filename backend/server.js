@@ -1533,6 +1533,21 @@ route('DELETE', '/api/agent/team/:id', { role: 'agent' }, async ({ params, user,
 route('PUT', '/api/agent/profile', { role: 'agent' }, async () => {
   throw new HttpError(403, 'Only the store can change your details. Send them a message to ask for a change.');
 });
+// Agents can save their own payout bank details (confirming the account number twice).
+// bank_checked is always cleared so the office still verifies it before paying.
+route('PUT', '/api/agent/bank', { role: 'agent' }, async ({ body, user, req, log }) => {
+  const holder = str(body.holder, { min: 2, max: 80, name: 'Account holder name' });
+  const bank = str(body.bank, { min: 2, max: 120, name: 'Bank and branch' });
+  const account = str(body.account, { min: 5, max: 40, name: 'Account number' });
+  const confirm = str(body.account_confirm, { min: 5, max: 40, name: 'Confirm account number' });
+  const norm = (s) => s.replace(/[\s-]+/g, '');
+  if (norm(account) !== norm(confirm)) throw bad('Account numbers do not match. Please type your account number twice.');
+  const details = `${holder}\n${bank}\n${account}`;
+  const before = user.bank_details || '';
+  await db.prepare("UPDATE users SET bank_details = ?, bank_checked = '' WHERE id = ?").run(details, user.id);
+  if (details !== before) await bankChanged(req, user, log, `the bank details of ${user.name}`, before, details);
+  return { ok: true, bank_details: details };
+});
 
 // ---------------------------------------------------------------- audit log helpers
 const ACCOUNT_STATUS = { pending: 'Waiting', active: 'Active', suspended: 'Suspended' };
