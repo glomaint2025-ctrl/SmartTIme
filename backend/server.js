@@ -949,6 +949,16 @@ route('POST', '/api/auth/phone-code', async ({ body, req }) => {
   return { ok: true, phone: `0${mobile}` };
 });
 
+// Verify the 6-digit SMS code immediately on the sign-up form (does not consume it until final registration submit).
+route('POST', '/api/auth/phone-code/verify', async ({ body }) => {
+  if (!sms.smsStatus().configured) throw new HttpError(503, 'SMS verification is not configured.');
+  const mobile = lkMobile(body.phone);
+  if (!mobile) throw bad('Please enter a valid mobile number');
+  if (!body.code) throw bad('Enter the 6-digit code from the SMS');
+  await checkPhoneCode(mobile, body.code);
+  return { ok: true, phone: `0${mobile}` };
+});
+
 // With SMS set up, the code from the phone is needed.
 route('POST', '/api/auth/register', async ({ body, req, log }) => {
   const checkPhone = sms.smsStatus().configured;

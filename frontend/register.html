@@ -33,7 +33,11 @@
         <div id="robot"></div>
         <div id="codeBox" hidden>
           <p class="hint" id="codeText" role="status"></p>
-          <label class="field"><span>Code from the SMS</span><input class="input" name="code" id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="7" placeholder="000000"></label>
+          <div class="phone-row">
+            <label class="field"><span>Code from the SMS</span><input class="input" name="code" id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="7" placeholder="000000"></label>
+            <button type="button" class="btn primary" id="verifyBtn">Verify</button>
+          </div>
+          <div id="codeOk" class="badge ok" style="margin-top:8px" hidden>&#10003; Phone number verified</div>
         </div>
         <div id="codeErr" class="form-error" role="alert" hidden></div>
         <label class="field"><span>Email</span><input class="input" name="email" type="email" autocomplete="email" maxlength="120" required><span class="hint">Your temporary password comes here after approval.</span></label>
@@ -108,7 +112,10 @@
     if (leader.value.trim() === c) $('#leaderHint').textContent = text;
   }, 400));
   let sentTo = '';
+  let verifiedTo = '';
   let timer = 0;
+  const verifyBtn = $('#verifyBtn');
+  const codeOk = $('#codeOk');
   // A new SMS can be asked for after 30 seconds.
   const wait = (left) => {
     clearTimeout(timer);
@@ -116,6 +123,29 @@
     sendBtn.textContent = left > 0 ? `Wait ${left}s` : sentTo ? 'Send again' : 'Send code';
     if (left > 0) timer = setTimeout(wait, 1000, left - 1);
   };
+  const verifyNow = async () => {
+    const val = code.value.replace(/\D/g, '');
+    if (!sentTo || val.length < 6) { fail($('#codeErr'), { message: 'Enter the 6-digit code from the SMS' }); code.focus(); return; }
+    $('#codeErr').hidden = true;
+    TN.setBusy(verifyBtn, true, 'Checking...');
+    try {
+      await TN.api('/api/auth/phone-code/verify', { method: 'POST', body: { phone: form.elements.phone.value, code: val } });
+      verifiedTo = sentTo;
+      code.readOnly = true;
+      verifyBtn.hidden = true;
+      codeOk.hidden = false;
+      sendBtn.hidden = true;
+    } catch (ex) {
+      verifiedTo = '';
+      fail($('#codeErr'), ex);
+    }
+    TN.setBusy(verifyBtn, false);
+  };
+  verifyBtn.onclick = verifyNow;
+  code.addEventListener('input', () => {
+    if (verifiedTo) return;
+    if (code.value.replace(/\D/g, '').length === 6) verifyNow();
+  });
   sendBtn.onclick = async () => {
     $('#codeErr').hidden = true;
     const to = digits();
@@ -128,6 +158,10 @@
     TN.setBusy(sendBtn, false);
     if (!r) return;
     sentTo = to;
+    verifiedTo = '';
+    code.readOnly = false;
+    verifyBtn.hidden = false;
+    codeOk.hidden = true;
     $('#codeText').textContent = `We sent a 6-digit code to ${r.phone}. It works for 10 minutes.`;
     $('#codeBox').hidden = false;
     code.value = '';
@@ -138,7 +172,12 @@
   form.elements.phone.addEventListener('input', () => {
     if (!sentTo || digits() === sentTo) return;
     sentTo = '';
+    verifiedTo = '';
     code.value = '';
+    code.readOnly = false;
+    verifyBtn.hidden = false;
+    codeOk.hidden = true;
+    sendBtn.hidden = !needCode;
     $('#codeBox').hidden = $('#codeErr').hidden = true;
     wait(0);
   });
@@ -146,8 +185,8 @@
     e.preventDefault();
     $('#err').hidden = $('#codeErr').hidden = true;
     if (!form.reportValidity()) return;
-    if (needCode && !code.value.trim()) {
-      fail($('#codeErr'), { message: sentTo ? 'Enter the code from the SMS' : 'Press "Send code" and enter the code from the SMS' });
+    if (needCode && verifiedTo !== digits()) {
+      fail($('#codeErr'), { message: sentTo ? 'Please verify the 6-digit SMS code first' : 'Press "Send code" and verify the code from the SMS' });
       (sentTo ? code : sendBtn).focus();
       return;
     }
