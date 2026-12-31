@@ -61,7 +61,7 @@ const GLOMA = [
       ta: { tagline: 'WhatsApp, Telegram க்கான AI வாடிக்கையாளர் சேவை.', description: 'GlomaMind உங்கள் வணிகத் தகவல்களைப் பயன்படுத்தி WhatsApp, Telegram இல் வரும் கேள்விகளுக்கு இரவும் பகலும் பதிலளிக்கிறது. உறுதியாகத் தெரியாதபோது உரையாடலை உங்கள் ஊழியர்களிடம் ஒப்படைக்கிறது.',
         features: ['உங்கள் WhatsApp Business எண் அல்லது Telegram bot இல் வேலை செய்யும்', 'உங்கள் விலைப்பட்டியல், தகவல்களிலிருந்து பதில்கள்', 'ஆங்கிலம், சிங்களம், சிங்லிஷ் புரியும்', 'ஊழியர்கள் உரையாடலை ஏற்க பொதுவான inbox'] },
     },
-    plans: [['Subscription', 'SUB', 'ask', 0, 'percent', 10, 1]] },
+    plans: [['Subscription', 'SUB', 'month', 15000, 'fixed', 5000, 1]] },
   { code: 'GLOMA-CUSTOM', name: 'Business Management Software', type: 'software', cat: 'business', featured: 0, delivery: MANUAL,
     tagline: 'Software made for the way your business works.',
     description: 'Tell us how your business works and what you want to manage. We plan the system with you and give you a price before any work starts.',
