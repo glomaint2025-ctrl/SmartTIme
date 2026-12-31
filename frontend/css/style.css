@@ -2128,6 +2128,16 @@ html:is([lang="si"], [lang="ta"]) :is(h1, h2, h3, h4) { line-height: 1.35; }
 .ds-map path:focus-visible { stroke: var(--ink); stroke-width: 3; outline: none; }
 .ds-map text { font-size: 11px; font-weight: 600; text-anchor: middle; pointer-events: none; fill: #14213a; }
 .ds-map text.on-more, .ds-map text.on-many { fill: #fff; } .ds-count { font-size: 13px; font-weight: 800; }
+.ov-map-panel { margin-bottom: 16px; }
+.ov-map-grid { display: grid; gap: 18px; grid-template-columns: minmax(220px, 320px) minmax(0, 1fr); align-items: center; }
+.ov-map svg { max-height: 360px; }
+.ov-net-side dl { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); margin: 0 0 14px; }
+.ov-net-side dl > div { padding: 12px 14px; border-radius: 12px; background: var(--surface-2); border: 1px solid var(--line); }
+.ov-net-side dt { font-size: 12px; color: var(--ink-3); margin-bottom: 4px; }
+.ov-net-side dd { margin: 0; font-size: 20px; font-weight: 800; color: var(--ink); }
+.ov-net-side dd small { font-size: 13px; font-weight: 600; color: var(--ink-3); }
+.ov-net-side dd.hot a, .ov-net-side dd.hot { color: var(--warn); }
+@media (max-width: 780px) { .ov-map-grid { grid-template-columns: minmax(0, 1fr); } .ov-map svg { max-height: 300px; } }
 .ds-vacant { fill: var(--ds-vacant); background: var(--ds-vacant); } .ds-pending { fill: var(--ds-pending); background: var(--ds-pending); }
 .ds-few { fill: var(--ds-few); background: var(--ds-few); } .ds-more { fill: var(--ds-more); background: var(--ds-more); } .ds-many { fill: var(--ds-many); background: var(--ds-many); }
 .ds-key { display: flex; flex-wrap: wrap; gap: 8px 16px; margin-top: 14px; }

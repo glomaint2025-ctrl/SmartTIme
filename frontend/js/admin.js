@@ -326,7 +326,10 @@
   async function overview(view) {
     shell.actions(`<button class="btn sm brand" data-new-product>${icon('plus', 'sm')}<span class="desktop-only">Add product</span></button>`);
     const range = TN.store.get('ovRange', '30');
-    const o = await refreshBadges(range) || await api(`/api/admin/overview?range=${range}`);
+    const [o, distData] = await Promise.all([
+      refreshBadges(range).then((x) => x || api(`/api/admin/overview?range=${range}`)),
+      api('/api/admin/districts').catch(() => null),
+    ]);
     const d = o.dash;
     const vs = d.range === 'all' ? 'all time' : d.range === 'month' ? 'vs last month' : `vs previous ${d.days} days`;
     const hour = new Date().getHours();
@@ -420,19 +423,30 @@
       <div style="min-width:0"><b>${esc(a.who)}</b><small>${TN.timeAgo(a.t)}</small><p>${esc(a.what)}${a.amount ? ` &middot; ${esc(money(a.amount))}` : ''}</p></div></div>`).join('')}</div>`
       : `<div class="ov-empty">${icon('clock', 'lg')}<b>No activity yet</b></div>`;
 
+    const M = TN.DISTRICT_MAP;
+    const ovMapHtml = M && distData ? `<div class="ds-map ov-map" id="ovMap"><svg viewBox="${M.box}" role="group" aria-label="Sri Lanka, 25 districts">${TN.DISTRICTS.map((name) => {
+      const x = distData.districts.find((r) => r.name === name) || { state: 'vacant', active: 0, pending: 0 };
+      const label = `${name}: ${x.active} active${x.pending ? `, ${x.pending} waiting` : ''}`;
+      return `<path d="${M.paths[name]}" class="ds-${x.state}" data-d="${esc(name)}" tabindex="0" role="button" aria-label="${esc(label)}"><title>${esc(label)}</title></path>`;
+    }).join('')}${TN.DISTRICTS.map((name) => {
+      const x = distData.districts.find((r) => r.name === name) || { state: 'vacant', active: 0 };
+      return `<text x="${M.at[name][0]}" y="${M.at[name][1]}" class="on-${x.state}">${name.split(' ').map((w, i) => `<tspan x="${M.at[name][0]}" dy="${i ? 13 : 0}">${esc(w)}</tspan>`).join('')}<tspan class="ds-count" x="${M.at[name][0]}" dy="13">${x.active || ''}</tspan></text>`;
+    }).join('')}</svg></div>` : '';
+
     view.innerHTML = `
       <div class="ov-head"><div><h2>${hello}, ${esc(user.name.split(' ')[0])} 👋</h2><p>Here's how your store is doing, ${esc(d.label)}.</p></div>
         <label class="range-select">${icon('calendar', 'sm')}<span class="sr-only">Date range</span><select id="ovRange">${RANGES.map(([k, l]) => `<option value="${k}" ${k === d.range ? 'selected' : ''}>${l}</option>`).join('')}</select></label></div>
+      <section class="panel ov-map-panel"><div class="panel-head"><h3>Sri Lanka Network Map</h3><a href="#districts" class="link-arrow">Open full map ${icon('arrowRight', 'sm')}</a></div>
+        <div class="ov-map-grid">${ovMapHtml}<div class="ov-net-side"><dl>${[['Districts with people', `${d.network.districts} <small>/ 25</small>`], ['Managers', d.network.managers], ['Team Leaders', d.network.leaders], ['Sales Partners', d.network.partners],
+          ['Leads past their days', d.network.late_leads, '#leads', d.network.late_leads], [`Paid orders, ${esc(d.label)}`, d.network.sales], ['Commission to pay', money(o.commission_owed), '#payouts']]
+          .map(([k, v, href, hot]) => `<div><dt>${k}</dt><dd${hot ? ' class="hot"' : ''}>${href ? `<a href="${href}">${v}</a>` : v}</dd></div>`).join('')}</dl>
+          <div class="ds-legend"><span><i class="ds-vacant"></i>0</span><span><i class="ds-pending"></i>Waiting</span><span><i class="ds-few"></i>1–20</span><span><i class="ds-more"></i>21–50</span><span><i class="ds-many"></i>51+</span></div></div></div></section>
       <div class="kpis">
         ${kpi('Orders', String(d.kpis.orders.value), d.kpis.orders.change, 'receipt', 'info', series(d.spark, 'n', d), 'var(--info)')}
         ${kpi('Revenue', kpiMoney(d.kpis.revenue.value), d.kpis.revenue.change, 'cash', 'ok', series(d.spark, 'rev', d), 'var(--ok)', money(d.kpis.revenue.value), 'paid orders')}
         ${kpi('Customers', String(o.total_customers), null, 'users', 'accent', [], 'var(--chart-2)', '', 'all time', '')}
         ${kpi('Active agents', String(o.active_agents), null, 'users', 'brand', [], 'var(--brand)', '', 'currently active', '')}
       </div>
-      <section class="panel ov-net"><div class="panel-head"><h3>Your network</h3><a href="#districts" class="link-arrow">Open the map ${icon('arrowRight', 'sm')}</a></div>
-        <dl>${[['Districts with people', `${d.network.districts} <small>/ 25</small>`], ['Managers', d.network.managers], ['Team Leaders', d.network.leaders], ['Sales Partners', d.network.partners],
-          ['Leads past their days', d.network.late_leads, '#leads', d.network.late_leads], [`Paid orders, ${esc(d.label)}`, d.network.sales], ['Commission to pay', money(o.commission_owed), '#payouts']]
-          .map(([k, v, href, hot]) => `<div><dt>${k}</dt><dd${hot ? ' class="hot"' : ''}>${href ? `<a href="${href}">${v}</a>` : v}</dd></div>`).join('')}</dl></section>
       <div class="ov-grid g-dashboard">
         <section class="panel"><div class="panel-head"><h3>Sales overview</h3><div class="legend"><span><i style="background:var(--brand)"></i>Revenue</span><span><i style="background:var(--chart-2)"></i>Profit</span></div></div>${lineHtml}</section>
         <section class="panel"><div class="panel-head"><h3>Top products</h3><a href="#products" class="link-arrow">View all ${icon('arrowRight', 'sm')}</a></div>${topProductsHtml}</section>
@@ -454,6 +468,7 @@
         <section class="panel"><div class="panel-head"><h3>Activity</h3><span class="small muted">Latest</span></div>${feedHtml}</section>
       </div>`;
     $('#ovRange').addEventListener('change', (e) => { TN.store.set('ovRange', e.target.value); overview(view); });
+    if ($('#ovMap')) $('#ovMap').addEventListener('click', (e) => { if (e.target.closest('path[data-d]')) location.hash = 'districts'; });
     view.querySelectorAll('[data-go-order]').forEach((r) => r.addEventListener('click', () => goSearch('orders', r.dataset.goOrder)));
     view.querySelectorAll('[data-go-agent]').forEach((r) => r.addEventListener('click', () => goSearch('agents', r.dataset.goAgent)));
   }
