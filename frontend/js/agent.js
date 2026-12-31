@@ -24,7 +24,7 @@
   const setupLine = (p) => (p.setup_fee ? `<small class="setup-line">${TN.setupNote(p)}</small>` : '');
   const rateLabel = (p) => (p.setup_fee ? 'With the setup fee' : p.commission_type === 'percent' ? `${+Number(p.commission_value).toFixed(2)}% of price` : 'Fixed per sale');
   const commissionState = (o) => (o.status === 'cancelled' ? '<span class="badge bad">None</span>' : o.status === 'refunded' ? '<span class="badge bad">Taken back</span>'
-    : o.approved ? '<span class="badge ok">Earned</span>' : o.checking && o.status !== 'awaiting_payment' ? '<span class="badge info">Office is checking</span>' : o.status === 'awaiting_payment' ? '<span class="badge">Not paid yet</span>' : '<span class="badge warn">Pending</span>');
+    : o.approved ? '<span class="badge ok">Earned</span>' : o.checking && o.status !== 'awaiting_payment' ? '<span class="badge info">Office is checking</span>' : o.status === 'awaiting_payment' ? '<span class="badge">Not paid yet</span>' : o.my_share ? '<span class="badge warn">Pending</span>' : '<span class="badge">None</span>');
   const canHaveTeam = (user.level || 1) < 3;
   const { LEVEL_NAME } = TN;
   const UNDER = LEVEL_NAME[(user.level || 1) + 1]; // who is directly in this agent's team
@@ -62,7 +62,8 @@
     training: ['book', 'brand', 'training', () => 'New training lesson'], marketing: ['image', 'brand', 'training', () => 'New marketing file'],
     lead_accept: ['briefcase', 'ok', 'leads', () => 'The office accepted your customer'], lead_extend: ['briefcase', 'ok', 'leads', () => 'You got more days for a customer'],
     lead_transfer: ['briefcase', 'brand', 'leads', () => 'The office gave you a customer'], lead_lost: ['briefcase', 'warn', 'leads', () => 'The office closed a customer'], lead_answer: ['briefcase', 'info', 'leads', () => 'The office answered your request'],
-    check_kept: ['check', 'ok', 'orders', (x) => `The office checked ${x.order}. The sale is yours.`], check_moved: ['refresh', 'warn', 'payouts', (x) => `The office gave the sale ${x.order} to another agent`], check_got: ['wallet', 'ok', 'orders', (x) => `The office gave you the sale ${x.order}`],
+    check_kept: ['check', 'ok', 'orders', (x) => `The office checked ${x.order}. The sale is yours.`], check_moved: ['refresh', 'warn', 'payouts', (x) => `The office gave the sale ${x.order} to another agent`], check_none: ['refresh', 'warn', 'payouts', (x) => `No commission for ${x.order}: you ordered it with your own code`],
+    check_got: ['wallet', 'ok', 'orders', (x) => `The office gave you the sale ${x.order}`],
     helped: ['wallet', 'ok', 'payouts', (x) => `You get a share for helping with ${x.order}`],
     device: ['shield', 'warn', 'profile', () => 'Your account was opened on a new device'], wrong: ['shield', 'bad', 'profile', () => 'Many wrong passwords for your account'],
   };
@@ -144,7 +145,7 @@
       <div style="text-align:right"><div class="comm"><b>+${money(o.my_share)}</b></div>${TN.statusPill(o.status)}</div></div>`).join('')}</div>`
       : `<div class="empty" style="padding:24px">${icon('receipt', 'lg')}<b style="margin-top:10px">No orders yet</b>Share your link below to get your first sale.</div>`;
 
-    const storeUrl = refLink();
+    const storeUrl = `${location.origin}/products?ref=${encodeURIComponent(user.agent_code)}`; // every product, with the agent's name
     const inviteUrl = `${location.origin}/register?role=${(user.level || 1) + 1}&code=${encodeURIComponent(user.agent_code)}`;
 
     // One link in one row: what it is for, the link (press to copy) and WhatsApp.
@@ -163,7 +164,7 @@
         <button type="button" class="btn sm ghost" id="ovAddMem">${icon('plus', 'sm')}Add ${esc(UNDER)}</button>
       </div>` : ''}
       <div class="ov-links">
-        ${linkRow({ ic: 'bag', title: 'Share with customers', text: 'Every order from this link is yours, for 30 days.', url: storeUrl, message: `Software, websites and digital tools at ${settings.store_name}: ${storeUrl}` })}
+        ${linkRow({ ic: 'bag', title: 'Share all products', text: 'One link with every product and your name. Every order from it is yours, for 30 days.', url: storeUrl, message: `Software, websites and digital tools at ${settings.store_name}: ${storeUrl}` })}
         ${canHaveTeam ? linkRow({ ic: 'users', team: true, title: `Invite a ${UNDER}`, text: 'They sign up here and join your team.', url: inviteUrl, message: `Join my team as a ${UNDER} at ${settings.store_name}! Register here: ${inviteUrl}` }) : ''}
       </div>
       <div class="stats agent-metrics">

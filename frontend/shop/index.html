@@ -41,11 +41,16 @@
 </main>
 
 <script src="/js/common.js"></script>
+<script src="/js/offer.js"></script>
 <script src="/js/browse.js"></script>
 <script src="/js/logo.js"></script>
 <script>
-TN.logoBuild(TN.$('#mark'));
-TN.mountStore('shop').then(() => TN.browse({ useUrl: true }));
+(async () => {
+  if (await TN.offerShop()) return; // an agent's link has its own page
+  TN.logoBuild(TN.$('#mark'));
+  await TN.mountStore('shop');
+  TN.browse({ useUrl: true });
+})();
 </script>
 </body>
 </html>

@@ -49,7 +49,7 @@
     if (w.agents) todo.push({ icon: 'users', tone: 'brand', label: `${many(w.agents, 'agent', 'agents')} to approve`, sub: 'New sign-ups waiting', href: '#applicants' });
     if (w.calls) todo.push({ icon: 'phone', tone: 'warn', label: `Call ${many(w.calls, 'applicant', 'applicants')}`, sub: 'The day of the next call is here', href: '#applicants' });
     if (w.leads) todo.push({ icon: 'briefcase', tone: 'warn', label: `${many(w.leads, 'customer lead', 'customer leads')} to check`, sub: 'The days are over, or an agent asks', href: '#leads' });
-    if (w.checks) todo.push({ icon: 'briefcase', tone: 'warn', label: `Decide who gets the commission of ${many(w.checks, 'order', 'orders')}`, sub: 'The customer is the lead of another agent', href: '#payouts', go: () => { payTab = 'check'; if (location.hash === '#payouts') shell.refresh(); else location.hash = 'payouts'; } });
+    if (w.checks) todo.push({ icon: 'briefcase', tone: 'warn', label: `Decide who gets the commission of ${many(w.checks, 'order', 'orders')}`, sub: 'Lead of another agent, or an own order', href: '#payouts', go: () => { payTab = 'check'; if (location.hash === '#payouts') shell.refresh(); else location.hash = 'payouts'; } });
     if (w.no_cost) todo.push({ icon: 'alert', tone: 'warn', label: `Add your cost: commission of ${many(w.no_cost, 'order', 'orders')} waits`, sub: 'It cannot be approved without the cost', href: '#payouts' });
     if (w.commissions) todo.push({ icon: 'wallet', tone: 'ok', label: `Approve commission of ${many(w.commissions, 'order', 'orders')}`, sub: 'The time for refunds is over', href: '#payouts' });
     if (w.unread) todo.push({ icon: 'chat', tone: 'info', label: many(w.unread, 'unread message', 'unread messages'), sub: 'From your agents', href: '#messages' });
@@ -374,7 +374,7 @@
     for (const k of o.low_keys.slice(0, 3)) todos.push(['#products', `Add keys for ${k.name}`, k.keys ? `Only ${k.keys} left` : 'Sold out until you add more', k.keys ? `${k.keys} left` : 'Sold out', !k.keys]);
     if (o.commission_owed > 0) todos.push(['#payouts', `Pay agents ${money(o.commission_owed)}`, 'Approved commission, ready to be paid', 'This week', false]);
     if (o.renewals) todos.push(['#renewals', `${o.renewals} plan${o.renewals === 1 ? '' : 's'} to be paid again`, 'The next payment is due', 'Today', true]);
-    if (o.to_check) todos.push(['#payouts', `Decide who gets the commission of ${o.to_check} order${o.to_check === 1 ? '' : 's'}`, 'The customer is the lead of another agent', 'This week', false]);
+    if (o.to_check) todos.push(['#payouts', `Decide who gets the commission of ${o.to_check} order${o.to_check === 1 ? '' : 's'}`, 'Lead of another agent, or an own order', 'This week', false]);
     if (o.no_cost) todos.push(['#payouts', `Add your cost for ${o.no_cost} order${o.no_cost === 1 ? '' : 's'}`, 'Their commission cannot be approved without it', 'This week', false]);
     if (o.to_approve) todos.push(['#payouts', `Approve commission of ${o.to_approve} order${o.to_approve === 1 ? '' : 's'}`, 'Delivered, and the time for refunds is over', 'This week', false]);
     if (o.commission_back > 0) todos.push(['#payouts', `Get back ${money(o.commission_back)}`, 'Paid to agents for orders that were refunded later', 'This week', false]);
@@ -2663,7 +2663,7 @@
         ${TN.statCard({ label: 'Paid so far', value: money(real.reduce((t, p) => t + p.amount, 0)), sub: `${real.length} payment${real.length === 1 ? '' : 's'}`, ic: 'check', tone: 'ok' })}
       </div>
       ${held.length && !finance ? `<div class="notice warn cost-note">${icon('alert')}<div><b>Commission of ${held.length} order${held.length === 1 ? '' : 's'} waits for your cost.</b> ${money(held.reduce((t, o) => t + o.amount, 0))} is not paid to agents until you add what the product costs you.</div><button type="button" class="btn sm primary" data-tab="cost">Add costs</button></div>` : ''}
-      ${reviews.open.length ? `<div class="notice warn cost-note">${icon('briefcase')}<div><b>${reviews.open.length === 1 ? '1 order is' : `${reviews.open.length} orders are`} for the lead of another agent.</b> The commission waits until you decide who gets it.</div><button type="button" class="btn sm primary" data-tab="check">Review</button></div>` : ''}
+      ${reviews.open.length ? `<div class="notice warn cost-note">${icon('briefcase')}<div><b>${reviews.open.length === 1 ? '1 order waits' : `${reviews.open.length} orders wait`} for your decision.</b> The customer is the lead of another agent, or the agent ordered with their own code. The commission waits until you decide.</div><button type="button" class="btn sm primary" data-tab="check">Review</button></div>` : ''}
       ${bal.ok ? '' : `<div class="notice warn cost-note">${icon('alert')}<div><b>Some balances are not right.</b> The ledger does not say the same as the orders and payouts. Look before you pay anyone.</div><button type="button" class="btn sm primary" data-tab="bal">Look</button></div>`}
       <div class="chips" id="payTabs" role="tablist" style="margin:16px 0 14px"></div>
       <div id="pfbox"></div><div id="pfsum"></div><div id="payList"></div></div>`;
@@ -2695,7 +2695,7 @@
         const rows = wait.orders.filter((o) => o.split.some((x) => agentOk(x.agent_id)));
         shown = rows;
         const ready = finance ? [] : rows.filter(ripe);
-        const state = (o) => (o.status !== 'delivered' ? '<span class="badge info">Not delivered yet</span>' : o.checking ? '<span class="badge bad">Lead of another agent</span>' : o.held ? `<span class="badge bad">${finance ? 'Waits for the admin' : 'Your cost is missing'}</span>` : ripe(o) ? '<span class="badge ok">Ready to approve</span>'
+        const state = (o) => (o.status !== 'delivered' ? '<span class="badge info">Not delivered yet</span>' : o.checking ? '<span class="badge bad">To review</span>' : o.held ? `<span class="badge bad">${finance ? 'Waits for the admin' : 'Your cost is missing'}</span>` : ripe(o) ? '<span class="badge ok">Ready to approve</span>'
           : `<span class="badge warn">${wait.auto ? 'By itself on' : 'Refunds until'} ${niceDay(o.due)}</span>`);
         const act = (o) => (finance ? '' : o.checking ? '<button class="btn sm primary" data-tab="check">Review</button>' : o.held ? '<button class="btn sm ghost" data-tab="cost">Add cost</button>' : o.status === 'delivered' ? `<button class="btn sm ${ripe(o) ? 'primary' : 'ghost'}" data-approve="${o.id}">${ripe(o) ? 'Approve' : 'Approve now'}</button>` : '');
         const split = (o) => o.split.map((x) => `${esc(x.name)} <span class="muted">${ROLE[x.role]}</span> <b class="tnum">${money(x.amount)}</b>`).join('<br>');
@@ -2713,12 +2713,13 @@
         const side = (tone, label, name, code, text) => `<div class="cr-side ${tone}"><small>${label}</small><b>${esc(name)}</b><span class="muted small">${esc(code)}</span><p>${text}</p></div>`;
         const lead = (x) => `Wrote the lead on ${TN.fmtDate(x.lead_at)}. ${x.follows ? `${x.follows} follow-up${x.follows === 1 ? '' : 's'}, the last on ${TN.fmtDate(x.last_follow)}.` : 'No follow-ups yet.'}`;
         const flag = (x) => (x.lead_status === 'review' ? '<span class="badge warn">Lead not accepted yet</span>' : x.late ? '<span class="badge warn">The days of the lead were over</span>' : x.lead_status === 'lost' ? '<span class="badge">Lead closed since</span>' : '');
+        const same = { phone: 'Same phone number as the agent.', email: 'Same email as the agent.', both: 'Same phone number and email as the agent.' };
         return `${rows.length ? `<div class="cr-list">${rows.map((x) => `<article class="card cr"><div class="cr-top"><div class="grow"><b>${esc(x.order_no)}, ${esc(x.product_name)}</b>
-              <span class="muted small">${esc(x.customer_name)}, ${esc(x.phone)}. Lead: ${esc(x.business)}${x.person ? ` (${esc(x.person)})` : ''}</span></div>${flag(x)}</div>
-            <div class="cr-two">${side('', 'Sold the order', x.seller, x.seller_code, `Order on ${TN.fmtDate(x.ordered_at)}.`)}${side('own', 'Has the lead', x.owner, x.owner_code, lead(x))}</div>
+              <span class="muted small">${esc(x.customer_name)}, ${esc(x.phone)}${x.lead_id ? `. Lead: ${esc(x.business)}${x.person ? ` (${esc(x.person)})` : ''}` : ''}</span></div>${x.own ? '<span class="badge bad">Own order</span>' : ''}${flag(x)}</div>
+            <div class="cr-two">${side('', 'Sold the order', x.seller, x.seller_code, `Order on ${TN.fmtDate(x.ordered_at)}.`)}${x.own ? side('own', 'Ordered for', x.customer_name, x.own === 'email' ? x.email : x.phone, same[x.own]) : ''}${x.lead_id ? side(x.own ? '' : 'own', 'Has the lead', x.owner, x.owner_code, lead(x)) : ''}</div>
             <div class="cr-foot"><span>Commission <b>${money(x.seller_split.reduce((t, y) => t + y.amount, 0))}</b>${x.renewals ? `, with ${x.renewals} later payment${x.renewals === 1 ? '' : 's'}` : ''}</span><button class="btn sm primary" data-review="${x.order_id}">Decide</button></div></article>`).join('')}</div>`
-          : empty('check', 'Nothing to review', reviews.open.length ? 'Try removing a filter.' : 'An order shows here when its customer is the lead of another agent.')}
-          ${reviews.done.length ? `<div class="card" style="margin-top:16px"><div class="card-title"><h3>Decided</h3></div><div class="list-rows">${reviews.done.map((x) => `<div><div style="flex:1;min-width:0"><b>${esc(x.order_no)}: ${esc(x.decision === 'owner' ? x.owner : x.seller)} got the sale</b>
+          : empty('check', 'Nothing to review', reviews.open.length ? 'Try removing a filter.' : 'An order shows here when its customer is the lead of another agent, or when an agent orders with their own code.')}
+          ${reviews.done.length ? `<div class="card" style="margin-top:16px"><div class="card-title"><h3>Decided</h3></div><div class="list-rows">${reviews.done.map((x) => `<div><div style="flex:1;min-width:0"><b>${esc(x.order_no)}: ${x.decision === 'none' ? `no commission, own order of ${esc(x.seller)}` : `${esc(x.decision === 'owner' ? x.owner : x.seller)} got the sale`}</b>
             <div class="small muted" style="overflow-wrap:anywhere">${TN.fmtDate(x.closed_at)}, ${esc(x.who)}: ${esc(x.reason)}</div></div></div>`).join('')}</div></div>` : ''}`;
       },
       cost() {
@@ -2783,7 +2784,7 @@
     const csv = {
       pay: ['agents-to-pay', ['Agent', 'Code', 'District', 'Ready to pay', 'Approved for later', 'Payout day', 'Pending', 'Paid so far', 'Bank details'], (a) => [a.name, a.agent_code, a.district, a.stats.available, a.stats.soon, a.stats.soon_at, a.stats.pending, a.stats.paid, a.bank_details]],
       wait: ['commission-waiting', ['Order', 'Customer', 'Paid', 'Delivered', 'Approved on', 'Commission', 'Who gets it'], (o) => [o.order_no, o.customer_name || '', o.paid_at, o.delivered_at, o.due, o.amount, o.split.map((x) => `${x.name} ${x.amount}`).join('; ')]],
-      check: ['commission-to-review', ['Order', 'Product', 'Customer', 'Phone', 'Sold by', 'Business', 'Lead of', 'Lead since', 'Follow-ups', 'Commission'], (x) => [x.order_no, x.product_name, x.customer_name, x.phone, x.seller, x.business, x.owner, x.lead_at, x.follows, x.seller_split.reduce((t, y) => t + y.amount, 0)]],
+      check: ['commission-to-review', ['Order', 'Product', 'Customer', 'Phone', 'Sold by', 'Business', 'Lead of', 'Lead since', 'Follow-ups', 'Commission', 'Own order'], (x) => [x.order_no, x.product_name, x.customer_name, x.phone, x.seller, x.business || '', x.owner || '', x.lead_at || '', x.lead_id ? x.follows : '', x.seller_split.reduce((t, y) => t + y.amount, 0), x.own && `Same ${x.own === 'both' ? 'phone and email' : x.own}`]],
       cost: ['missing-costs', ['Product', 'Plan', 'Price', 'Orders without cost', 'Orders waiting'], (c) => [c.product_name, c.plan_name, c.price, c.orders, c.waiting]],
       hist: ['payouts', ['Date', 'Agent', 'Code', 'Amount', 'Method', 'Reference', 'Note', 'Recorded by', 'Undone', 'Why undone'], (p) => [p.created_at, p.agent_name, p.agent_code, p.amount, p.method, p.ref, p.note, p.who, p.undone_at, p.undone_note]],
       book: ['commission-ledger', ['Line', 'Date', 'Agent', 'Code', 'What happened', 'Amount', 'Approved amount', 'Order', 'Part', 'Payout day', 'Reference', 'Note', 'By'], (x) => [x.id, x.at, x.agent_name, x.agent_code, LINE[x.kind][0], x.amount, x.kind === 'approve' ? x.base : '', x.order_no, x.role ? ROLE[x.role] : '', x.ready_at, x.ref, x.note, x.who]],
@@ -2841,16 +2842,17 @@
       if (hit('review')) {
         const x = reviews.open.find((y) => y.order_id === Number(hit('review').dataset.review));
         const parts = (l) => (l.length ? l.map((y) => `${esc(y.name)} ${ROLE[y.role]} <strong class="tnum">${money(y.amount)}</strong>`).join('<br>') : 'No commission');
-        const off = x.owner_status !== 'active';
+        const off = x.owner_status !== 'active', give = x.lead_id && x.owner_id !== x.seller_id;
         askForm({ title: `Who gets the commission of ${x.order_no}?`, ok: 'Save decision',
           body: `<label class="pick"><input type="radio" name="crw" value="seller"><span><b>${esc(x.seller)} keeps the sale</b><small>${parts(x.seller_split)}</small></span></label>
-            <label class="pick" ${off ? 'style="opacity:.6"' : ''}><input type="radio" name="crw" value="owner" ${off ? 'disabled' : ''}><span><b>Give the sale to ${esc(x.owner)}</b><small>${off ? 'This agent is not active' : parts(x.owner_split)}</small></span></label>
-            <p class="small muted" style="margin:0">${x.products > 1 ? 'This order has other products too. The whole order goes to one agent. ' : ''}If the customer pays every month or year, the later payments go to the same agent too. This cannot be changed afterwards.</p>
-            ${field('Reason', '<input class="input" id="crr" maxlength="300" placeholder="e.g. First talked to the customer in May">', '(only the office sees it)')}`,
+            ${x.own ? '<label class="pick"><input type="radio" name="crw" value="none"><span><b>No commission</b><small>The agent bought it for themselves. Nobody gets commission, also not their leaders.</small></span></label>' : ''}
+            ${give ? `<label class="pick" ${off ? 'style="opacity:.6"' : ''}><input type="radio" name="crw" value="owner" ${off ? 'disabled' : ''}><span><b>Give the sale to ${esc(x.owner)}</b><small>${off ? 'This agent is not active' : parts(x.owner_split)}</small></span></label>` : ''}
+            <p class="small muted" style="margin:0">${x.products > 1 ? 'This order has other products too. The decision is for the whole order. ' : ''}If the customer pays every month or year, it is the same for the later payments. This cannot be changed afterwards.</p>
+            ${field('Reason', `<input class="input" id="crr" maxlength="300" placeholder="${x.own ? 'e.g. Bought it for their own shop' : 'e.g. First talked to the customer in May'}">`, '(only the office sees it)')}`,
           save: async (el) => {
             const c = el.querySelector('[name=crw]:checked');
             if (!c) throw new Error('Choose who gets the commission');
-            const r = await api(`/api/admin/commissions/checks/${x.order_id}`, { method: 'POST', body: { decision: c.value, reason: $('#crr', el).value, owner_id: x.owner_id } }); toast(`${r.order_no}: the commission goes to ${r.to}`); refreshBadges();
+            const r = await api(`/api/admin/commissions/checks/${x.order_id}`, { method: 'POST', body: { decision: c.value, reason: $('#crr', el).value, owner_id: x.owner_id || undefined } }); toast(`${r.order_no}: the commission goes to ${r.to}`); refreshBadges();
           } });
       } else if (hit('pay')) payoutForm(Number(hit('pay').dataset.pay), shell.refresh);
       else if (hit('approve')) {

@@ -2306,10 +2306,12 @@ async function renewalSplit(sub, amount, n) {
   const st = await getSettings();
   return shareSub(sub, subs.commission(sub, amount, n, subs.commMonths(st), { pct: capPct(st, 'comm_cap_renew'), ...await renewalCost(sub, n) }));
 }
+// The office decided that nobody gets commission for this plan, because the agent bought it themselves (backend/src/checks.js).
+const noShare = (sub) => db.prepare("SELECT 1 FROM order_checks WHERE order_id = ? AND decision = 'none'").get(sub.order_id);
 // Between the original seller and the leaders they had at the first sale.
 async function shareSub(sub, total) {
   const seller = await agentRow(sub.seller_id);
-  if (!seller || !total) return [];
+  if (!seller || !total || await noShare(sub)) return [];
   const first = await db.prepare('SELECT team FROM orders WHERE id = ?').get(sub.order_id);
   const levels = new Map(pj((first && first.team) || '[]', []).map((x) => [x.id, x.level]));
   return withoutGone(seller, await splitCommission(seller, total, null, { parent: await agentRow(sub.parent_id), grand: await agentRow(sub.grand_id), levels }));
@@ -2732,11 +2734,12 @@ async function planChoices(sub) {
   const ovs = await overridesFor(seller && seller.id);
   const st = await getSettings();
   const old = await renewalCost(sub, 1);
+  const none = await noShare(sub);
   const { days, part } = subs.restOf(sub, today);
   const list = sub.product_id ? await db.prepare('SELECT * FROM plans WHERE product_id = ? AND billing = ? AND id IS DISTINCT FROM ? ORDER BY sort, id').all(sub.product_id, sub.billing, sub.plan_id) : [];
   return { days, late: sub.next_at < today, plans: list.map((pl) => {
     const pr = priceFor(pl, seller, ovs.get(pl.id));
-    const [renew_type, renew_value] = seller ? subs.renewRule(pl, pr.price, pr.full, priceFor({ ...pl, price: pr.price }, { commission_rate: null }).commission) : [pl.renew_type, pl.renew_value];
+    const [renew_type, renew_value] = none ? ['percent', 0] : seller ? subs.renewRule(pl, pr.price, pr.full, priceFor({ ...pl, price: pr.price }, { commission_rate: null }).commission) : [pl.renew_type, pl.renew_value];
     const price = pr.price * sub.qty;
     const known = costKnown(pl) && old.known;
     return { id: pl.id, name: pl.name, full_name: paidPlanName(pl), price, active: !!pl.active, renew_type, renew_value, known,
@@ -3410,7 +3413,7 @@ route('POST', '/api/admin/agents/:id/reject', { role: 'admin' }, async ({ params
 });
 
 // ---------------------------------------------------------------- customer leads and meetings (backend/src/leads.js)
-// Orders for a customer who is the lead of another agent: the commission waits for the office (backend/src/checks.js).
+// Orders for a customer who is the lead of another agent, or for the agent themselves: the commission waits for the office (backend/src/checks.js).
 const checks = require('./src/checks')({ route, HttpError, bad, str, splitByOrder, saveSplit, agentRow, syncLedger, startPlans });
 const leads = require('./src/leads')({ route, HttpError, bad, str, int, cleanDistrict, localNow, countTry: sec.countTry, mail,
   mailWrap: async (a, rows) => {
@@ -3985,7 +3988,7 @@ route('POST', '/api/admin/commissions/approve', { role: 'admin' }, async ({ body
   if (!ids.length) throw bad('Choose an order');
   await syncLedger();
   const n = await ledger.approve(await getSettings(), ids, user.name, localNow().slice(0, 10));
-  if (!n && (await db.prepare(`SELECT COUNT(*) n FROM orders o WHERE o.id = ANY(?) AND ${ledger.CHECKING}`).get(ids)).n) throw bad('The customer is the lead of another agent. Decide first who gets the commission (Payouts, To review).');
+  if (!n && (await db.prepare(`SELECT COUNT(*) n FROM orders o WHERE o.id = ANY(?) AND ${ledger.CHECKING}`).get(ids)).n) throw bad('The customer is the lead of another agent, or the agent ordered it themselves. Decide first who gets the commission (Payouts, To review).');
   if (!n) throw bad((await db.prepare(`SELECT COUNT(*) n FROM orders o WHERE o.id = ANY(?) AND ${ledger.HELD}`).get(ids)).n ? 'Add your cost of the product first (Payouts, Missing costs). Then the commission can be approved.' : 'Nothing to approve. The order has to be delivered first.');
   const nos = (await db.prepare(`SELECT o.order_no FROM orders o WHERE o.id = ANY(?) AND o.status = 'delivered' AND NOT ${ledger.HELD} AND NOT ${ledger.CHECKING} ORDER BY o.id`).all(ids)).map((x) => x.order_no);
   await log({ kind: 'payouts', what: `Approved the commission of ${n} order${n === 1 ? '' : 's'}`, now: nos.slice(0, 10).join(', ') + (nos.length > 10 ? ` and ${nos.length - 10} more` : '') });

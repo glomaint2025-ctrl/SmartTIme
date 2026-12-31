@@ -474,6 +474,18 @@ const CHECK_SALE = `INSERT INTO order_checks (order_id, lead_id, seller_id) SELE
     AND l.phone_key = right(regexp_replace(o.phone, '[^0-9]', '', 'g'), 9) AND l.product_id IN (SELECT i.product_id FROM order_items i WHERE i.order_id = o.id)
   WHERE o.id = ? AND o.sub_id IS NULL AND NOT EXISTS (SELECT 1 FROM leads m WHERE m.owner_id = o.agent_id AND m.status = 'open' AND m.product_id = l.product_id AND m.phone_key = l.phone_key)
   ORDER BY (l.status = 'open') DESC, l.id LIMIT 1 ON CONFLICT DO NOTHING`;
+// An agent who ordered with their own code: the phone number or the email of the customer is the agent's own. own = what is the same (phone, email or both).
+// Such an order waits for the office too. It can also be for the lead of another agent, so lead_id is filled in when there is one.
+const OWN_SALE = `INSERT INTO order_checks (order_id, lead_id, seller_id, own) SELECT x.id, x.lead_id, x.agent_id, CASE WHEN x.p AND x.e THEN 'both' WHEN x.p THEN 'phone' ELSE 'email' END
+  FROM (SELECT o.id, o.agent_id, o.status, o.sub_id, (SELECT k.lead_id FROM order_checks k WHERE k.order_id = o.id) AS lead_id,
+      length(regexp_replace(o.phone, '[^0-9]', '', 'g')) >= 9 AND right(regexp_replace(o.phone, '[^0-9]', '', 'g'), 9) = right(regexp_replace(u.phone, '[^0-9]', '', 'g'), 9) AS p,
+      trim(o.email) <> '' AND lower(trim(o.email)) = lower(trim(u.email)) AS e
+    FROM orders o JOIN users u ON u.id = o.agent_id) x WHERE x.sub_id IS NULL AND (x.p OR x.e)`;
+const OWN_SAVE = 'ON CONFLICT (order_id) DO UPDATE SET own = excluded.own';
+// The orders that were made before this check are looked at once. What the office decided already stays as it is.
+const ADD_OWN = `ALTER TABLE order_checks ALTER COLUMN lead_id DROP NOT NULL;
+ALTER TABLE order_checks ADD COLUMN IF NOT EXISTS own TEXT NOT NULL DEFAULT '';
+${OWN_SALE} AND x.status IN ('awaiting_payment','paid','in_progress','delivered') ${OWN_SAVE} WHERE order_checks.closed_at = ''`;
 // Customer leads (backend/src/leads.js): a business somebody talks to about one product. status is open, review (looks like another one), won or lost.
 // biz_key and phone_key are the name and the number in one form. Only one open lead for the same business, number and product.
 const ADD_LEADS = `CREATE TABLE IF NOT EXISTS leads (
@@ -828,6 +840,7 @@ ${ADD_APPLICANTS};
 ${ADD_LEADS};
 ${ADD_PLACE};
 ${ADD_CHECKS};
+${ADD_OWN};
 ${ADD_OPEN};
 ${ADD_FINANCE};
 ${ADD_POLICIES};
@@ -968,6 +981,7 @@ function init() {
         try { await query('SELECT 1 FROM meetings LIMIT 1'); } catch (e) { if (e.code !== '42P01') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_LEADS}`); }
         try { await query('SELECT customer_district, team FROM orders LIMIT 1'); } catch (e) { if (e.code !== '42703') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_PLACE}`); }
         try { await query('SELECT 1 FROM order_checks LIMIT 1'); } catch (e) { if (e.code !== '42P01') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_CHECKS}`); }
+        try { await query('SELECT own FROM order_checks LIMIT 1'); } catch (e) { if (e.code !== '42703') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_OWN}`); }
         try { await query('SELECT helper FROM order_commissions LIMIT 1'); } catch (e) { if (e.code !== '42703') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_OPEN}`); }
         if (!(await query("SELECT 1 FROM pg_constraint WHERE conname = 'users_role_check' AND pg_get_constraintdef(oid) LIKE '%finance%'")).rows.length) await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_FINANCE}`);
         try { await query('SELECT policy_id FROM orders LIMIT 1'); } catch (e) { if (e.code !== '42703') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_POLICIES}`); }
@@ -1153,6 +1167,7 @@ async function markSale(id, { district = '', from = null } = {}) {
   } else {
     await db.prepare('UPDATE orders SET customer_district = ? WHERE id = ?').run(district, id);
     await db.prepare(CHECK_SALE).run(id);
+    await db.prepare(`${OWN_SALE} AND x.id = ? ${OWN_SAVE}`).run(id);
   }
   await db.prepare(`${SALE_TEAM} AND o.id = ?`).run(id);
 }

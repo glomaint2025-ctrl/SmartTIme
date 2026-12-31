@@ -1,5 +1,56 @@
-/* The page a customer sees from an agent's product link (/product?id=1&ref=CODE): who sent it, the product, the price and one button.
-   No menu and no other products. Without an agent code in the link, product.html shows the usual page. */
+/* The pages a customer sees from an agent's links, without a menu:
+     /product?id=1&ref=CODE  who sent it, the product, the price and one button
+     /products?ref=CODE      who sent it and every product; a product opens the page above
+   Without an agent code in the link, product.html and the shop show the usual pages. */
+{
+  const { esc, icon, $ } = TN;
+  const tel = (n) => `tel:${n.replace(/[^\d+]/g, '')}`;
+  // The top (who sent it), what is given, and the small links below.
+  TN.offerFrame = (agent, s, body, after = '') => {
+    const phone = s.hotline || s.contact_phone;
+    document.body.className = 'store-page offer';
+    document.body.querySelectorAll('.sticky-buy').forEach((x) => x.remove());
+    const main = $('main');
+    main.className = 'of';
+    main.innerHTML = `
+    <div class="of-top"><div class="of-in">
+      <div class="of-bar"><span class="logo" role="img" aria-label="SmartTime"><span class="gn"><i class="gn-mark"></i><span class="gn-word">SmartTime</span></span></span>${window.I18N ? I18N.menu() : ''}</div>
+      <div class="of-from"><span class="of-av" aria-hidden="true">${esc(TN.initials(agent.name))}</span>
+        <div><h1>${esc(agent.name)} sent you this</h1><p>${agent.district ? `SmartTime agent in ${esc(agent.district)}` : 'SmartTime agent'}</p></div></div>
+    </div></div>
+    <div class="of-in of-body">
+      ${body}
+      <footer class="of-foot"><a href="/terms">Terms</a><a href="/privacy">Privacy Policy</a><a href="/track">My orders</a>${phone ? `<a href="${esc(tel(phone))}">${esc(phone)}</a>` : ''}</footer>
+    </div>${after}`;
+    return main;
+  };
+
+  TN.offerShop = async () => {
+    const code = new URLSearchParams(location.search).get('ref') || '';
+    if (!code) return false;
+    const [agent, list, set] = await Promise.all([
+      TN.captureRef(),
+      TN.api(`/api/products?ref=${encodeURIComponent(code)}`).catch(() => null),
+      TN.loadSettings().catch(() => null),
+    ]);
+    if (!agent || !list || !list.products.length) return false;
+    const card = (p) => {
+      const can = p.plans.filter(TN.canBuy);
+      const low = (can.length ? can : p.plans.filter((x) => x.billing !== 'ask')).sort((a, b) => a.price - b.price)[0];
+      const every = low && ['month', 'year'].includes(low.billing) ? `<span>every ${low.billing}</span>` : '';
+      return `<a class="of-item" href="/product?id=${p.id}&ref=${encodeURIComponent(agent.code)}">${TN.media(p)}
+        <div><h3>${esc(p.name)}</h3>${p.tagline ? `<p>${esc(p.tagline)}</p>` : ''}
+          <div class="of-from-price">${low ? `${p.plans.length > 1 ? '<small>From</small>' : ''}<b>${TN.money(low.price)}</b>${every}` : `<b>${TN.ASK_PRICE}</b>`}</div>
+          ${low && !can.length ? '<small class="stock-note out">Sold out</small>' : ''}</div>${icon('arrowRight')}</a>`;
+    };
+    const groups = new Map();
+    for (const p of list.products.map(TN.inMyLanguage)) groups.set(p.category_name, [...(groups.get(p.category_name) || []), p]);
+    document.title = `Products | ${(set || {}).store_name || 'SmartTime'}`;
+    TN.offerFrame(agent, set || {}, `<div class="of-list">${[...groups].map(([name, items]) => `<section>${groups.size > 1 ? `<h2>${esc(name || 'Other products')}</h2>` : ''}
+        <div class="of-items">${items.map(card).join('')}</div></section>`).join('')}</div>`);
+    return true;
+  };
+}
 TN.offerPage = async (id, asked) => {
   'use strict';
   const { esc, icon, $, $$, money } = TN;
@@ -43,17 +94,7 @@ TN.offerPage = async (id, asked) => {
   const acts = (where) => `<div class="of-acts ${where}">${askUrl ? `<a class="btn ghost of-ask" href="${esc(askUrl)}" target="_blank" rel="noopener" aria-label="Ask a question on WhatsApp">${icon('whatsapp')}<span>WhatsApp</span></a>` : ''}
     <button type="button" class="btn lg of-go"></button></div>`;
 
-  document.body.className = 'store-page offer';
-  document.body.querySelectorAll('.sticky-buy').forEach((x) => x.remove());
-  const main = $('main');
-  main.className = 'of';
-  main.innerHTML = `
-    <div class="of-top"><div class="of-in">
-      <div class="of-bar"><span class="logo" role="img" aria-label="SmartTime"><span class="gn"><i class="gn-mark"></i><span class="gn-word">SmartTime</span></span></span>${window.I18N ? I18N.menu() : ''}</div>
-      <div class="of-from"><span class="of-av" aria-hidden="true">${esc(TN.initials(agent.name))}</span>
-        <div><h1>${esc(agent.name)} sent you this</h1><p>${agent.district ? `SmartTime agent in ${esc(agent.district)}` : 'SmartTime agent'}</p></div></div>
-    </div></div>
-    <div class="of-in of-body">
+  const main = TN.offerFrame(agent, s, `
       <article class="of-card">
         <div class="of-pics" ${pics.length > 1 ? `tabindex="0" role="group" aria-label="Photos"` : ''}>${pics.length ? pics.map((x) => `<div>${x}</div>`).join('') : `<div>${TN.media(p)}</div>`}</div>
         <div class="of-info">
@@ -77,8 +118,7 @@ TN.offerPage = async (id, asked) => {
           ${step('Order here', 'No account or sign in needed to buy.')}${step('Make the payment', 'Pay by bank transfer and upload the slip.')}${step(isWeb ? 'We build your website' : 'You get your product', delivery)}</ol>
           ${p.requirements_prompt ? `<h2>What we ask at checkout</h2><p class="pdp-detail-copy">${esc(p.requirements_prompt)}</p>` : ''}</section>
       </div>
-      <footer class="of-foot"><a href="/terms">Terms</a><a href="/privacy">Privacy Policy</a><a href="/track">My orders</a>${phone ? `<a href="tel:${esc(phone.replace(/[^\d+]/g, ''))}">${esc(phone)}</a>` : ''}</footer>
-    </div>${acts('stick')}`;
+      <a class="btn lg ghost of-all" href="/products?ref=${encodeURIComponent(agent.code)}">See all products</a>`, acts('stick'));
 
   function refresh() {
     const ask = plan.billing === 'ask';
