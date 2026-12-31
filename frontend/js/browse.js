@@ -53,7 +53,7 @@
       $('#title').textContent = q ? `Results for "${state.q.trim()}"` : cat ? plainName(cat) : TYPES[state.type] || 'All products';
       $('#resultCount').textContent = `${list.length} product${list.length === 1 ? '' : 's'}`;
       const shown = list.slice(0, limit);
-      grid.innerHTML = shown.length ? shown.map(TN.productCard).join('')
+      grid.innerHTML = shown.length ? TN.productCards(shown)
         : `<div class="empty" style="grid-column:1/-1"><div class="ei">${icon('search', 'lg')}</div><b>Nothing found</b>Try a shorter word, or look at everything we have.<br><br><button type="button" class="btn go" data-clear>Show all products</button></div>`;
       // After the first view, cards glide to their new places instead of being revealed again.
       [...grid.children].forEach((el, i) => {

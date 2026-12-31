@@ -219,7 +219,7 @@
 
   if (data.related.length) {
     $('#relatedWrap').hidden = false;
-    $('#related').innerHTML = data.related.map(TN.productCard).join('');
+    $('#related').innerHTML = TN.productCards(data.related);
   }
 })();
 </script>

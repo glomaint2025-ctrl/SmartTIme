@@ -1808,6 +1808,7 @@ td > .split-line { margin-top: 0; }
 .store-page .p-card { gap: 0; padding: 10px; border: 1px solid var(--line); border-radius: 22px; background: var(--surface); transition: border-color .2s, box-shadow .2s, transform .25s var(--ease); }
 .store-page .p-card:hover { transform: translateY(-4px); border-color: var(--line-2); box-shadow: var(--shadow); }
 .store-page .p-card .media { border-radius: 14px; }
+:root[data-theme] .p-card .media.pic { padding: 10px; background: var(--bg); } .media.pic svg { width: 100%; height: 100%; }
 .store-page .p-card .tags { top: 20px; left: 20px; }
 .store-page .p-card .badge { height: 28px; font-size: 14px; }
 .store-page .p-body { gap: 4px; padding: 18px 10px 10px; }

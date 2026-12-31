@@ -448,7 +448,12 @@
     if (plan.billing === 'ask') return `<a class="btn go" href="${productUrl(p)}" data-card-go aria-label="Ask about ${esc(p.name)}">Ask us</a>`;
     return p.in_stock ? `<button class="btn go" data-card-go data-buy="${plan.id}" aria-label="Buy ${esc(p.name)} now">Buy now</button>` : '<button class="btn" disabled>Sold out</button>';
   }
-  function productCard(p) {
+  // The cards of the shop. A product without a photo gets its moving picture (pictures.js).
+  function productCards(list) {
+    const pics = TN.productPictures(list);
+    return list.map((p, i) => productCard(p, pics[i])).join('');
+  }
+  function productCard(p, [pic, bg]) {
     const plan = firstPlan(p);
     const tags = p.video ? `<span class="badge dark">${icon('play', 'sm')}Video</span>` : '';
     const sold = (x) => x.billing !== 'ask' && x.available !== null && x.available <= 0;
@@ -460,7 +465,7 @@
         : `<select class="select" data-card-plan aria-label="Plan for ${esc(p.name)}">${p.plans.map((x) =>
           `<option value="${x.id}" ${x === plan ? 'selected' : ''} ${sold(x) ? 'disabled' : ''}>${esc(x.name)}${sold(x) ? ' (sold out)' : ''}</option>`).join('')}</select>`;
     return `<article class="p-card" data-card>
-      <a href="${productUrl(p)}" tabindex="-1" aria-hidden="true">${media(p)}</a>
+      <a href="${productUrl(p)}" tabindex="-1" aria-hidden="true"><div class="media ${pic.startsWith('<img') ? '' : 'pic'}" style="--bg:${bg}">${pic}</div></a>
       <div class="tags">${tags}</div>
       <div class="p-body">
         <a href="${productUrl(p)}" class="p-name">${esc(p.name)}</a>
@@ -749,7 +754,7 @@
 
   const TN = {
     icon, esc, $, $$, money, num, initials, fmtDate, timeAgo, store, debounce, api, toast, modal, confirmBox, setBusy, copyText,
-    toggleTheme, applyTheme, applyPalette, getRef, captureRef, clearRef, refQuery, Buying, buyNow, loadSettings, loadMe, loadProducts, loadCategories, inMyLanguage, media, productCard,
+    toggleTheme, applyTheme, applyPalette, getRef, captureRef, clearRef, refQuery, Buying, buyNow, loadSettings, loadMe, loadProducts, loadCategories, inMyLanguage, media, productCards,
     skeletonCards, discountPct, stockNote, productUrl, mountStore, robot, agreeBox, orderLines, orderTotals, barChart, lastNDays,
     statusPill, STATUS_LABEL, DISTRICTS, chatHtml, videoEmbed, maxQty, LEVEL_NAME, TYPE_LABEL, TYPE_ICON, rememberOrder, myOrders, resizeImage, isVideo, materialPic,
     perMonth, planMonths, isLength, canBuy, ASK_PRICE, setupNote,
