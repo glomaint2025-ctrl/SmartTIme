@@ -1383,7 +1383,7 @@
                   <label class="check"><input type="checkbox" name="featured" ${p.featured ? 'checked' : ''}> Feature on the home page</label>
                   <label class="check"><input type="checkbox" name="active" ${p.active ? 'checked' : ''}> Visible in the store</label>
                 </div>
-                ${field('Questions for the customer at checkout', `<textarea class="textarea" name="requirements_prompt" maxlength="600" style="min-height:56px" placeholder="Leave empty if you don't need details">${esc(p.requirements_prompt)}</textarea>`, '(optional)')}
+                ${field('Checkout questions for this product', `<textarea class="textarea" name="requirements_prompt" maxlength="600" style="min-height:84px" placeholder="One question per line, e.g.&#10;Business name?&#10;WhatsApp number?&#10;Do you have a domain?">${esc(p.requirements_prompt)}</textarea>`, '(optional — write one question per line; each line shows as its own question box at checkout)')}
               </div>
             </section>
             <section class="product-form-card product-publish-card" id="product-publish" data-product-section="5">

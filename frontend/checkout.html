@@ -43,13 +43,20 @@
   const field = (name, label, attrs = '', hint = '') => `<label class="field"><span>${label}${hint ? ` <span class="hint">${hint}</span>` : ''}</span>
     <input class="input" name="${name}" ${attrs} value="${esc(saved[name] || '')}"></label>`;
 
-  // One "tell us about your project" box per product that asks for it (websites).
+  // Product-specific checkout questions: one line = one textarea, multiple lines = separate question inputs.
   const askLines = TN.orderLines().filter((l) => l.p.requirements_prompt);
   const askHtml = askLines.length ? `<section class="step-card">
-      <h3><span class="step-num">2</span>About your project</h3>
-      ${askLines.map((l) => `<label class="field" style="margin-bottom:14px"><span>${esc(l.p.name)} &middot; ${esc(l.plan.name)}</span>
-        <span class="hint">${esc(l.p.requirements_prompt)}</span>
-        <textarea class="textarea" data-req="${l.plan.id}" maxlength="3000" required style="min-height:110px"></textarea></label>`).join('')}
+      <h3><span class="step-num">2</span>Product questions</h3>
+      ${askLines.map((l) => {
+        const qs = String(l.p.requirements_prompt || '').split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+        if (qs.length > 1) {
+          return `<div class="prod-qs" style="margin-bottom:14px"><div class="small muted" style="font-weight:700;margin-bottom:8px">${esc(l.p.name)} &middot; ${esc(l.plan.name)}</div>
+            <div style="display:grid;gap:10px">${qs.map((q) => `<label class="field"><span>${esc(q)}</span><input class="input" data-req-q="${l.plan.id}" data-q-label="${esc(q)}" maxlength="300" required placeholder="Type your answer"></label>`).join('')}</div></div>`;
+        }
+        return `<label class="field" style="margin-bottom:14px"><span>${esc(l.p.name)} &middot; ${esc(l.plan.name)}</span>
+          <span class="hint">${esc(l.p.requirements_prompt)}</span>
+          <textarea class="textarea" data-req="${l.plan.id}" maxlength="3000" required style="min-height:110px"></textarea></label>`;
+      }).join('')}
     </section>` : '';
   const n = askLines.length ? 1 : 0;
 
@@ -219,7 +226,16 @@
     const typed = $('#dcCode');
     if (typed && typed.value.trim() && !disc) mark(typed, 'Press Use to check your discount code, or clear it');
     const reqs = {};
-    $$('[data-req]', form).forEach((t) => { reqs[t.dataset.req] = t.value.trim(); if (t.value.trim().length < 5) mark(t, 'Tell us about your project'); });
+    $$('[data-req]', form).forEach((t) => { reqs[t.dataset.req] = t.value.trim(); if (t.value.trim().length < 5) mark(t, 'Please answer the product details'); });
+    const reqGroups = new Map();
+    $$('[data-req-q]', form).forEach((inp) => {
+      const val = inp.value.trim();
+      if (!val) mark(inp, 'Please answer all product questions');
+      const pid = inp.dataset.reqQ;
+      if (!reqGroups.has(pid)) reqGroups.set(pid, []);
+      reqGroups.get(pid).push(`${inp.dataset.qLabel}: ${val}`);
+    });
+    for (const [pid, list] of reqGroups) reqs[pid] = list.join('\n');
     if (refInput && !refInput.value.trim()) mark(refInput, 'Enter the code of your agent');
     if (form.office && !form.office.value) mark(form.office, 'Choose who at our office takes care of this order');
     if (!form.agree.checked) mark(form.agree, 'Please agree to the Terms and the Privacy Policy');
