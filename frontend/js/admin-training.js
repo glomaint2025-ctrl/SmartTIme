@@ -82,6 +82,8 @@
               : field('Product', `<select class="select" name="product_id">${opts([['', 'No product'], ...products.map((p) => [p.id, p.name])], v.product_id)}</select>`)}
           </div>
           <label class="check"><input type="checkbox" name="active" ${v.active ? 'checked' : ''}> Show it to the agents</label>
+          ${lesson ? `<div><label class="check"><input type="checkbox" name="home" ${v.home ? 'checked' : ''}> Everyone can watch it on the home page</label>
+            <small class="muted">For a lesson with a video. Your other lessons show there with a lock, by name only.</small></div>` : ''}
           <div class="form-error" data-err hidden></div></form>`,
         foot: `<button class="btn ghost" data-close>Close</button><button class="btn primary" form="matForm" data-ok>${x ? 'Save' : 'Add'}</button>`,
       });
@@ -112,7 +114,7 @@
           const payload = {
             section, name: f.name.value, body: f.body.value || (video && !kept.image && !kept.file && !linkVal ? 'Video lesson' : ''),
             image: kept.image, file: kept.file, link: linkVal, lang: f.lang.value,
-            product_id: lesson ? null : f.product_id.value, sort: lesson ? f.sort.value : 0, active: f.active.checked,
+            product_id: lesson ? null : f.product_id.value, sort: lesson ? f.sort.value : 0, active: f.active.checked, home: lesson && f.home.checked,
           };
           const saved = await api(x ? `/api/admin/materials/${x.id}` : '/api/admin/materials', { method: x ? 'PUT' : 'POST', body: payload });
           const matId = x ? x.id : saved.id;
@@ -164,7 +166,7 @@
             <div class="grow"><b>${lesson && m.sort ? `${m.sort}. ` : ''}${esc(m.name)}</b>
               <small>${[m.product, LANG[m.lang], m.body && 'Text', m.image && 'Photo', m.file && 'PDF', m.link && (TN.isVideo(m.link) ? 'Video' : 'Link')].filter(Boolean).map(esc).join(' &middot; ')}</small>
               ${lesson && m.active ? `<small>${m.done} of ${agents} agents finished it</small>` : ''}</div>
-            ${m.active ? '' : '<span class="badge warn">Hidden</span>'}
+            ${m.active ? '' : '<span class="badge warn">Hidden</span>'}${m.active && m.home ? '<span class="badge ok">On the home page</span>' : ''}
             <span data-up="${m.id}">${ringHtml(uploads.get(m.id))}</span>
             <div class="row" style="gap:6px"><button class="btn sm ghost" data-edit="${m.id}">${icon('edit', 'sm')}Change</button>
               <button class="btn icon-btn sm ghost" data-del="${m.id}" aria-label="Delete ${esc(m.name)}" title="Delete">${icon('trash', 'sm')}</button></div></div>`).join('')}</div>`

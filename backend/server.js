@@ -2165,6 +2165,7 @@ async function materialInput(b) {
     product_id: b.section === 'marketing' ? int(b.product_id, { min: 1, name: 'Product', allowNull: true }) : null,
     sort: b.section === 'training' ? int(b.sort || 0, { max: 999, name: 'Lesson number' }) : 0,
     active: b.active ? 1 : 0,
+    home: b.section === 'training' && b.home ? 1 : 0,
   };
   if (!Object.hasOwn(SECTION_NAME, x.section)) throw bad('Choose training or marketing');
   if (!['', 'en', 'si', 'ta'].includes(x.lang)) throw bad('Choose a language');
@@ -2195,8 +2196,8 @@ route('GET', '/api/admin/materials', { role: 'admin' }, async () => {
 
 route('POST', '/api/admin/materials', { role: 'admin' }, async ({ body, log }) => {
   const x = await materialInput(body);
-  const id = Number((await db.prepare('INSERT INTO materials (section, name, body, image, file, link, lang, product_id, sort, active, shown_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
-    .run(x.section, x.name, x.body, x.image, x.file, x.link, x.lang, x.product_id, x.sort, x.active, x.active ? localNow() : '')).lastInsertRowid);
+  const id = Number((await db.prepare('INSERT INTO materials (section, name, body, image, file, link, lang, product_id, sort, active, home, shown_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
+    .run(x.section, x.name, x.body, x.image, x.file, x.link, x.lang, x.product_id, x.sort, x.active, x.home, x.active ? localNow() : '')).lastInsertRowid);
   await log({ kind: 'training', what: `Added the ${SECTION_NAME[x.section]} ${x.name}`, now: x.active ? 'Shown' : 'Hidden' });
   return { id };
 });
@@ -2206,11 +2207,12 @@ route('PUT', '/api/admin/materials/:id', { role: 'admin' }, async ({ body, param
   const old = await tx(async () => {
     const was = await db.prepare('SELECT * FROM materials WHERE id = ?').get(Number(params.id));
     if (!was) throw new HttpError(404, 'This is not here any more');
-    await db.prepare('UPDATE materials SET section=?, name=?, body=?, image=?, file=?, link=?, lang=?, product_id=?, sort=?, active=?, shown_at=? WHERE id=?')
-      .run(x.section, x.name, x.body, x.image, x.file, x.link, x.lang, x.product_id, x.sort, x.active, was.shown_at || (x.active ? localNow() : ''), was.id);
+    await db.prepare('UPDATE materials SET section=?, name=?, body=?, image=?, file=?, link=?, lang=?, product_id=?, sort=?, active=?, home=?, shown_at=? WHERE id=?')
+      .run(x.section, x.name, x.body, x.image, x.file, x.link, x.lang, x.product_id, x.sort, x.active, x.home, was.shown_at || (x.active ? localNow() : ''), was.id);
     return was;
   });
   await dropFiles([old.image !== x.image && old.image, old.file !== x.file && old.file]);
+  if (old.home !== x.home) await log({ kind: 'training', what: `${x.home ? 'Opened' : 'Closed'} the lesson ${x.name} on the home page`, now: x.home ? 'Everyone can watch it' : 'Agents only' });
   await log({ kind: 'training', what: `Changed the ${SECTION_NAME[x.section]} ${x.name}`, old: old.name === x.name ? '' : old.name, now: old.active === x.active ? '' : x.active ? 'Shown' : 'Hidden' });
   return { ok: true };
 });
@@ -2221,6 +2223,15 @@ route('DELETE', '/api/admin/materials/:id', { role: 'admin' }, async ({ params, 
   await dropFiles([old.image, old.file]);
   await log({ kind: 'training', what: `Deleted the ${SECTION_NAME[old.section]} ${old.name}`, now: 'Deleted' });
   return { ok: true };
+});
+
+// The home page: the lessons the admin opened for everybody can be watched there. Of the others it gets the name only, never the video or the text.
+const VIDEO_LINK = /^https:\/\/((www\.|m\.)?youtube\.com\/(watch\?v=|shorts\/|embed\/)|youtu\.be\/|(www\.|player\.)?vimeo\.com\/(video\/)?\d)|\.(mp4|webm)(\?|$)/i; // the same as TN.isVideo
+route('GET', '/api/lessons', async () => {
+  const list = await db.prepare("SELECT id, name, image, link, lang, home FROM materials WHERE active = 1 AND section = 'training' ORDER BY sort, id").all();
+  const open = (m) => m.home === 1 && VIDEO_LINK.test(m.link);
+  if (!list.some(open)) return [];
+  return list.map((m) => (open(m) ? { id: m.id, name: m.name, lang: m.lang, image: m.image, link: m.link } : { id: m.id, name: m.name, lang: m.lang }));
 });
 
 // What the agents see: only what is shown, and the product only while it is in the store.

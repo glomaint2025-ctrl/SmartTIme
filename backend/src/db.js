@@ -256,6 +256,8 @@ CREATE TABLE IF NOT EXISTS material_done (
 );
 ALTER TABLE materials ENABLE ROW LEVEL SECURITY;
 ALTER TABLE material_done ENABLE ROW LEVEL SECURITY`;
+// A video lesson everybody can watch on the home page (home = 1).
+const ADD_HOME = 'ALTER TABLE materials ADD COLUMN IF NOT EXISTS home INTEGER NOT NULL DEFAULT 0';
 // Phone codes sent by SMS: one waiting code for each number.
 const ADD_PHONE = `CREATE TABLE IF NOT EXISTS phone_codes (
   phone TEXT PRIMARY KEY,
@@ -830,6 +832,7 @@ ${ADD_COST};
 ${ADD_CHANGE};
 ${ADD_REMIND};
 ${ADD_MATERIALS};
+${ADD_HOME};
 ${ADD_EVENTS};
 ${ADD_RECEIVED};
 ${ADD_DISCOUNTS};
@@ -985,6 +988,7 @@ function init() {
         try { await query('SELECT helper FROM order_commissions LIMIT 1'); } catch (e) { if (e.code !== '42703') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_OPEN}`); }
         if (!(await query("SELECT 1 FROM pg_constraint WHERE conname = 'users_role_check' AND pg_get_constraintdef(oid) LIKE '%finance%'")).rows.length) await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_FINANCE}`);
         try { await query('SELECT policy_id FROM orders LIMIT 1'); } catch (e) { if (e.code !== '42703') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_POLICIES}`); }
+        try { await query('SELECT home FROM materials LIMIT 1'); } catch (e) { if (e.code !== '42703') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_HOME}`); }
         try { await query('SELECT setup FROM order_items LIMIT 1'); } catch (e) { if (e.code !== '42703') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_SETUP}`); }
       }
     }

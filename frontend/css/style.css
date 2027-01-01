@@ -2504,6 +2504,26 @@ html[data-test-site]:not(:has(.test-strip)) body::before { content: 'Test site, 
   .hw-pic { height: 62px; } .hw-acts .btn { flex: 1 1 auto; }
 }
 
+/* Home > a free lesson to watch, and the names of the others with a lock (js/lessons.js) */
+.fl { width: calc(100% - 56px); max-width: calc(var(--wrap) - 56px); margin-block: 56px 24px; padding: clamp(20px, 4vw, 48px); border-radius: 36px; background: #0a1f3a; color: #fff; }
+.fl-top { display: grid; grid-template-columns: .8fr 1.2fr; gap: clamp(24px, 4vw, 56px); align-items: center; }
+.fl h2 { margin: 0; color: #fff; font-size: clamp(32px, 4vw, 52px); line-height: 1.08; text-wrap: balance; } .fl p { margin: 16px 0 26px; color: #c9d6ea; font-size: 19px; line-height: 1.5; text-wrap: pretty; }
+.fl-play { position: relative; overflow: hidden; aspect-ratio: 16 / 9; border-radius: 22px; background: #1f4f95; }
+.fl-play > :is(iframe, video) { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: #000; }
+.fl-play > button { position: absolute; inset: 0; width: 100%; padding: 0; border: 0; background: none; color: #fff; font: inherit; text-align: left; cursor: pointer; }
+.fl .mt-pic { position: absolute; inset: 0; background: #1f4f95; } .fl .mt-pic > :is(img, video) { position: absolute; inset: 0; } .fl .mt-pic > :is(i, .icon) { display: none; }
+.fl-play > button::after { content: ''; position: absolute; inset: 40% 0 0; background: linear-gradient(transparent, rgba(5, 13, 24, .85)); }
+.fl-go { position: absolute; z-index: 1; left: 50%; top: 50%; display: grid; place-items: center; width: 84px; height: 84px; margin: -42px 0 0 -42px; border-radius: 50%; background: #dca94f; color: #1a1204; transition: transform .25s; } .fl-go .icon { width: 34px; height: 34px; }
+.fl-play > button:hover .fl-go { transform: scale(1.08); } .fl-play > button:focus-visible { outline: 3px solid #dca94f; outline-offset: -5px; border-radius: 22px; }
+.fl-name { position: absolute; z-index: 1; left: 20px; right: 20px; bottom: 16px; font-size: 19px; font-weight: 700; line-height: 1.3; }
+.fl-list { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; margin: 26px 0 0; padding: 0; list-style: none; }
+.fl-list :is(a, button) { display: flex; align-items: center; gap: 12px; width: 100%; height: 100%; min-height: 76px; padding: 14px 16px; border: 1.5px solid #27466f; border-radius: 18px; background: #122c50; color: #fff; font: inherit; font-size: 16px; line-height: 1.35; text-align: left; text-decoration: none; cursor: pointer; transition: border-color .2s; }
+.fl-list :is(a, button):is(:hover, :focus-visible, [aria-pressed="true"]) { border-color: #dca94f; } .fl-list .icon { flex: none; color: #dca94f; }
+.fl-list b { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; font-weight: 600; overflow-wrap: anywhere; } .fl-list small { display: block; color: #a9bcd8; font-size: 14px; } .fl .fl-more { margin: 18px 0 0; font-size: 16px; }
+@media (prefers-reduced-motion: no-preference) { .fl-go::before { content: ''; position: absolute; inset: 0; border-radius: 50%; border: 3px solid #dca94f; animation: fl-ring 2.4s ease-out infinite; } @keyframes fl-ring { to { transform: scale(1.6); opacity: 0; } } }
+@media (max-width: 767px) { .fl { width: calc(100% - 32px); } }
+@media (max-width: 899px) { .fl { margin-block: 36px 12px; border-radius: 28px; } .fl-top { grid-template-columns: minmax(0, 1fr); } .fl p { margin: 12px 0 0; font-size: 17.5px; } .fl-acts { margin-top: 18px; } .fl-acts .btn { width: 100%; } .fl-list { grid-template-columns: minmax(0, 1fr); gap: 10px; margin-top: 18px; } .fl-list :is(a, button) { min-height: 62px; } .fl-go { width: 72px; height: 72px; margin: -36px 0 0 -36px; } }
+
 /* The page a customer sees from an agent's product link (js/offer.js) */
 .of-in { width: 100%; max-width: 1100px; margin: 0 auto; padding: 0 16px; }
 .of-bar { display: flex; align-items: center; justify-content: space-between; height: 62px; }

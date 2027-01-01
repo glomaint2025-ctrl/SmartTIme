@@ -42,6 +42,7 @@
       <p class="hw-note">Example numbers. Each product shows its own commission.</p>
     </div>
   </section>
+  <section class="wrap" id="lessons" hidden></section>
   <div class="wrap" id="products">
     <div class="qs-tabs" id="tabs" role="group" aria-label="Categories"></div>
     <div class="qs-head"><div><h2 id="title">All products</h2><p id="resultCount" aria-live="polite">&nbsp;</p></div></div>
@@ -76,10 +77,12 @@
 <script src="/js/browse.js"></script>
 <script src="/js/tunnel.js"></script>
 <script src="/js/how.js"></script>
+<script src="/js/lessons.js"></script>
 <script>
 TN.mountStore('home').then(() => {
   TN.browse({ limit: 12 });
   TN.tunnel(document.getElementById('hero'));
+  TN.homeLessons(document.getElementById('lessons'));
   TN.howItWorks(document.getElementById('how-it-works'));
 });
 </script>
