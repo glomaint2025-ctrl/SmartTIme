@@ -733,7 +733,8 @@
     const kinds = { payout: ['payout', 'payout_back', 'settle'] };
     const inTab = (x, k) => !k || (kinds[k] || [k]).includes(x.kind);
     const sub = (x) => [TN.fmtDate(x.at), x.order_no, x.seller && `Sold by ${x.seller}`, x.kind === 'approve' && x.ready_at && `Ready on ${day(x.ready_at)}`, x.method, x.ref, x.kind !== 'approve' && x.note].filter(Boolean)
-      .map((t) => `<span>${esc(t)}</span>`).join(' &middot; ');
+      .map((t) => `<span>${esc(t)}</span>`).join(' &middot; ')
+      + (x.receipt ? ` &middot; <a class="linkish" href="${esc(x.receipt)}" target="_blank" rel="noopener">View receipt</a>` : '');
     const render = () => {
       $('#wTabs').innerHTML = TABS.map(([k, l]) => `<button type="button" class="chip ${tab === k ? 'active' : ''}" data-w="${k}">${l} <span class="count">${w.lines.filter((x) => inTab(x, k)).length}</span></button>`).join('');
       const rows = w.lines.filter((x) => inTab(x, tab));

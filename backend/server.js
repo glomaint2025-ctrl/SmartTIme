@@ -1482,10 +1482,10 @@ route('GET', '/api/agent/notifications', { role: 'agent' }, async ({ user }) => 
 });
 
 route('GET', '/api/agent/payouts', { role: 'agent' }, async ({ user }) =>
-  await db.prepare('SELECT id, amount, method, ref, note, created_at, undone_at FROM payouts WHERE agent_id = ? ORDER BY id DESC').all(user.id));
+  await db.prepare('SELECT id, amount, method, ref, note, receipt, created_at, undone_at FROM payouts WHERE agent_id = ? ORDER BY id DESC').all(user.id));
 
 // The agent's wallet: their own ledger lines only. For a team sale it shows who sold it, never the customer.
-const LEDGER_ROWS = `SELECT l.id, l.agent_id, l.kind, l.amount, l.base, l.ready_at, l.note, l.at, o.order_no, o.sub_id IS NOT NULL AS renewal, CASE WHEN oc.helper = 1 THEN 'helper' ELSE oc.role END AS role, s.name AS seller, p.method, p.ref,
+const LEDGER_ROWS = `SELECT l.id, l.agent_id, l.kind, l.amount, l.base, l.ready_at, l.note, l.at, o.order_no, o.sub_id IS NOT NULL AS renewal, CASE WHEN oc.helper = 1 THEN 'helper' ELSE oc.role END AS role, s.name AS seller, p.method, p.ref, p.receipt,
     l.who, o.id AS order_id FROM ledger l LEFT JOIN orders o ON o.id = l.order_id LEFT JOIN order_commissions oc ON oc.id = l.oc_id
     LEFT JOIN users s ON s.id = o.agent_id LEFT JOIN payouts p ON p.id = l.payout_id`;
 route('GET', '/api/agent/wallet', { role: 'agent' }, async ({ user }) => {
@@ -3973,11 +3973,12 @@ route('GET', '/api/admin/payouts', { role: 'admin', finance: true }, async () =>
   await db.prepare(`SELECT p.*, u.name AS agent_name, u.agent_code FROM payouts p JOIN users u ON u.id = p.agent_id ORDER BY p.id DESC LIMIT 500`).all());
 
 const isBank = (method) => /^bank/i.test(method);
-route('POST', '/api/admin/payouts', { role: 'admin', finance: true }, async ({ body, user, req, log }) => {
+route('POST', '/api/admin/payouts', { role: 'admin', finance: true, bodyLimit: 6 * 1024 * 1024 }, async ({ body, user, req, log }) => {
   const agentId = int(body.agent_id, { min: 1, name: 'Agent' });
   const amount = int(body.amount, { min: 1, name: 'Amount' });
   const method = str(body.method, { max: 40, name: 'Method' });
   const ref = str(body.ref, { max: 60, name: 'Bank reference' });
+  const receipt = body.receipt ? await saveImage(body.receipt, 4 * 1024 * 1024, 'pay-') : '';
   const note = str(body.note, { max: 200, name: 'Note' });
   const settings = await getSettings();
   const r = ledger.rules(settings);
@@ -4001,7 +4002,7 @@ route('POST', '/api/admin/payouts', { role: 'admin', finance: true }, async ({ b
       if (await db.prepare('SELECT 1 FROM payouts WHERE lower(ref) = lower(?) AND undone_at IS NULL').get(ref)) throw bad('A payout with this reference number is already recorded');
       if (!a.bank_checked) await db.prepare(`UPDATE users SET bank_checked = ${NOW} WHERE id = ?`).run(agentId);
     }
-    const info = await db.prepare('INSERT INTO payouts (agent_id, amount, method, ref, note, who) VALUES (?,?,?,?,?,?)').run(agentId, amount, method, ref, note, user.name);
+    const info = await db.prepare('INSERT INTO payouts (agent_id, amount, method, ref, note, who, receipt) VALUES (?,?,?,?,?,?,?)').run(agentId, amount, method, ref, note, user.name, receipt);
     const id = Number(info.lastInsertRowid);
     await ledger.add({ agent_id: agentId, kind: 'payout', amount: -amount, payout_id: id, note, who: user.name });
     return { id };

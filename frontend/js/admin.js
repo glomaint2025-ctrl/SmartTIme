@@ -2589,7 +2589,8 @@
         <div id="pbank"></div>
         <div class="grid-2">${field('Amount', '<input class="input" id="pamt" type="number" min="1" inputmode="numeric">', '<span id="pmax"></span>')}
           ${field('Method', '<select class="select" id="pm"><option>Bank transfer</option><option>Cash</option><option>Other</option></select>')}</div>
-        <div id="pref">${field('Reference number', '<input class="input" id="pr" maxlength="60" autocomplete="off" placeholder="From the bank transfer">')}</div>
+        <div id="pref">${field('Reference number', '<input class="input" id="pr" maxlength="60" autocomplete="off" placeholder="From the bank transfer">')}
+          ${field('Transfer receipt photo', '<input class="input" type="file" id="prcp" accept="image/*">', '(optional, the agent can view it in their wallet)')}</div>
         ${field('Note', '<input class="input" id="pn" maxlength="200">', '(optional, the agent sees it)')}
         <div id="perr2" class="form-error" hidden></div></div>`,
       foot: '<button class="btn ghost" data-close>Cancel</button><button class="btn primary" id="psave">Save payout</button>',
@@ -2620,7 +2621,9 @@
       const ok = $('#pok', m.el);
       TN.setBusy(b, true);
       try {
-        await api('/api/admin/payouts', { method: 'POST', body: { agent_id: $('#pa', m.el).value, amount: $('#pamt', m.el).value, method: $('#pm', m.el).value, ref: bank() ? $('#pr', m.el).value : '', note: $('#pn', m.el).value, bank_ok: !!(ok && ok.checked) } });
+        const rfile = $('#prcp', m.el) && $('#prcp', m.el).files[0];
+        const receipt = rfile ? await TN.resizeImage(rfile) : '';
+        await api('/api/admin/payouts', { method: 'POST', body: { agent_id: $('#pa', m.el).value, amount: $('#pamt', m.el).value, method: $('#pm', m.el).value, ref: bank() ? $('#pr', m.el).value : '', note: $('#pn', m.el).value, bank_ok: !!(ok && ok.checked), receipt } });
         toast('Payout recorded'); m.close(); if (onDone) onDone();
       } catch (ex) { err.textContent = ex.message; err.hidden = false; TN.setBusy(b, false); }
     };
@@ -2757,7 +2760,8 @@
       hist(span) {
         const rows = list.filter((p) => agentOk(p.agent_id) && inSpan(p.created_at, span) && (!pf.method || p.method === pf.method));
         shown = rows;
-        const info = (p) => [p.method, p.ref && `ref ${p.ref}`, p.note].filter(Boolean).map(esc).join(' &middot; ');
+        const info = (p) => [p.method, p.ref && `ref ${p.ref}`, p.note].filter(Boolean).map(esc).join(' &middot; ')
+          + (p.receipt ? `${p.method || p.ref || p.note ? ' &middot; ' : ''}<a class="linkish" href="${esc(p.receipt)}" target="_blank" rel="noopener">View receipt</a>` : '');
         const undone = (p) => (p.undone_at ? `<div class="small" style="color:var(--bad)">Undone ${TN.fmtDate(p.undone_at)}: ${esc(p.undone_note)}</div>` : '');
         const amount = (p) => `<b class="tnum" style="${p.undone_at ? 'text-decoration:line-through;color:var(--ink-3)' : ''}">${money(p.amount)}</b>`;
         const act = (p) => (p.undone_at ? '' : `<button class="btn sm ghost" data-undo="${p.id}">Undo</button>`);
