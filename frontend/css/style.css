@@ -1718,6 +1718,14 @@ td > .split-line { margin-top: 0; }
 .store-page .nav-links a { font-size: 16px; white-space: nowrap; }
 .store-page .header-search { max-width: 460px; }
 .store-page .header-actions { margin-left: auto; }
+@media (min-width: 1024px) {
+  .store-page .site-header .wrap { max-width: none; padding: 0 32px; }
+  .store-page .nav-links { margin-left: auto; margin-right: auto; }
+  .store-page.has-search .site-header .wrap { display: grid; grid-template-columns: 1fr auto 1fr; }
+  .store-page.has-search .site-header .logo { justify-self: start; }
+  .store-page.has-search .nav-links { margin: 0; justify-self: center; }
+  .store-page.has-search .header-actions { margin-left: 0; justify-self: end; }
+}
 .store-page .header-search .input { height: 48px; border-radius: 12px; }
 .store-page .site-header .btn.sm.ghost { --b-line: transparent; }
 .store-page .site-footer { font-size: 16px; }
