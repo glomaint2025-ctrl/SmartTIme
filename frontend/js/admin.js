@@ -36,6 +36,7 @@
   async function bellItems() {
     const { wait: w, feed } = await api('/api/admin/notifications');
     shell.setBadge('orders', w.slips + w.deliver);
+    shell.setBadge('approvals', w.slips);
     shell.setBadge('agents', w.agents);
     shell.setBadge('renewals', w.renewals);
     shell.setBadge('leads', w.leads);
@@ -81,6 +82,7 @@
       { key: 'districts', label: 'Districts', icon: 'pin', title: 'District network' },
       { key: 'overview', label: 'Overview', icon: 'home' },
       { label: 'Orders', icon: 'receipt', tabs: [
+        { key: 'approvals', label: 'Payment approvals', icon: 'bank', title: 'Payment approvals' },
         { key: 'orders', label: 'Orders', icon: 'receipt' },
         { key: 'leads', label: 'Customers', icon: 'briefcase', title: 'Customers' },
         { key: 'renewals', label: 'Renewals', icon: 'refresh', title: 'Monthly and yearly plans' }] },
@@ -104,7 +106,7 @@
         { key: 'errors', label: 'Errors', icon: 'alert' },
         ...(isTest ? [{ key: 'test', label: 'Test data', icon: 'refresh' }] : [])] },
     ],
-    onRoute: (key, view) => ({ account, overview, orders, renewals, products, agents, messages: messagesView, payouts, categories, settings: settingsView, security: (el) => security.view(el), districts: (el) => districts.view(el), applicants: (el) => applicants.view(el), leads: (el) => leads.view(el), reports: (el) => reports.view(el), discounts: (el) => discounts.view(el), backup: (el) => backup.view(el), errors: (el) => errors.view(el), test: (el) => testData.view(el), training: (el) => training.view(el), connections: (el) => connections.view(el) }[key](view)),
+    onRoute: (key, view) => ({ account, overview, approvals, orders, renewals, products, agents, messages: messagesView, payouts, categories, settings: settingsView, security: (el) => security.view(el), districts: (el) => districts.view(el), applicants: (el) => applicants.view(el), leads: (el) => leads.view(el), reports: (el) => reports.view(el), discounts: (el) => discounts.view(el), backup: (el) => backup.view(el), errors: (el) => errors.view(el), test: (el) => testData.view(el), training: (el) => training.view(el), connections: (el) => connections.view(el) }[key](view)),
   });
 
   async function refreshBadges(range) {
@@ -369,7 +371,7 @@
     const lineHtml = lineSvg(months.map((m) => m.label), months.map((m) => (mBy.get(m.key) || {}).rev || 0), months.map((m) => (mBy.get(m.key) || {}).profit || 0));
 
     const todos = [];
-    if (o.slips_to_check) todos.push(['#orders', `Check ${o.slips_to_check} payment slip${o.slips_to_check === 1 ? '' : 's'}`, 'Confirm the money is in your bank, then press Payment received', 'Now', true]);
+    if (o.slips_to_check) todos.push(['#approvals', `Check ${o.slips_to_check} payment slip${o.slips_to_check === 1 ? '' : 's'}`, 'Confirm the money is in your bank, then press Approve payment', 'Now', true]);
     if (o.to_deliver) todos.push(['#orders', `Deliver ${o.to_deliver} order${o.to_deliver === 1 ? '' : 's'}`, 'Paid websites and manual items', 'Today', true]);
     if (o.pending_agents) todos.push(['#applicants', `Approve ${o.pending_agents} new agent${o.pending_agents === 1 ? '' : 's'}`, 'They are waiting to start selling', 'Today', false]);
     for (const k of o.low_keys.slice(0, 3)) todos.push(['#products', `Add keys for ${k.name}`, k.keys ? `Only ${k.keys} left` : 'Sold out until you add more', k.keys ? `${k.keys} left` : 'Sold out', !k.keys]);
@@ -457,6 +459,58 @@
     $('#ovRange').addEventListener('change', (e) => { TN.store.set('ovRange', e.target.value); overview(view); });
     view.querySelectorAll('[data-go-order]').forEach((r) => r.addEventListener('click', () => goSearch('orders', r.dataset.goOrder)));
     view.querySelectorAll('[data-go-agent]').forEach((r) => r.addEventListener('click', () => goSearch('agents', r.dataset.goAgent)));
+  }
+
+  // ============================================================ PAYMENT APPROVALS
+  async function approvals(view) {
+    let data = await api('/api/admin/orders');
+    let tab = 'slip';
+    const render = () => {
+      const waiting = data.orders.filter((o) => o.status === 'awaiting_payment');
+      const withSlip = waiting.filter((o) => o.slip);
+      const noSlip = waiting.filter((o) => !o.slip);
+      const rows = tab === 'slip' ? withSlip : noSlip;
+      view.innerHTML = `<div class="chips" style="margin-bottom:16px">
+          <button type="button" class="chip ${tab === 'slip' ? 'active' : ''}" data-pt="slip">Slips to approve <span class="count">${withSlip.length}</span></button>
+          <button type="button" class="chip ${tab === 'noslip' ? 'active' : ''}" data-pt="noslip">Waiting for slip <span class="count">${noSlip.length}</span></button>
+        </div>
+        ${rows.length ? `<div class="pay-app-grid">${rows.map((o) => {
+          const items = (o.items || []).map((i) => `${i.product_name} (${i.plan_name})`).join(', ');
+          const wa = o.phone ? `https://wa.me/${String(o.phone).replace(/\D/g, '').replace(/^0/, '94')}?text=${encodeURIComponent(`Hi ${o.customer_name}, please upload the payment slip for order ${o.order_no} (${money(o.total)}).`)}` : '';
+          return `<article class="card pay-app-card">
+            <div class="pay-app-head">
+              <div><b>${esc(o.order_no)}</b><div class="small muted">${TN.fmtDate(o.created_at, true)}</div></div>
+              <b class="tnum" style="font-size:18px;color:var(--brand)">${money(o.total)}</b>
+            </div>
+            <div class="small" style="margin-bottom:8px"><b>${esc(o.customer_name)}</b> &middot; ${esc(o.phone || '')}${o.agent_name ? `<div class="muted">Agent: ${esc(o.agent_name)} (${esc(o.agent_code || '')})</div>` : ''}</div>
+            <div class="small muted" style="margin-bottom:10px">${esc(items)}</div>
+            ${o.slip ? `<a class="pay-app-slip" href="${esc(o.slip)}" target="_blank" rel="noopener" title="Open full slip"><img src="${esc(o.slip)}" alt="Payment slip" loading="lazy"></a>` : `<div class="notice" style="padding:10px 12px;margin-bottom:10px">${icon('clock', 'sm')}<span class="small">Customer has not uploaded a slip yet.</span></div>`}
+            <div class="row wrap-row" style="gap:8px;margin-top:auto">
+              <button type="button" class="btn sm primary" data-confirm="${o.id}" style="flex:1">${icon('check', 'sm')}Approve payment</button>
+              <button type="button" class="btn sm ghost" data-open-ord="${esc(o.order_no)}">Details</button>
+              ${!o.slip && wa ? `<a class="btn sm ghost" href="${wa}" target="_blank" rel="noopener">${icon('whatsapp', 'sm')}Remind</a>` : ''}
+            </div>
+          </article>`;
+        }).join('')}</div>` : `<div class="empty card">${icon('check', 'lg')}<b>${tab === 'slip' ? 'All payment slips approved' : 'No orders waiting for a slip'}</b>Nothing waiting right now.</div>`}`;
+      view.querySelectorAll('[data-pt]').forEach((b) => { b.onclick = () => { tab = b.dataset.pt; render(); }; });
+      view.querySelectorAll('[data-open-ord]').forEach((b) => { b.onclick = () => goSearch('orders', b.dataset.openOrd); });
+      view.querySelectorAll('[data-confirm]').forEach((b) => {
+        b.onclick = async () => {
+          const id = Number(b.dataset.confirm);
+          const o = data.orders.find((x) => x.id === id);
+          if (!(await TN.confirmBox(`Confirm payment of ${money(o.total)} received for ${o.order_no} (${o.customer_name})?`, { title: 'Approve payment?', okText: 'Approve payment' }))) return;
+          TN.setBusy(b, true, 'Approving...');
+          try {
+            const res = await api(`/api/admin/orders/${id}`, { method: 'PUT', body: { action: 'confirm_payment' } });
+            toast(res.status === 'delivered' ? `${o.order_no} approved & delivered` : `${o.order_no} payment approved`);
+            data = await api('/api/admin/orders');
+            refreshBadges();
+            render();
+          } catch (ex) { toast(ex.message, 'error'); TN.setBusy(b, false); }
+        };
+      });
+    };
+    render();
   }
 
   // ============================================================ ORDERS

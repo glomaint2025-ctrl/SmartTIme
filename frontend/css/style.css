@@ -2208,6 +2208,12 @@ html:is([lang="si"], [lang="ta"]) :is(h1, h2, h3, h4) { line-height: 1.35; }
 .adv-opt { border: 1px dashed var(--line); border-radius: 12px; padding: 10px 12px; background: rgba(255, 255, 255, .02); }
 .adv-opt > summary { cursor: pointer; font-size: 13px; font-weight: 600; color: var(--ink-3); user-select: none; }
 .adv-opt[open] > summary { color: var(--ink); }
+.pay-app-grid { display: grid; gap: 14px; grid-template-columns: repeat(auto-fill, minmax(310px, 1fr)); }
+.pay-app-card { display: flex; flex-direction: column; }
+.pay-app-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; margin-bottom: 8px; }
+.pay-app-slip { display: block; border-radius: 12px; overflow: hidden; border: 1px solid var(--line); background: var(--surface-2); margin-bottom: 12px; max-height: 220px; }
+.pay-app-slip img { display: block; width: 100%; height: 220px; object-fit: cover; transition: transform .2s; }
+.pay-app-slip:hover img { transform: scale(1.02); }
 @media (max-width: 600px) { .share-hero { padding: 18px; } .share-code-box { width: 100%; } }
 .side-label { padding: 0 12px 4px; font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--ink-3); opacity: .75; }
 @media (min-width: 1024px) {
