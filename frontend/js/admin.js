@@ -1281,62 +1281,62 @@
     const isNew = !p;
     p = p ? JSON.parse(JSON.stringify(p)) : {
       name: '', brand: '', type: 'software', category_id: cats[0] ? cats[0].id : '', tagline: '', description: '', images: [], video: '',
-      features: [], specs: [], delivery_mode: 'auto', delivery_time: TYPE_DEFAULTS.software.delivery_time, requirements_prompt: '',
+      features: [], specs: [], delivery_mode: 'manual', delivery_time: '', requirements_prompt: '',
       featured: false, active: true,
-      plans: [{ name: '1 Month', price: '', compare_price: '', cost_price: '', commission_type: 'percent', commission_value: 10, active: true }],
+      plans: [{ name: 'Standard', price: '', compare_price: '', cost_price: '', commission_type: 'percent', commission_value: 10, active: true }],
     };
     let images = [...p.images];
     const m = TN.modal({
       title: isNew ? 'Add product' : `Edit ${p.name}`, wide: true,
       body: `<form id="pform" class="product-wizard" novalidate>
-        <div class="product-wizard-intro"><span class="product-wizard-icon">${icon('box')}</span><div><b>${isNew ? 'Add Product' : 'Edit Product'}</b><p>${isNew ? 'Fill in the details to add a new product to your store.' : 'Update the details shown in your store.'}</p></div></div>
-        <nav class="product-stepper" aria-label="Product setup steps">
+        <div class="product-wizard-intro"><span class="product-wizard-icon">${icon('box')}</span><div><b>${isNew ? 'Add Product' : 'Edit Product'}</b><p>${isNew ? 'Enter the product details, price and photos below.' : 'Update the details shown in your store.'}</p></div></div>
+        <nav class="product-stepper" aria-label="Product setup steps" hidden>
           ${['Basic Info', 'Media', 'Pricing', 'Description', 'Delivery', 'Publish'].map((label, i) => `<button type="button" class="product-step ${i === 0 ? 'active' : ''}" data-product-step="${i}" aria-current="${i === 0 ? 'step' : 'false'}"><span>${i + 1}</span><small>${label}</small></button>`).join('')}
         </nav>
         <div class="product-wizard-grid">
           <div class="product-wizard-col">
             <section class="product-form-card" id="product-basic" data-product-section="0">
-              <header class="product-form-card-head"><span class="product-form-icon">${icon('info')}</span><div><b>Basic Information</b><small>Tell us about your product</small></div></header>
+              <header class="product-form-card-head"><span class="product-form-icon">${icon('info')}</span><div><b>Basic Info</b><small>Name, category and description</small></div></header>
               <div class="product-form-fields">
                 <input type="hidden" name="type" value="${esc(p.type || 'software')}">
-                <label class="field"><span>Product name <b class="req">*</b></span><div class="input-with-status"><input class="input" name="name" value="${esc(p.name)}" required maxlength="140" placeholder="e.g. Gloma Loan"><span class="input-valid-dot" id="nameValid" hidden>${icon('check', 'sm')}</span></div></label>
-                <div class="grid-2">${field('Brand / maker', `<input class="input" name="brand" value="${esc(p.brand)}" maxlength="60" placeholder="e.g. Gloma">`)}
+                <div class="grid-2">
+                  <label class="field"><span>Product name <b class="req">*</b></span><div class="input-with-status"><input class="input" name="name" value="${esc(p.name)}" required maxlength="140" placeholder="e.g. Gloma Loan"><span class="input-valid-dot" id="nameValid" hidden>${icon('check', 'sm')}</span></div></label>
                   <div class="field"><span>Category</span>
                     <select class="select" name="category_id" id="catSelect"></select>
                     <div class="row" id="newCatRow" hidden style="gap:6px;margin-top:6px"><input class="input" id="newCatName" placeholder="New category name" maxlength="40" style="flex:1;min-width:0"><button type="button" class="btn sm brand" id="newCatSave">Add</button><button type="button" class="btn sm ghost" id="newCatCancel" aria-label="Cancel">${icon('x', 'sm')}</button></div>
-                  </div></div>
-                <label class="field"><span>Short description</span><div class="input-with-count"><input class="input" name="tagline" value="${esc(p.tagline)}" maxlength="160" placeholder="One sentence shown under the name"><small class="char-count" id="taglineCount">${(p.tagline || '').length}/160</small></div></label>
-                ${field('Product code', `<input class="input" name="code" value="${esc(p.code || '')}" maxlength="30" autocomplete="off" autocapitalize="characters" placeholder="e.g. GLOMA-LOAN">`, '(optional, only you see it)')}
+                  </div>
+                </div>
+                <label class="field"><span>Short summary</span><div class="input-with-count"><input class="input" name="tagline" value="${esc(p.tagline)}" maxlength="160" placeholder="One short line shown on the store card"><small class="char-count" id="taglineCount">${(p.tagline || '').length}/160</small></div></label>
+                ${field('Description', `<textarea class="textarea" name="description" maxlength="5000" style="min-height:90px" placeholder="Explain what this product does and how it helps">${esc(p.description)}</textarea>`)}
+                ${field('Key features', `<textarea class="textarea" name="features" maxlength="3000" placeholder="One per line&#10;Easy to use&#10;Free setup support">${esc(p.features.join('\n'))}</textarea>`, '(optional, one per line)')}
+                <details class="adv-opt"><summary>More details (Brand, Product code, Specs)</summary><div class="product-form-fields" style="margin-top:10px">
+                  <div class="grid-2">${field('Brand / maker', `<input class="input" name="brand" value="${esc(p.brand)}" maxlength="60" placeholder="e.g. Gloma">`)}
+                    ${field('Product code', `<input class="input" name="code" value="${esc(p.code || '')}" maxlength="30" autocomplete="off" autocapitalize="characters" placeholder="e.g. GLOMA-LOAN">`)}</div>
+                  <div class="field"><span>Details table <span class="hint">(e.g. Platform: Web, Mobile)</span></span><div id="specs" class="stack"></div>
+                    <button type="button" class="btn sm ghost" id="addSpec" style="width:max-content">${icon('plus', 'sm')}Add detail</button></div>
+                </div></details>
               </div>
             </section>
             <section class="product-form-card" id="product-media" data-product-section="1">
-              <header class="product-form-card-head"><span class="product-form-icon">${icon('image')}</span><div><b>Product Media</b><small>Add images and preview video</small></div></header>
+              <header class="product-form-card-head"><span class="product-form-icon">${icon('image')}</span><div><b>Photos</b><small>Upload product photos</small></div></header>
               <div class="product-form-fields">
                 <div class="media-studio">
                   <label class="media-dropzone" id="imgDropzone">
                     <input type="file" accept="image/png,image/jpeg,image/webp" multiple id="imgFiles" hidden>
                     <span class="media-drop-icon">${icon('upload')}</span>
-                    <b>Drag &amp; drop images here</b>
-                    <small>or <span>click to browse</span></small>
-                    <em>Supports: JPG, PNG, WebP (Max 5MB)</em>
+                    <b>Drop photos here or <span>browse</span></b>
+                    <em>JPG, PNG, WebP (Max 5MB)</em>
                   </label>
                   <div class="img-list" id="imgList"></div>
                 </div>
-                <div class="row" style="gap:6px"><input class="input" id="imgUrl" placeholder="or paste an https:// image link" style="height:38px;font-size:13px"><button type="button" class="btn sm ghost" id="imgUrlAdd">Add</button></div>
-                <div class="field"><span>Preview video <span class="hint">(YouTube link or MP4 up to 50 MB)</span></span>
-                  <div class="row" style="gap:6px"><input class="input" name="video" value="${esc(p.video)}" placeholder="https://www.youtube.com/watch?v=..." style="flex:1">
-                    <button type="button" class="btn sm ghost" id="vidPrevBtn">${icon('play', 'sm')}Preview</button>
-                    <label class="btn sm ghost" style="flex:none">${icon('upload', 'sm')}Upload<input type="file" accept="video/mp4,video/webm" id="vidFile" hidden></label></div>
-                  <div id="vidStatus" class="small muted"></div><div id="vidPrev"></div></div>
-              </div>
-            </section>
-            <section class="product-form-card" id="product-description" data-product-section="3">
-              <header class="product-form-card-head"><span class="product-form-icon">${icon('book')}</span><div><b>Description</b><small>Help customers understand what they get</small></div></header>
-              <div class="product-form-fields">
-                ${field('Product description', `<textarea class="textarea" name="description" maxlength="5000" style="min-height:110px" placeholder="Describe the product and how it helps">${esc(p.description)}</textarea>`)}
-                ${field('What you get', `<textarea class="textarea" name="features" maxlength="3000" placeholder="One per line&#10;All Pro effects&#10;Setup help on WhatsApp">${esc(p.features.join('\n'))}</textarea>`, '(one per line, shown with a tick)')}
-                <div class="field"><span>Details table <span class="hint">(e.g. Platform: Windows, Mac)</span></span><div id="specs" class="stack"></div>
-                  <button type="button" class="btn sm ghost" id="addSpec" style="width:max-content">${icon('plus', 'sm')}Add detail</button></div>
+                <details class="adv-opt"><summary>Video or image link (optional)</summary><div class="product-form-fields" style="margin-top:10px">
+                  <div class="row" style="gap:6px"><input class="input" id="imgUrl" placeholder="Paste https:// image link" style="height:38px;font-size:13px"><button type="button" class="btn sm ghost" id="imgUrlAdd">Add</button></div>
+                  <div class="field"><span>Preview video <span class="hint">(YouTube link or MP4)</span></span>
+                    <div class="row" style="gap:6px"><input class="input" name="video" value="${esc(p.video)}" placeholder="https://www.youtube.com/watch?v=..." style="flex:1">
+                      <button type="button" class="btn sm ghost" id="vidPrevBtn">${icon('play', 'sm')}Preview</button>
+                      <label class="btn sm ghost" style="flex:none">${icon('upload', 'sm')}Upload<input type="file" accept="video/mp4,video/webm" id="vidFile" hidden></label></div>
+                    <div id="vidStatus" class="small muted"></div><div id="vidPrev"></div></div>
+                </div></details>
               </div>
             </section>
             <section class="product-form-card" id="product-words" hidden>
@@ -1357,45 +1357,48 @@
           </div>
           <div class="product-wizard-col">
             <section class="product-form-card" id="product-pricing" data-product-section="2">
-              <header class="product-form-card-head"><span class="product-form-icon">${icon('wallet')}</span><div><b>Plans and Prices</b><small>Sell by month, by year, or with any plan name you like</small></div></header>
+              <header class="product-form-card-head"><span class="product-form-icon">${icon('wallet')}</span><div><b>Price &amp; Commission</b><small>Set selling price, cost and agent commission</small></div></header>
               <div class="product-form-fields">
                 <div class="plan-tabs" id="planTabs"></div>
                 <div id="plans" class="stack"></div>
                 <div class="plan-profit-banner" id="planProfitBanner"></div>
-                <div class="plan-lengths" id="planLengths"></div>
-                <div class="plan-custom">
-                  <input class="input" id="lenNum" type="number" min="1" max="999" value="2" inputmode="numeric" aria-label="How many">
-                  <select class="select" id="lenUnit" aria-label="Days, weeks, months or years"><option>Day</option><option>Week</option><option selected>Month</option><option>Year</option></select>
-                  <button type="button" class="btn sm ghost" id="addLen">${icon('plus', 'sm')}Add this length</button>
-                  <button type="button" class="btn sm ghost" id="addPlan">${icon('edit', 'sm')}Add with my own name</button>
-                </div>
+                <button type="button" class="btn sm ghost" id="addPlan" style="width:max-content">${icon('plus', 'sm')}Add another plan</button>
+                <details class="adv-opt"><summary>Quick plan lengths (1 Month, 1 Year...)</summary><div style="margin-top:10px">
+                  <div class="plan-lengths" id="planLengths"></div>
+                  <div class="plan-custom" style="margin-top:8px">
+                    <input class="input" id="lenNum" type="number" min="1" max="999" value="2" inputmode="numeric" aria-label="How many">
+                    <select class="select" id="lenUnit" aria-label="Days, weeks, months or years"><option>Day</option><option>Week</option><option selected>Month</option><option>Year</option></select>
+                    <button type="button" class="btn sm ghost" id="addLen">${icon('plus', 'sm')}Add length</button>
+                  </div>
+                </div></details>
               </div>
             </section>
             <section class="product-form-card" id="product-delivery" data-product-section="4">
-              <header class="product-form-card-head"><span class="product-form-icon">${icon('truck')}</span><div><b>Delivery &amp; Visibility</b><small>Set delivery time and visibility options</small></div></header>
+              <header class="product-form-card-head"><span class="product-form-icon">${icon('truck')}</span><div><b>Checkout &amp; Delivery</b><small>Questions to ask customers and how you deliver</small></div></header>
               <div class="product-form-fields">
+                ${field('Checkout questions for this product', `<textarea class="textarea" name="requirements_prompt" maxlength="600" style="min-height:84px" placeholder="One question per line, e.g.&#10;Business name?&#10;WhatsApp number?&#10;Do you have a domain?">${esc(p.requirements_prompt)}</textarea>`, '(optional — each line becomes its own question box at checkout)')}
                 <div class="seg" id="modeSeg">
-                  <label><input type="radio" name="delivery_mode" value="auto" ${p.delivery_mode === 'auto' ? 'checked' : ''}><span>${icon('key', 'sm')}Automatic from key list</span></label>
-                  <label><input type="radio" name="delivery_mode" value="manual" ${p.delivery_mode === 'manual' ? 'checked' : ''}><span>${icon('code', 'sm')}I deliver it</span></label></div>
+                  <label><input type="radio" name="delivery_mode" value="manual" ${p.delivery_mode === 'manual' ? 'checked' : ''}><span>${icon('code', 'sm')}I deliver it</span></label>
+                  <label><input type="radio" name="delivery_mode" value="auto" ${p.delivery_mode === 'auto' ? 'checked' : ''}><span>${icon('key', 'sm')}Automatic keys</span></label></div>
                 <p class="small muted" id="modeHelp" style="margin:0"></p>
-                ${field('Delivery time', `<input class="input" name="delivery_time" value="${esc(p.delivery_time)}" maxlength="80">`)}
                 <div class="product-publish-options">
-                  <label class="check"><input type="checkbox" name="featured" ${p.featured ? 'checked' : ''}> Feature on the home page</label>
                   <label class="check"><input type="checkbox" name="active" ${p.active ? 'checked' : ''}> Visible in the store</label>
+                  <label class="check"><input type="checkbox" name="featured" ${p.featured ? 'checked' : ''}> Feature on the home page</label>
                 </div>
-                ${field('Checkout questions for this product', `<textarea class="textarea" name="requirements_prompt" maxlength="600" style="min-height:84px" placeholder="One question per line, e.g.&#10;Business name?&#10;WhatsApp number?&#10;Do you have a domain?">${esc(p.requirements_prompt)}</textarea>`, '(optional — write one question per line; each line shows as its own question box at checkout)')}
+                <details class="adv-opt"><summary>Delivery time (optional)</summary><div style="margin-top:8px">
+                  ${field('Delivery time', `<input class="input" name="delivery_time" value="${esc(p.delivery_time)}" maxlength="80" placeholder="e.g. 5–7 working days">`)}
+                </div></details>
+                ${isNew ? '' : `<button type="button" class="btn sm ghost" id="openKeys" ${p.delivery_mode === 'auto' ? '' : 'hidden'}>${icon('key', 'sm')}Manage keys / download links</button>`}
               </div>
             </section>
-            <section class="product-form-card product-publish-card" id="product-publish" data-product-section="5">
-              <header class="product-form-card-head"><span class="product-form-icon">${icon('send')}</span><div><b>Publish</b><small>Review your product before adding it</small></div></header>
+            <section class="product-form-card product-publish-card" id="product-publish" data-product-section="5" hidden>
               <div class="product-preview-summary"><b id="previewProductName"></b><span id="previewProductType"></span><small id="previewPlanCount"></small></div>
-              ${isNew ? '' : `<button type="button" class="btn ghost" id="openKeys" ${p.delivery_mode === 'auto' ? '' : 'hidden'}>${icon('key', 'sm')}Manage keys / download links</button>`}
             </section>
           </div>
         </div>
         <div id="perr" class="form-error" hidden></div>
       </form>`,
-      foot: `${isNew ? '' : '<button class="btn danger" id="delP">Delete</button>'}<button type="button" class="btn ghost" id="draftP">${icon('check', 'sm')}Save as Draft</button><span class="spacer"></span><button class="btn ghost" data-close>Cancel</button><button type="button" class="btn ghost" id="stepBack" hidden>Back</button><button type="button" class="btn ghost" id="stepNext">Next: Media ${icon('arrowRight', 'sm')}</button><button type="button" class="btn brand" id="saveP">${isNew ? 'Add Product' : 'Save changes'} ${icon('arrowRight', 'sm')}</button>`,
+      foot: `${isNew ? '' : '<button class="btn danger" id="delP">Delete</button>'}<button type="button" class="btn ghost" id="draftP">${icon('check', 'sm')}Save as Draft</button><span class="spacer"></span><button class="btn ghost" data-close>Cancel</button><button type="button" class="btn ghost" id="stepBack" hidden>Back</button><button type="button" class="btn ghost" id="stepNext" hidden>Next</button><button type="button" class="btn brand" id="saveP">${isNew ? 'Add Product' : 'Save changes'} ${icon('arrowRight', 'sm')}</button>`,
     });
     const f = $('#pform', m.el);
     m.el.classList.add('product-modal-back');
@@ -1476,9 +1479,8 @@
         button.classList.toggle('complete', i < activeStep);
         button.setAttribute('aria-current', i === activeStep ? 'step' : 'false');
       });
-      $('#stepBack', m.el).hidden = activeStep === 0;
-      $('#stepNext', m.el).hidden = activeStep === stepLabels.length - 1;
-      if (activeStep < stepLabels.length - 1) $('#stepNext', m.el).innerHTML = `Next: ${stepLabels[activeStep + 1]} ${icon('arrowRight', 'sm')}`;
+      $('#stepBack', m.el).hidden = true;
+      $('#stepNext', m.el).hidden = true;
       if (scroll) $(`[data-product-section="${activeStep}"]`, m.el).scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
     stepButtons.forEach((button) => button.addEventListener('click', () => setProductStep(Number(button.dataset.productStep), true)));

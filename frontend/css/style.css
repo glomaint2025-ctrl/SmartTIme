@@ -2205,6 +2205,9 @@ html:is([lang="si"], [lang="ta"]) :is(h1, h2, h3, h4) { line-height: 1.35; }
 .vid-ring .vr-bg { stroke: var(--line-2); }
 .vid-ring .vr-fg { stroke: var(--brand); stroke-linecap: round; transition: stroke-dashoffset .18s linear; }
 .vid-ring b { position: absolute; font-size: 9.5px; font-weight: 800; color: var(--brand); }
+.adv-opt { border: 1px dashed var(--line); border-radius: 12px; padding: 10px 12px; background: rgba(255, 255, 255, .02); }
+.adv-opt > summary { cursor: pointer; font-size: 13px; font-weight: 600; color: var(--ink-3); user-select: none; }
+.adv-opt[open] > summary { color: var(--ink); }
 @media (max-width: 600px) { .share-hero { padding: 18px; } .share-code-box { width: 100%; } }
 .side-label { padding: 0 12px 4px; font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--ink-3); opacity: .75; }
 @media (min-width: 1024px) {
