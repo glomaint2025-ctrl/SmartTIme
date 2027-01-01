@@ -1104,6 +1104,9 @@ const DEFAULT_SETTINGS = {
   lead_days: '3',
   // How many days a customer has to pay after they order. A late order is not cancelled by itself.
   pay_days: '3',
+  // Automatic reply in the Store chat when an agent messages and no admin replies within N minutes (0 = off).
+  chat_auto_reply_mins: '5',
+  chat_auto_reply: 'Thank you for your message! Our team has received it and will reply to you shortly.\n\nඔබගේ පණිවිඩය අප වෙත ලැබුණි. අපගේ කණ්ඩායම හැකි ඉක්මනින් ඔබට පිළිතුරු ලබා දෙනු ඇත.\n\nஉங்கள் செய்தி எங்களுக்குக் கிடைத்துள்ளது. எங்கள் குழு விரைவில் உங்களுக்குப் பதிலளிக்கும்.',
   // Colour theme for the whole site: forest (the default, Gloma navy and gold), indigo, ocean, sunset, berry or royal.
   palette: 'forest',
   // Emails to the admins: a new device signed in, wrong passwords for an admin, bank details or payouts changed.

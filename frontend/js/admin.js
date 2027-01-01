@@ -3170,6 +3170,9 @@
           <div class="grid-2">${field('Remind customers', `<select class="select" name="remind_days">${[['', 'Off'], ['1', '1 day before'], ['3', '3 days before'], ['5', '5 days before'], ['7', '7 days before'], ['7,1', '7 days and 1 day before']].map(([k, t]) => `<option value="${k}" ${s.remind_days === k ? 'selected' : ''}>${t}</option>`).join('')}</select>`)}
             ${field('Send by', `<select class="select" name="remind_by"><option value="both">Email and SMS</option><option value="email" ${s.remind_by === 'email' ? 'selected' : ''}>Email only</option></select>`)}</div>
           <p class="small muted" style="margin:10px 0 0">For plans paid every month or year. Each SMS uses your Dialog credit.</p><div id="remindAuto"></div></div>
+        <div class="card" style="padding:16px"><h3 style="margin-bottom:10px">Chat auto-reply</h3>
+          <div class="grid-2">${field('Send after (minutes)', `<input class="input" name="chat_auto_reply_mins" type="number" min="0" max="1440" value="${esc(s.chat_auto_reply_mins ?? '5')}">`, '(0 = off)')}</div>
+          <div style="margin-top:12px">${field('Auto-reply message (EN / SI / TA)', `<textarea class="textarea" name="chat_auto_reply" maxlength="1000" style="min-height:110px">${esc(s.chat_auto_reply || '')}</textarea>`, '(sent once if no admin replies in time)')}</div></div>
         <div><button class="btn primary">Save settings</button></div></div></form>
       <div style="display:grid;gap:14px;align-self:start">
       <div class="card" id="mailCard"><div class="card-title"><h3>Email</h3><span id="mailBadge"></span></div><div id="mailBody"><div class="skel" style="height:60px"></div></div></div>
@@ -3372,7 +3375,7 @@
       const f = e.target;
       const body = Object.fromEntries(['store_name', 'currency', 'tagline', 'whatsapp', 'hotline', 'company', 'address', 'contact_phone', 'bank_details',
         'team_parent_pct', 'team_grand_pct', 'team_limit_l1', 'team_limit_l2',
-        'refund_days', 'commission_approval', 'payout_days', 'empty_share', 'payout_min', 'payout_max', 'renewal_months', 'comm_cap_first', 'comm_cap_renew', 'remind_days', 'remind_by', 'pay_days'].map((k) => [k, f[k].value]));
+        'refund_days', 'commission_approval', 'payout_days', 'empty_share', 'payout_min', 'payout_max', 'renewal_months', 'comm_cap_first', 'comm_cap_renew', 'remind_days', 'remind_by', 'pay_days', 'chat_auto_reply_mins', 'chat_auto_reply'].map((k) => [k, f[k].value]));
       body.palette = f.palette.value;
       try { await api('/api/admin/settings', { method: 'PUT', body }); smsInfo = null; loadCaps().catch(() => {}); toast('Settings saved'); TN.setCurrency(body.currency); TN.applyPalette(body.palette); savedPalette = body.palette; settings = { ...settings, ...body }; }
       catch (ex) { toast(ex.message, 'error'); }

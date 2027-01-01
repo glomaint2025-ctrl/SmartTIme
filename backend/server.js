@@ -4210,6 +4210,22 @@ async function emailNewMessage(conv, sender, body, toUsers) {
   }
 }
 
+// Send one default auto-reply in a store chat if the agent's latest message has waited longer than chat_auto_reply_mins without an admin reply.
+async function maybeAutoReply(conv) {
+  if (!conv || conv.kind !== 'store') return;
+  const s = await getSettings();
+  const mins = Number(s.chat_auto_reply_mins ?? 5);
+  const reply = String(s.chat_auto_reply || '').trim();
+  if (!reply || !Number.isFinite(mins) || mins <= 0) return;
+  const last = await db.prepare('SELECT id, sender_id, created_at FROM messages WHERE conversation_id = ? ORDER BY id DESC LIMIT 1').get(conv.id);
+  if (!last || last.sender_id !== conv.a_id) return;
+  const sentMs = Date.parse(`${String(last.created_at).replace(' ', 'T')}+05:30`);
+  const nowMs = Date.parse(`${localNow().replace(' ', 'T')}+05:30`);
+  if (!Number.isFinite(sentMs) || !Number.isFinite(nowMs) || nowMs - sentMs < mins * 60 * 1000) return;
+  await db.prepare('INSERT INTO messages (conversation_id, sender_id, body) VALUES (?, NULL, ?)').run(conv.id, reply);
+  await db.prepare(`UPDATE conversations SET last_at = ${NOW} WHERE id = ?`).run(conv.id);
+}
+
 // ---- agent side
 route('GET', '/api/messages/contacts', { role: 'agent' }, async ({ user }) => {
   const contacts = await msgContacts(user);
@@ -4217,6 +4233,7 @@ route('GET', '/api/messages/contacts', { role: 'agent' }, async ({ user }) => {
   for (const c of contacts) {
     const [a, b] = pairOf(c.kind, user.id, c.user && c.user.id);
     const conv = await findConv(c.kind, a, b);
+    if (conv && c.kind === 'store') await maybeAutoReply(conv);
     c.conv = conv;
     if (conv) convs.push(conv.id);
   }
@@ -4237,12 +4254,13 @@ async function agentConv(user, key, create) {
 }
 route('GET', '/api/messages/with/:key', { role: 'agent' }, async ({ user, params }) => {
   const { c, conv } = await agentConv(user, params.key, false);
+  if (conv && c.kind === 'store') await maybeAutoReply(conv);
   if (conv) await markRead(user.id, conv.id);
   const msgs = conv ? await threadOf(conv.id) : [];
   const store = (await getSettings()).store_name || 'Store';
   return { key: c.key, kind: c.kind, role: c.role, name: c.user ? c.user.name : c.name,
     messages: msgs.map((m) => ({ id: m.id, body: m.body, at: m.created_at, mine: m.sender_id === user.id,
-      from: m.sender_id === user.id ? 'You' : m.sender_role === 'admin' ? `${store} (${(m.sender_name || 'Admin').split(' ')[0]})` : (m.sender_name || 'Someone') })) };
+      from: m.sender_id === user.id ? 'You' : m.sender_id === null ? `${store} (Auto-reply)` : m.sender_role === 'admin' ? `${store} (${(m.sender_name || 'Admin').split(' ')[0]})` : (m.sender_name || 'Someone') })) };
 });
 route('POST', '/api/messages/with/:key', { role: 'agent' }, async ({ user, params, body }) => {
   const text = msgBody(body.body);
@@ -4292,7 +4310,7 @@ route('GET', '/api/admin/messages/:id', { role: 'admin' }, async ({ user, params
   await markRead(user.id, c.id);
   const msgs = await threadOf(c.id);
   return { id: c.id, kind: c.kind, can_reply: c.kind === 'store',
-    messages: msgs.map((m) => ({ id: m.id, body: m.body, at: m.created_at, sender_id: m.sender_id, from: m.sender_name || 'Someone', admin: m.sender_role === 'admin', mine: m.sender_id === user.id })) };
+    messages: msgs.map((m) => ({ id: m.id, body: m.body, at: m.created_at, sender_id: m.sender_id, from: m.sender_id === null ? 'Auto-reply' : (m.sender_name || 'Someone'), admin: m.sender_id === null || m.sender_role === 'admin', mine: m.sender_id === user.id })) };
 });
 route('POST', '/api/admin/messages/:id', { role: 'admin' }, async ({ user, params, body }) => {
   const text = msgBody(body.body);
@@ -4336,6 +4354,8 @@ route('PUT', '/api/admin/settings', { role: 'admin' }, async ({ body, user, req,
   if (has('comm_cap_renew')) s.comm_cap_renew = String(num(body.comm_cap_renew || 0, { min: 0, max: 100, name: 'Commission limit of a renewal' }));
   if (has('remind_days')) s.remind_days = remind.TIMES[body.remind_days] ? String(body.remind_days) : '';
   if (has('pay_days')) s.pay_days = String(int(body.pay_days, { min: 2, max: 30, name: 'Days to pay' }));
+  if (has('chat_auto_reply_mins')) s.chat_auto_reply_mins = String(int(body.chat_auto_reply_mins || 0, { min: 0, max: 1440, name: 'Chat auto-reply wait (minutes)' }));
+  if (has('chat_auto_reply')) s.chat_auto_reply = str(body.chat_auto_reply, { max: 1000, name: 'Chat auto-reply message' });
   if (has('remind_by')) s.remind_by = body.remind_by === 'email' ? 'email' : 'both';
   if (has('empty_share')) s.empty_share = body.empty_share === 'seller' ? 'seller' : 'company';
   if (Number(s.payout_max) && Number(s.payout_min) > Number(s.payout_max)) throw bad('The smallest payout cannot be more than the largest');
