@@ -3108,7 +3108,7 @@
       <div class="card" id="admins"><div class="card-title"><h3>Office accounts</h3><button type="button" class="btn sm brand" id="addAdmin">${icon('plus', 'sm')}Add account</button></div>
         <p class="small muted" style="margin:0 0 10px">People who can sign in to this admin panel, each with their own email and password. An admin can do everything. A finance account only pays the agents.</p>
         <div id="adminList"><div class="skel" style="height:60px"></div></div></div>
-      <form class="card" id="qf"><div class="card-title"><h3>Checkout questions</h3><button type="button" class="btn sm ghost" id="qAdd">${icon('plus', 'sm')}Add question</button></div>
+      <form class="card" id="qf" hidden><div class="card-title"><h3>Checkout questions</h3><button type="button" class="btn sm ghost" id="qAdd">${icon('plus', 'sm')}Add question</button></div>
         <p class="small muted" style="margin:0 0 14px">Customers tap an answer or type their own. You see the answers in the order.</p>
         <div id="qList"></div><button class="btn primary" style="margin-top:14px">Save questions</button></form>
       ${passwordForm}</div></div>`;

@@ -1073,12 +1073,8 @@ const DEFAULT_SETTINGS = {
   address: 'No. 15/1/8, Mathagoda Junction,\nKottawa, Pannipitiya',
   contact_phone: '+94 77 065 4639',
   bank_details: '',
-  // Asked at the checkout. The customer taps one of the answers or types their own; must = they have to answer.
-  questions: JSON.stringify([
-    { q: 'What will you use it for?', answers: ['My own use', 'My business', 'Studies'], must: false },
-    { q: 'When do you need it?', answers: ['As soon as possible', 'This week', 'No hurry'], must: false },
-    { q: 'How should we contact you?', answers: ['WhatsApp', 'Phone call', 'Email'], must: false },
-  ]),
+  // Asked at the checkout. Managed per-product in Admin -> Products -> Delivery.
+  questions: '[]',
   // Agent teams: share of a seller's commission that goes up the team, and how many people each level may add.
   team_parent_pct: '20',
   team_grand_pct: '10',
