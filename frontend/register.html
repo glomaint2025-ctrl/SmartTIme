@@ -51,7 +51,7 @@
           <label class="pick"><input type="radio" name="role" value="3"><span><b>Sales Partner</b><small>Sell in the team of a Team Leader.</small></span></label>
           <label class="pick"><input type="radio" name="role" value="1"><span><b>Business Development Manager</b><small>Lead a team of your own. Your people can live in any district.</small></span></label>
         </fieldset>
-        <label class="field" id="leaderBox" hidden><span><span>Leader's agent code</span> <span class="muted" style="font-weight:400">(optional)</span></span><input class="input" name="leader_code" maxlength="20" autocomplete="off" autocapitalize="characters" spellcheck="false">
+        <label class="field" id="leaderBox" hidden><span><span id="leaderLabel">Leader's agent code</span> <span class="muted" style="font-weight:400">(optional)</span></span><input class="input" name="leader_code" maxlength="20" autocomplete="off" autocapitalize="characters" spellcheck="false">
           <span class="hint" id="leaderHint" role="status">No code? Leave it empty, and we will find you a leader.</span></label>
         <div id="agree"></div>
         <div id="err" class="form-error" hidden></div>
@@ -90,25 +90,39 @@
   const digits = () => form.elements.phone.value.replace(/\D/g, '').slice(-9);
   // A leader is only for the two roles inside a team. Their name is shown, so a wrong code is seen at once.
   const leader = form.elements.leader_code;
-  const NO_CODE = $('#leaderHint').textContent;
-  form.addEventListener('change', (e) => { if (e.target.name === 'role') $('#leaderBox').hidden = e.target.value === '1'; });
+  const ROLE_UP = {
+    2: { label: "Business Development Manager's agent code", placeholder: 'e.g. ST-BDM-001', hint: 'No code? Leave it empty, and we will assign you to a Business Development Manager.', prefix: 'Your Business Development Manager' },
+    3: { label: "Team Leader's agent code", placeholder: 'e.g. ST-TL-001', hint: 'No code? Leave it empty, and we will find you a Team Leader.', prefix: 'Your Team Leader' },
+  };
+  const currentRole = () => (form.querySelector('input[name="role"]:checked') || {}).value || '';
+  const syncLeaderUI = () => {
+    const r = currentRole();
+    const cfg = ROLE_UP[r];
+    $('#leaderBox').hidden = !cfg;
+    if (!cfg) return;
+    $('#leaderLabel').textContent = cfg.label;
+    leader.placeholder = cfg.placeholder;
+    if (!leader.value.trim()) $('#leaderHint').textContent = cfg.hint;
+  };
+  form.addEventListener('change', (e) => { if (e.target.name === 'role') { syncLeaderUI(); if (leader.value.trim()) leader.dispatchEvent(new Event('input')); } });
   const qp = new URLSearchParams(location.search);
   const qRole = qp.get('role');
   if (qRole && ['1', '2', '3'].includes(qRole)) {
     const r = form.querySelector(`input[name="role"][value="${qRole}"]`);
-    if (r) { r.checked = true; $('#leaderBox').hidden = qRole === '1'; }
+    if (r) r.checked = true;
   }
   const qCode = (qp.get('code') || '').trim().toUpperCase();
   if (qCode) {
     if (!qRole) { const r = form.querySelector('input[name="role"][value="3"]'); if (r) r.checked = true; }
-    $('#leaderBox').hidden = false;
     leader.value = qCode;
-    setTimeout(() => leader.dispatchEvent(new Event('input')), 50);
   }
+  syncLeaderUI();
+  if (qCode) setTimeout(() => leader.dispatchEvent(new Event('input')), 50);
   leader.addEventListener('input', TN.debounce(async () => {
     const c = leader.value.trim();
-    let text = NO_CODE;
-    if (c) try { text = `Your leader: ${(await TN.api(`/api/ref/${encodeURIComponent(c)}`)).name}`; } catch (ex) { text = ex.message; }
+    const cfg = ROLE_UP[currentRole()] || ROLE_UP[3];
+    let text = cfg.hint;
+    if (c) try { text = `${cfg.prefix}: ${(await TN.api(`/api/ref/${encodeURIComponent(c)}`)).name}`; } catch (ex) { text = ex.message; }
     if (leader.value.trim() === c) $('#leaderHint').textContent = text;
   }, 400));
   let sentTo = '';
