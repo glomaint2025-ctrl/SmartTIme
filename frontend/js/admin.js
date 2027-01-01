@@ -2728,7 +2728,8 @@
       finance ? [] : api('/api/admin/costs'), finance ? { open: [], done: [] } : api('/api/admin/commissions/checks')]);
     const byIdP = new Map(agentsList.map((a) => [a.id, a]));
     const total = (f, l = agentsList) => l.reduce((t, a) => t + f(a.stats), 0);
-    const toPay = agentsList.filter((a) => a.stats.balance > 0).sort((a, b) => b.stats.available - a.stats.available || b.stats.balance - a.stats.balance);
+    const bankRank = (a) => (a.bank_details ? (a.bank_checked ? 2 : 1) : 0);
+    const toPay = agentsList.filter((a) => a.stats.balance > 0).sort((a, b) => bankRank(b) - bankRank(a) || b.stats.available - a.stats.available || b.stats.balance - a.stats.balance);
     const owing = agentsList.filter((a) => a.stats.balance < 0).sort((a, b) => a.stats.balance - b.stats.balance);
     const ripe = (o) => o.status === 'delivered' && !o.held && !o.checking && o.due <= wait.today;
     const held = wait.orders.filter((o) => o.held);
@@ -2758,23 +2759,37 @@
       return true;
     };
     const empty = (ic, title, text) => `<div class="empty card"><div class="ei">${icon(ic, 'lg')}</div><b>${title}</b>${text}</div>`;
-    const who = (a) => `<b>${esc(a.name)}</b><div class="small muted">${esc(a.agent_code)}${a.district ? ` &middot; ${esc(a.district)}` : ''}</div>`;
+    const roleBadge = (a) => {
+      const lv = Number(a.level) || 1;
+      const cls = lv === 1 ? 'brand' : lv === 2 ? 'info' : '';
+      const label = lv === 1 ? 'Manager' : (LEVEL_NAME[lv] || 'Agent');
+      return `<span class="badge ${cls}" style="margin-left:6px;font-size:11px;padding:2px 7px">${esc(label)}</span>`;
+    };
+    const who = (a) => `<div style="display:flex;align-items:center;flex-wrap:wrap;gap:2px"><b>${esc(a.name)}</b>${roleBadge(a)}</div><div class="small muted">${esc(a.agent_code)}${a.district ? ` &middot; ${esc(a.district)}` : ''}</div>`;
     const ROLE = { seller: 'seller', parent: 'direct leader', grandparent: 'top leader', helper: 'helped' };
+    let payRole = 0;
     let shown = [];
     const draw = {
       pay() {
-        const rows = [...owing, ...toPay].filter((a) => agentOk(a.id));
+        const allPay = [...owing, ...toPay].filter((a) => agentOk(a.id));
+        const rows = payRole ? allPay.filter((a) => Number(a.level) === payRole) : allPay;
         shown = rows;
+        const roleChips = `<div class="chips" style="margin:0 0 12px">${[
+          [0, 'All', allPay.length],
+          [1, 'Managers', allPay.filter((a) => Number(a.level) === 1).length],
+          [2, 'Team Leaders', allPay.filter((a) => Number(a.level) === 2).length],
+          [3, 'Sales Partners', allPay.filter((a) => Number(a.level) === 3).length],
+        ].map(([lv, label, n]) => `<button type="button" class="chip ${payRole === lv ? 'active' : ''}" data-prole="${lv}">${label} <span class="count">${n}</span></button>`).join('')}</div>`;
         const act = (a) => (a.stats.balance < 0 ? `<button class="btn sm ghost" data-settle="${a.id}">Settle</button>` : `<button class="btn sm ${a.stats.available ? 'primary' : 'ghost'}" data-pay="${a.id}">${a.stats.available ? 'Pay' : 'Pay early'}</button>`);
         const bankTag = (a) => (!a.bank_details ? '<span class="badge bad">No bank details</span>' : a.bank_checked ? '<span class="badge ok">Checked</span>' : '<span class="badge warn">To check</span>');
         const soon = (a) => (a.stats.soon ? `${money(a.stats.soon)}<div class="small muted">${niceDay(a.stats.soon_at)}</div>` : '<span class="muted">-</span>');
-        return rows.length ? `<div class="table-wrap d-only"><table class="t"><thead><tr><th>Agent</th><th class="num">Ready to pay</th><th class="num">Approved for later</th><th class="num">Pending</th><th class="num">Paid so far</th><th>Bank details</th><th></th></tr></thead><tbody>
+        return `${allPay.length ? roleChips : ''}${rows.length ? `<div class="table-wrap d-only"><table class="t"><thead><tr><th>Agent</th><th class="num">Ready to pay</th><th class="num">Approved for later</th><th class="num">Pending</th><th class="num">Paid so far</th><th>Bank details</th><th></th></tr></thead><tbody>
             ${rows.map((a) => `<tr><td>${who(a)}</td><td class="num"><b style="${a.stats.available < 0 ? 'color:var(--bad)' : ''}">${a.stats.available < 0 ? `Owes ${money(-a.stats.available)}` : money(a.stats.available)}</b></td><td class="num">${soon(a)}</td>
               <td class="num">${money(a.stats.pending)}</td><td class="num">${money(a.stats.paid)}</td><td>${bankTag(a)}</td><td class="num">${act(a)}</td></tr>`).join('')}</tbody></table></div>
-          <div class="m-list m-only">${rows.map((a) => `<div class="m-item"><div class="grow"><b>${esc(a.name)}</b><small>${esc(a.agent_code)}${a.stats.soon ? ` &middot; ${money(a.stats.soon)} on ${niceDay(a.stats.soon_at)}` : ''}</small><div style="margin-top:6px">${bankTag(a)}</div></div>
+          <div class="m-list m-only">${rows.map((a) => `<div class="m-item"><div class="grow"><div style="display:flex;align-items:center;flex-wrap:wrap;gap:2px"><b>${esc(a.name)}</b>${roleBadge(a)}</div><small>${esc(a.agent_code)}${a.stats.soon ? ` &middot; ${money(a.stats.soon)} on ${niceDay(a.stats.soon_at)}` : ''}</small><div style="margin-top:6px">${bankTag(a)}</div></div>
             <div class="end"><b class="tnum" style="${a.stats.available < 0 ? 'color:var(--bad)' : ''}">${a.stats.available < 0 ? `Owes ${money(-a.stats.available)}` : money(a.stats.available)}</b><div style="margin-top:8px">${act(a)}</div></div></div>`).join('')}</div>
           ${owing.length ? '<p class="small muted" style="margin:12px 2px 0">An agent owes money when an order was refunded after their commission was paid. Their next commission fills it up by itself.</p>' : ''}`
-          : empty('wallet', 'Nobody to pay', toPay.length ? 'Try removing a filter.' : 'Approved commission shows here.');
+          : empty('wallet', 'Nobody to pay', (toPay.length || payRole) ? 'Try removing a filter.' : 'Approved commission shows here.')}`;
       },
       wait() {
         const rows = wait.orders.filter((o) => o.split.some((x) => agentOk(x.agent_id)));
@@ -2922,6 +2937,7 @@
     });
     $('#payWrap').addEventListener('click', async (e) => {
       const hit = (k) => e.target.closest(`[data-${k}]`);
+      if (hit('prole')) { payRole = Number(hit('prole').dataset.prole); renderPay(); return; }
       if (hit('tab')) { payTab = hit('tab').dataset.tab; filters(); renderPay(); return; }
       if (e.target.closest('#balAgain')) { TN.setBusy($('#balAgain'), true); shell.refresh(); return; }
       if (e.target.closest('#pcsv')) { const [name, head, row] = csv[payTab]; downloadCsv(`${name}-${ymd(new Date())}.csv`, head, shown.map(row)); return; }
