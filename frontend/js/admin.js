@@ -1339,7 +1339,7 @@
                   <button type="button" class="btn sm ghost" id="addSpec" style="width:max-content">${icon('plus', 'sm')}Add detail</button></div>
               </div>
             </section>
-            <section class="product-form-card" id="product-words">
+            <section class="product-form-card" id="product-words" hidden>
               <header class="product-form-card-head"><span class="product-form-icon">${icon('globe')}</span><div><b>Sinhala and Tamil</b><small>Shown when a customer picks that language. Empty boxes show the English text.</small></div></header>
               <div class="product-form-fields">
                 <div class="seg" id="wordSeg">${WORD_LANGS.map(([k, own, en], i) => `<label><input type="radio" name="word_lang" value="${k}" ${i ? '' : 'checked'} aria-label="${en}"><span lang="${k}">${own} <small data-word-count="${k}"></small></span></label>`).join('')}</div>
