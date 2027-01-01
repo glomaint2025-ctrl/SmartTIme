@@ -2226,10 +2226,10 @@ route('DELETE', '/api/admin/materials/:id', { role: 'admin' }, async ({ params, 
 });
 
 // The home page: the lessons the admin opened for everybody can be watched there. Of the others it gets the name only, never the video or the text.
-const VIDEO_LINK = /^https:\/\/((www\.|m\.)?youtube\.com\/(watch\?v=|shorts\/|embed\/)|youtu\.be\/|(www\.|player\.)?vimeo\.com\/(video\/)?\d)|\.(mp4|webm)(\?|$)/i; // the same as TN.isVideo
+const VIDEO_LINKS = [/^https:\/\/(?:www\.|m\.)?(?:youtube\.com\/(?:watch\/?\?(?:[^#\s]*&)?v=|shorts\/|embed\/(?!videoseries)|live\/)|youtu\.be\/)([\w-]{6,})/i, /^https:\/\/(?:www\.|player\.)?vimeo\.com\/(?:video\/)?\d/i, /\.(mp4|webm)(\?|$)/i]; // the same as TN.isVideo
 route('GET', '/api/lessons', async () => {
   const list = await db.prepare("SELECT id, name, image, link, lang, home FROM materials WHERE active = 1 AND section = 'training' ORDER BY sort, id").all();
-  const open = (m) => m.home === 1 && VIDEO_LINK.test(m.link);
+  const open = (m) => m.home === 1 && VIDEO_LINKS.some((r) => r.test(m.link));
   if (!list.some(open)) return [];
   return list.map((m) => (open(m) ? { id: m.id, name: m.name, lang: m.lang, image: m.image, link: m.link } : { id: m.id, name: m.name, lang: m.lang }));
 });

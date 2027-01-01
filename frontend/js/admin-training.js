@@ -106,8 +106,12 @@
           const photo = f.photo.files[0]; const pdf = f.pdf.files[0]; const video = f.video.files[0];
           if (pdf && pdf.size > PDF_MAX) throw new Error('The PDF is bigger than 4 MB. Put it on Google Drive and paste its link.');
           if (video && video.size > VIDEO_MAX) throw new Error('The video is bigger than 50 MB. Upload it to YouTube (Unlisted) and paste the link below.');
-          if (pdf) kept.file = await sendPdf(pdf);
           const linkVal = f.link.value.trim();
+          if (lesson && f.home.checked && !video && !TN.isVideo(linkVal)) {
+            throw new Error(linkVal ? 'The home page cannot play this link. Use the link of one YouTube or Vimeo video, or upload the video file. Or take off the tick for the home page.'
+              : 'There is no video to show on the home page. Choose a video file or paste a YouTube link. Or take off the tick for the home page.');
+          }
+          if (pdf) kept.file = await sendPdf(pdf);
           // JPG, because WhatsApp and Facebook do not take every WebP photo.
           if (photo) kept.image = (await api('/api/admin/materials/photo', { method: 'POST', body: { data: await TN.resizeImage(photo, 2000, 'image/jpeg') } })).url;
           f.pdf.value = ''; f.photo.value = ''; f.video.value = ''; showKept(); // already sent, if saving fails below
@@ -146,6 +150,9 @@
       });
     }
 
+    // Why a lesson with the tick is not on the home page; '' when it is there.
+    const notHome = (m) => (!m.home || uploads.has(m.id) ? '' : !m.active ? 'Not on the home page, because it is hidden' : TN.isVideo(m.link) ? ''
+      : m.link ? 'Not on the home page: its link is not a video that can play there' : 'Not on the home page: it has no video');
     async function view(page) {
       shell.actions('');
       const { list, agents } = await api('/api/admin/materials');
@@ -165,8 +172,8 @@
             ${TN.materialPic(m)}
             <div class="grow"><b>${lesson && m.sort ? `${m.sort}. ` : ''}${esc(m.name)}</b>
               <small>${[m.product, LANG[m.lang], m.body && 'Text', m.image && 'Photo', m.file && 'PDF', m.link && (TN.isVideo(m.link) ? 'Video' : 'Link')].filter(Boolean).map(esc).join(' &middot; ')}</small>
-              ${lesson && m.active ? `<small>${m.done} of ${agents} agents finished it</small>` : ''}</div>
-            ${m.active ? '' : '<span class="badge warn">Hidden</span>'}${m.active && m.home ? '<span class="badge ok">On the home page</span>' : ''}
+              ${lesson && m.active ? `<small>${m.done} of ${agents} agents finished it</small>` : ''}${notHome(m) ? `<small class="mt-warn">${icon('alert', 'sm')}${notHome(m)}</small>` : m.home && m.active && !uploads.has(m.id) ? `<small class="mt-warn ok">${icon('check', 'sm')}On the home page</small>` : ''}</div>
+            ${m.active ? '' : '<span class="badge warn">Hidden</span>'}
             <span data-up="${m.id}">${ringHtml(uploads.get(m.id))}</span>
             <div class="row" style="gap:6px"><button class="btn sm ghost" data-edit="${m.id}">${icon('edit', 'sm')}Change</button>
               <button class="btn icon-btn sm ghost" data-del="${m.id}" aria-label="Delete ${esc(m.name)}" title="Delete">${icon('trash', 'sm')}</button></div></div>`).join('')}</div>`

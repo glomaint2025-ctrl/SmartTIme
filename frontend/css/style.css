@@ -2294,7 +2294,7 @@ html:is([lang="si"], [lang="ta"]) :is(h1, h2, h3, h4) { line-height: 1.35; }
 .mt-pic i { position: absolute; display: grid; place-items: center; width: 40px; height: 40px; border-radius: 50%; background: rgba(8, 18, 34, .78); color: #fff; }
 .mt-list { padding-block: 4px; } .mt-row { display: flex; align-items: center; gap: 14px; padding: 12px 0; border-top: 1px solid var(--line); } .mt-row:first-child { border-top: 0; }
 .mt-row .mt-pic { flex: none; width: 72px; height: 54px; border-radius: 10px; } .mt-row .mt-pic i { width: 26px; height: 26px; }
-.mt-row .grow { flex: 1; min-width: 0; } .mt-row b { display: block; overflow-wrap: anywhere; } .mt-row small { display: block; color: var(--ink-3); } .mt-row.off .mt-pic { opacity: .5; }
+.mt-row .grow { flex: 1; min-width: 0; } .mt-row b { display: block; overflow-wrap: anywhere; } .mt-row small { display: block; color: var(--ink-3); } .mt-row small.mt-warn { display: flex; align-items: center; gap: 6px; margin-top: 4px; color: var(--warn); font-weight: 600; } .mt-row small.mt-warn.ok { color: var(--ok); } .mt-row.off .mt-pic { opacity: .5; }
 .mt-two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
 #matForm input[type=file] { height: auto; padding: 9px 12px; }
 .mt-has { display: flex; align-items: center; gap: 12px; } .mt-has[hidden] { display: none; } .mt-has img { width: 96px; height: 72px; object-fit: cover; border-radius: 10px; } .mt-has a { display: inline-flex; align-items: center; gap: 6px; color: var(--brand); font-weight: 600; }

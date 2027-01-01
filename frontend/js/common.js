@@ -492,16 +492,18 @@
   document.addEventListener('click', (e) => { const b = e.target.closest('[data-card-pick]'); if (b) pickCardPlan(b, b.dataset.cardPick); });
   // Turn a YouTube / Vimeo / MP4 link into an embeddable player.
   // autoplay: starts muted and loops (browsers only allow muted autoplay); viewers can turn the sound on.
+  const YOUTUBE = /^https:\/\/(?:www\.|m\.)?(?:youtube\.com\/(?:watch\/?\?(?:[^#\s]*&)?v=|shorts\/|embed\/(?!videoseries)|live\/)|youtu\.be\/)([\w-]{6,})/i; // one video, not a playlist or a channel; the same as in backend/server.js
+  const VIMEO = /^https:\/\/(?:www\.|player\.)?vimeo\.com\/(?:video\/)?(\d+)/i;
   function videoEmbed(url, title, { autoplay = false, controls = true } = {}) {
     if (!url) return '';
     const t = esc(title || 'Video');
-    let m = /(?:youtube\.com\/(?:watch\?v=|shorts\/|embed\/)|youtu\.be\/)([\w-]{6,})/.exec(url);
+    let m = YOUTUBE.exec(url);
     if (m) {
       const id = esc(m[1]);
       const auto = autoplay ? `&autoplay=1&mute=1&loop=1&playlist=${id}&playsinline=1` : '';
       return `<iframe src="https://www.youtube-nocookie.com/embed/${id}?rel=0${auto}" title="${t}" allow="autoplay; accelerometer; encrypted-media; gyroscope; picture-in-picture" allowfullscreen></iframe>`;
     }
-    m = /vimeo\.com\/(?:video\/)?(\d+)/.exec(url);
+    m = VIMEO.exec(url);
     if (m) {
       const auto = autoplay ? '?autoplay=1&muted=1&loop=1' : '';
       return `<iframe src="https://player.vimeo.com/video/${esc(m[1])}${auto}" title="${t}" allow="autoplay; fullscreen; picture-in-picture" allowfullscreen></iframe>`;
@@ -511,9 +513,9 @@
       : `<video src="${esc(url)}" controls playsinline preload="metadata" aria-label="${t}"></video>`;
   }
   // Training lessons and marketing files: does the link play on the page, and the picture of an item (its photo, the video's, or an icon).
-  const isVideo = (url) => /^https:\/\/((www\.|m\.)?youtube\.com\/(watch\?v=|shorts\/|embed\/)|youtu\.be\/|(www\.|player\.)?vimeo\.com\/(video\/)?\d)|\.(mp4|webm)(\?|$)/i.test(url || '');
+  const isVideo = (url) => YOUTUBE.test(url || '') || VIMEO.test(url || '') || /\.(mp4|webm)(\?|$)/i.test(url || '');
   function materialPic(m) {
-    const yt = /(?:youtube\.com\/(?:watch\?v=|shorts\/|embed\/)|youtu\.be\/)([\w-]{6,})/.exec(m.link || '');
+    const yt = YOUTUBE.exec(m.link || '');
     const src = m.image || (yt ? `https://i.ytimg.com/vi/${yt[1]}/hqdefault.jpg` : '');
     const mp4 = !src && /\.(mp4|webm)(\?|$)/i.test(m.link || '');
     return `<span class="mt-pic">${src ? `<img src="${esc(src)}" alt="" loading="lazy">` : mp4 ? `<video src="${esc(m.link)}#t=0.5" muted playsinline preload="metadata"></video>` : icon(isVideo(m.link) ? 'play' : m.section === 'training' ? 'book' : 'image')}${(src || mp4) && isVideo(m.link) ? `<i>${icon('play', 'sm')}</i>` : ''}</span>`;
