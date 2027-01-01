@@ -73,6 +73,7 @@
         <form class="bo-find" role="search">${icon('search')}<label class="sr-only" for="boQ">Search products</label><input id="boQ" type="search" placeholder="Search products" autocomplete="off" enterkeyhint="search"><button type="button" class="bo-x" aria-label="Clear the search" hidden>${icon('x')}</button></form>
         <p class="sr-only" id="boN" aria-live="polite"></p></div>
       ${cats.length > 1 ? `<div class="bo-cats" role="group" aria-label="Categories">${catButton('', 'All products', 'grid', ['transparent', 'inherit'])}${cats.map((c, i) => catButton(c.slug, c.name, c.icon, COLOURS[i % COLOURS.length])).join('')}</div>` : ''}
+      <div id="boLater">${TN.payLaterBand('slim')}</div>
       <div class="bo-grid"></div>
       ${foot(set || {})}
     </div>`, 'board');
@@ -85,6 +86,7 @@
       const words = input.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
       const found = products.filter((p) => (!cat || p.category_id === cat.id) && words.every((w) => wordsOf.get(p.id).includes(w)));
       $('.bo-x').hidden = !input.value;
+      $('#boLater').hidden = !!(cat || words.length); // only what was asked for
       document.querySelectorAll('.bo-cats button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.cat === (cat ? cat.slug : ''))));
       const key = found.map((p) => p.id).join() || `none ${cat ? cat.slug : ''}`;
       if (key === shown) return; // the pictures keep moving while somebody types
@@ -188,6 +190,7 @@ TN.offerPage = async (id, asked) => {
           <p class="pay-later" id="ofLater">${TN.payLater()}</p>
         </div>
       </article>
+      <div id="ofBand">${TN.payLaterBand()}</div>
       <div class="of-more">
         <div>
           ${p.features.length ? `<section><h2>What you get</h2><ul class="pdp-perks">${p.features.map((f) => `<li>${icon('check', 'sm')}<span>${esc(f)}</span></li>`).join('')}</ul></section>` : ''}
@@ -219,7 +222,7 @@ TN.offerPage = async (id, asked) => {
       $('#ofQty [data-q="-1"]').disabled = qty <= 1;
       $('#ofQty [data-q="1"]').disabled = qty >= max;
     }
-    $('#ofLater').hidden = ask || sold;
+    $('#ofLater').hidden = $('#ofBand').hidden = ask || sold;
     $$('.of-go').forEach((b) => {
       b.disabled = sold || (ask && !priceUrl);
       b.innerHTML = `<span>${sold ? 'Sold out' : ask ? 'Ask for the price' : 'Order now'}</span>${sold ? '' : icon('arrowRight', 'sm')}`;

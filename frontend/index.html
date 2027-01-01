@@ -43,6 +43,7 @@
     </div>
   </section>
   <section class="wrap" id="lessons" hidden></section>
+  <div class="wrap" id="payLater"></div>
   <div class="wrap" id="products">
     <div class="qs-tabs" id="tabs" role="group" aria-label="Categories"></div>
     <div class="qs-head"><div><h2 id="title">All products</h2><p id="resultCount" aria-live="polite">&nbsp;</p></div></div>
@@ -78,11 +79,13 @@
 <script src="/js/tunnel.js"></script>
 <script src="/js/how.js"></script>
 <script src="/js/lessons.js"></script>
+<script src="/js/later.js"></script>
 <script>
 TN.mountStore('home').then(() => {
   TN.browse({ limit: 12 });
   TN.tunnel(document.getElementById('hero'));
   TN.homeLessons(document.getElementById('lessons'));
+  document.getElementById('payLater').innerHTML = TN.payLaterBand();
   TN.howItWorks(document.getElementById('how-it-works'));
 });
 </script>

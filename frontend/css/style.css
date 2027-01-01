@@ -2567,7 +2567,7 @@ html[data-test-site]:not(:has(.test-strip)) body::before { content: 'Test site, 
 .of-setup, .of-note { margin: 6px 0 0; color: var(--ink-2); font-size: 15.5px; }
 .of-info .pdp-plans, .of-info .pdp-qty { margin-top: 18px; }
 .of-note { margin-top: 14px; }
-.of-acts { display: flex; gap: 10px; }
+.of-acts { display: flex; gap: 10px; } .of-info .pay-later { display: none; }
 .of-acts .btn { min-height: 54px; border-radius: 999px; font-size: 17px; }
 .of-go { flex: 1; --b-bg: var(--gold); --b-ink: var(--gold-ink); }
 .of-go:hover { background: var(--gold); filter: brightness(1.05); }
@@ -2644,6 +2644,21 @@ html:is([lang="si"], [lang="ta"]) .bo-text h2 { font-size: 18.5px; }
   .of-body { padding-bottom: 50px; }
   .of-card { display: grid; grid-template-columns: 1.12fr 1fr; gap: 56px; padding-top: 14px; } .of-pics { border-radius: 32px; } .of-pics > div { height: 100%; min-height: 540px; aspect-ratio: auto; } .of-scene { padding: 30px; } .of-scene .pic-sc { transform: scale(1.18); }
   .of-info { align-self: center; padding: 10px 0; }
-  .of-acts.here { display: flex; } .of-acts.stick { display: none; }
+  .of-acts.here { display: flex; } .of-acts.stick { display: none; } .of-info .pay-later:not([hidden]) { display: flex; }
   .of-more { grid-template-columns: 1fr 1fr; gap: 18px; padding: 48px 0 34px; } .of-more section { padding: 34px; border-radius: 32px; } .of-more section + section { margin-top: 18px; }
 }
+
+/* Order now, pay within some days: real dates as calendar pages (js/later.js). The same colours in light and dark. */
+.py { display: grid; grid-template-columns: 1fr auto; gap: 24px clamp(28px, 5vw, 72px); align-items: center; margin-block: 32px 8px; padding: clamp(24px, 4vw, 48px); border-radius: 36px; background: #f1dcae; color: #0b172a; }
+.py h2 { margin: 0; color: inherit; font-size: clamp(30px, 3.9vw, 50px); line-height: 1.08; text-wrap: balance; } .py p:not(.sr-only) { max-width: 44ch; margin: 14px 0 0; color: #3d3621; font-size: 18px; line-height: 1.5; text-wrap: pretty; }
+.py-days { position: relative; display: flex; gap: 14px; margin: 0; padding: 0; list-style: none; text-align: center; }
+.py-days li { position: relative; width: 104px; } .py-days li > span { display: block; margin-top: 20px; font-size: 15px; font-weight: 700; line-height: 1.25; text-wrap: balance; }
+.py-page { position: relative; height: 122px; padding-top: 34px; border-radius: 20px; background: #fff; } .py-page small { position: absolute; top: 0; left: 0; right: 0; display: grid; place-items: center; height: 32px; border-radius: 20px 20px 0 0; background: #bcd3f0; font-size: 14px; font-weight: 700; }
+.py-page b { display: grid; place-items: center; height: 80px; font: 700 44px/1 var(--font-display); font-variant-numeric: tabular-nums; }
+.py-page i { position: absolute; left: 50%; bottom: -16px; display: grid; place-items: center; width: 36px; height: 36px; margin-left: -18px; border: 3px solid #f1dcae; border-radius: 50%; background: #0a1f3a; color: #fff; } .py-page i .icon { width: 18px; height: 18px; }
+.py .first small { background: #dca94f; } .py .last .py-page { background: #2a63b3; color: #fff; } .py .last small { background: #1f4f95; }
+.py .gap { width: 34px; } .py .gap div { display: grid; place-items: center; height: 122px; font-size: 26px; font-weight: 700; }
+.py.slim { margin-block: 0 20px; padding: 22px clamp(20px, 3vw, 34px); border-radius: 26px; } .py.slim h2 { font-size: clamp(25px, 3vw, 36px); } .py.slim p:not(.sr-only) { margin-top: 8px; font-size: 16.5px; } .py.slim .py-days li:not(.gap) { width: 84px; } .py.slim .py-page { height: 100px; } .py.slim .py-page b { height: 60px; font-size: 34px; } .py.slim .gap div { height: 100px; }
+@media (max-width: 900px) { .py { grid-template-columns: minmax(0, 1fr); } .py-days { gap: 8px; } .py-days li:not(.gap), .py.slim .py-days li:not(.gap) { flex: 1 1 0; width: auto; max-width: 104px; min-width: 0; } .py-days li > span { font-size: 14px; } }
+@media (max-width: 480px) { .py.slim { gap: 18px; } .py.slim .py-text p:not(.sr-only) { display: none; } .py { padding: 24px 18px; border-radius: 28px; } .py-page, .py.slim .py-page { height: 92px; border-radius: 16px; } .py-page small { height: 27px; border-radius: 16px 16px 0 0; } .py-page b, .py.slim .py-page b { height: 52px; font-size: 32px; } .py-page { padding-top: 29px; } .py .gap div, .py.slim .gap div { height: 92px; } .py p:not(.sr-only) { font-size: 16.5px; } }
+@media (prefers-reduced-motion: no-preference) { .py-page { animation: py-hop 6s calc(var(--i) * .55s) cubic-bezier(.3, .9, .4, 1) infinite; } @keyframes py-hop { 0%, 14%, 100% { transform: none; } 6% { transform: translateY(-12px) rotate(-2deg); } } }
