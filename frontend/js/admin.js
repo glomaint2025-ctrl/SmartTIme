@@ -1120,10 +1120,10 @@
     };
     const rowHtml = (p) => {
       const note = !p.active ? '<span class="badge">Hidden</span>' : soldOut(p) ? '<span class="badge bad">No keys</span>' : lowKeys(p) ? '<span class="badge warn">Low keys</span>' : '';
-      return `<button type="button" class="pl-row ${p.active ? '' : 'off'}" data-sel="${p.id}">${TN.media(p)}<span class="pl-row-t"><b>${esc(p.name)}</b><small>${priced(p).length ? `${p.plans.length > 1 ? 'from ' : ''}${money(fromPrice(p))}` : TN.ASK_PRICE}</small></span>${note}</button>`;
+      return `<button type="button" class="pl-row ${p.active ? '' : 'off'}" data-sel="${p.id}">${TN.smallPicture(p)}<span class="pl-row-t"><b>${esc(p.name)}</b><small>${priced(p).length ? `${p.plans.length > 1 ? 'from ' : ''}${money(fromPrice(p))}` : TN.ASK_PRICE}</small></span>${note}</button>`;
     };
     const detailHtml = (p) => `<button type="button" class="btn sm ghost pl-back" data-back>${icon('arrowLeft', 'sm')}All products</button>
-      <div class="pl-photo">${TN.media(p)}</div>
+      <div class="pl-photo">${TN.smallPicture(p)}</div>
       <div class="pl-body">
         <div class="pl-top"><div><h2>${esc(p.name)}</h2><p class="muted">${esc([p.category_name || 'No category', p.brand, p.code].filter(Boolean).join(', '))}</p></div>
           <label class="pl-switch"><span>On the site</span><input type="checkbox" role="switch" data-active="${p.id}" ${p.active ? 'checked' : ''}></label></div>

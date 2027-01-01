@@ -1379,7 +1379,7 @@ route('GET', '/api/agent/products', { role: 'agent' }, async ({ user }) => {
       rows.push({
         my_share: mine, upline_share: shared - mine,
         product_id: p.id, plan_id: pl.id, name: p.name, plan_name: pl.name, brand: p.brand, type: p.type,
-        images: base.images, video: p.video, category_name: p.category_name, category_icon: p.category_icon,
+        images: base.images, video: p.video, category_name: p.category_name, category_slug: p.category_slug, category_icon: p.category_icon,
         available: availableFor(p, pl, counts), price: pr.price, compare_price: pr.compare_price, billing: pl.billing, setup_fee: setup.price,
         commission: shared, commission_type: pr.commission < pr.full ? 'fixed' : pr.commission_type, commission_value: pr.commission < pr.full ? pr.commission : pr.commission_value, // a limited one is not that % any more
         custom: !!ov || user.commission_rate != null,

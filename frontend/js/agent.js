@@ -396,7 +396,7 @@
       const x = chosen(plans);
       const link = x.signup || `${refLink(x.product_id)}&plan=${x.plan_id}`;
       const per = ['month', 'year'].includes(x.billing) ? `<small>every ${x.billing}</small>` : '';
-      return `<article class="pc" data-card="${x.product_id}">${TN.media(x)}<div class="pc-in">
+      return `<article class="pc" data-card="${x.product_id}">${TN.smallPicture(x)}<div class="pc-in">
           <div><h2>${esc(x.name)}</h2><p class="pc-meta"><span>${esc(TN.TYPE_LABEL[x.type])}</span>${stock(x)}${x.video ? `<span>${icon('play', 'sm')}<span>Video</span></span>` : ''}</p></div>
           ${plans.length > 1 ? `<div class="pc-plans" role="group" aria-label="Choose a plan">${plans.map((y) => `<button type="button" data-plan="${y.plan_id}" aria-pressed="${y === x}">${esc(y.plan_name)}</button>`).join('')}</div>` : ''}
           <div class="pc-pay">${ask(x) ? `<div><b>${TN.ASK_PRICE}</b></div>` : `<div><small>Customer pays</small><b>${money(x.price)}</b>${per}${setupLine(x)}${x.compare_price ? `<span class="price-old">${money(x.compare_price)}</span>` : ''}</div>
