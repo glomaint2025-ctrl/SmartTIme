@@ -431,7 +431,7 @@
         ${kpi('Active agents', String(o.active_agents), null, 'users', 'brand', [], 'var(--brand)', '', 'currently active', '')}
       </div>
       <section class="panel ov-net"><div class="panel-head"><h3>Your network</h3><a href="#districts" class="link-arrow">Open the map ${icon('arrowRight', 'sm')}</a></div>
-        <dl>${[['Districts with people', `${d.network.districts} <small>/ 25</small>`], ['Managers', d.network.managers], ['Team Leaders', d.network.leaders], ['Sales Partners', d.network.partners],
+        <dl>${[['Districts with people', `${d.network.districts} <small>/ 25</small>`], ['Business Development Managers', d.network.managers], ['Team Leaders', d.network.leaders], ['Sales Partners', d.network.partners],
           ['Leads past their days', d.network.late_leads, '#leads', d.network.late_leads], [`Paid orders, ${esc(d.label)}`, d.network.sales], ['Commission to pay', money(o.commission_owed), '#payouts']]
           .map(([k, v, href, hot]) => `<div><dt>${k}</dt><dd${hot ? ' class="hot"' : ''}>${href ? `<a href="${href}">${v}</a>` : v}</dd></div>`).join('')}</dl></section>
       <div class="ov-grid g-dashboard">
@@ -811,7 +811,7 @@
                 <button class="btn sm ghost" data-copy-link>${icon('link', 'sm')}Copy order link</button></div></div>
             <div class="card" style="padding:18px"><h3>Agent commission</h3>${o.agent_name ? `<b>${esc(o.agent_name)}</b> <span class="code-pill" style="font-size:12px;padding:3px 8px">${esc(o.agent_code)}</span>
               <div class="list-rows small" style="margin-top:8px">${o.splits.map((x) => `<div><span style="flex:1">${esc(x.name)} <span class="muted">&middot; ${x.helper ? 'helped with the sale' : x.role === 'seller' ? 'seller' : x.role === 'parent' ? 'leader' : 'top leader'}</span></span>${x.gross !== x.amount ? `<s class="muted tnum">${money(x.gross)}</s>` : ''}<b class="tnum">${money(x.amount)}</b></div>`).join('')}
-                ${o.open.map((x) => `<div class="open-share"><span style="flex:1">${x.role === 'parent' ? 'Team Leader' : 'Manager'} share <span class="muted">&middot; stays with the company</span>${canRefund ? `<button type="button" class="linkish" data-helper="${x.role}">Give it to a helper</button>` : ''}</span><b class="tnum muted">${money(x.amount)}</b></div>`).join('')}</div>
+                ${o.open.map((x) => `<div class="open-share"><span style="flex:1">${x.role === 'parent' ? 'Team Leader' : 'Business Development Manager'} share <span class="muted">&middot; stays with the company</span>${canRefund ? `<button type="button" class="linkish" data-helper="${x.role}">Give it to a helper</button>` : ''}</span><b class="tnum muted">${money(x.amount)}</b></div>`).join('')}</div>
               <p class="small muted" style="margin:6px 0 0">Total ${money(o.total_commission - o.comm_back)}. ${o.status === 'cancelled' ? 'The order is cancelled, so nothing is paid.' : o.status === 'refunded' ? 'The commission was taken back.'
                 : o.status === 'awaiting_payment' ? 'Pending when the payment is confirmed.' : o.splits.every((x) => x.ok) ? 'Approved.' : o.status === 'delivered' ? 'Pending: approved when the time for refunds is over (Payouts page).' : 'Pending until the order is delivered.'}</p>
               <p class="small muted" style="margin:6px 0 0">${o.policy_id ? `Made with <button type="button" class="linkish inline" data-policy>commission rules no. ${o.policy_id}</button>` : 'Made before the commission rules were saved with each order.'}</p>` : '<p class="muted small" style="margin:0">Direct sale, no commission.</p>'}</div>
@@ -2070,7 +2070,7 @@
     const count = (f) => list.filter(f).length;
     const end = (a) => (a.status !== 'active' ? TN.statusPill(a.status) : a.stats.balance > 0 ? `<b>${money(a.stats.balance)}</b><small>to pay</small>` : a.stats.balance < 0 ? `<b class="bad">${money(-a.stats.balance)}</b><small>owes</small>` : '');
     const row = (a) => `<button type="button" class="pl-row ag-row" data-sel="${a.id}"><span class="avatar lv-${a.level}">${esc(TN.initials(a.name))}</span>
-        <span class="pl-row-t"><b>${esc(a.name)}</b><small><span class="lv-text-${a.level}">${a.level === 1 ? 'Manager' : esc(LEVEL_NAME[a.level])}</span>, ${esc(a.district || 'no district')}</small></span><span class="ag-end">${end(a)}</span></button>`;
+        <span class="pl-row-t"><b>${esc(a.name)}</b><small><span class="lv-text-${a.level}">${esc(LEVEL_NAME[a.level])}</span>, ${esc(a.district || 'no district')}</small></span><span class="ag-end">${end(a)}</span></button>`;
     const phone = matchMedia('(max-width: 899px)');
     let listY = 0; // phones: the list and the profile take turns, so remember where the list was
 
@@ -2790,7 +2790,7 @@
     const roleBadge = (a) => {
       const lv = Number(a.level) || 1;
       const cls = lv === 1 ? 'brand' : lv === 2 ? 'info' : '';
-      const label = lv === 1 ? 'Manager' : (LEVEL_NAME[lv] || 'Agent');
+      const label = LEVEL_NAME[lv] || 'Agent';
       return `<span class="badge ${cls}" style="margin-left:6px;font-size:11px;padding:2px 7px">${esc(label)}</span>`;
     };
     const who = (a) => `<div style="display:flex;align-items:center;flex-wrap:wrap;gap:2px"><b>${esc(a.name)}</b>${roleBadge(a)}</div><div class="small muted">${esc(a.agent_code)}${a.district ? ` &middot; ${esc(a.district)}` : ''}</div>`;
@@ -2804,7 +2804,7 @@
         shown = rows;
         const roleChips = `<div class="chips" style="margin:0 0 12px">${[
           [0, 'All', allPay.length],
-          [1, 'Managers', allPay.filter((a) => Number(a.level) === 1).length],
+          [1, 'Business Development Managers', allPay.filter((a) => Number(a.level) === 1).length],
           [2, 'Team Leaders', allPay.filter((a) => Number(a.level) === 2).length],
           [3, 'Sales Partners', allPay.filter((a) => Number(a.level) === 3).length],
         ].map(([lv, label, n]) => `<button type="button" class="chip ${payRole === lv ? 'active' : ''}" data-prole="${lv}">${label} <span class="count">${n}</span></button>`).join('')}</div>`;

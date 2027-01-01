@@ -63,7 +63,7 @@
         const all = (k) => sum(k) + data.unknown[k];
         const covered = data.districts.filter((d) => d.active).length;
         const managers = all('managers');
-        $('#dsStats').innerHTML = [['pin', 'Districts with people', covered, 25], ['crown', 'Managers', managers, 0], ['users', 'Team Leaders', all('agents'), managers * data.cap.agents], ['users', 'Sales Partners', all('partners'), managers * data.cap.partners], ['clock', 'Applications waiting', sum('pending') + data.unknown.pending, 0]]
+        $('#dsStats').innerHTML = [['pin', 'Districts with people', covered, 25], ['crown', 'Business Development Managers', managers, 0], ['users', 'Team Leaders', all('agents'), managers * data.cap.agents], ['users', 'Sales Partners', all('partners'), managers * data.cap.partners], ['clock', 'Applications waiting', sum('pending') + data.unknown.pending, 0]]
           .map(([ic, label, n, of]) => TN.statCard({ label, ic, value: `${n}${of ? ` <span class="ds-of">/ ${of.toLocaleString('en-US')}</span>` : ''}` })).join('')
           + TN.statCard({ label: 'Income every month', ic: 'refresh', value: money(sum('monthly')), sub: `${plural(sum('plans'), 'running plan', 'running plans')}${rest ? `, ${rest} more outside the districts` : ''}` });
       }
@@ -108,7 +108,7 @@
           <h4>Customers here</h4>
           <dl class="ds-facts"><div><dt>${name === 'none' ? 'Sales, district unknown' : 'Sales to customers here'}</dt><dd>${money(d.buy_sales)}</dd></div><div><dt>Paid orders</dt><dd>${d.buy_orders}</dd></div>${name === 'none' ? '' : `<div><dt>Meetings here</dt><dd>${d.meetings}</dd></div>`}</dl>
           <h4>People who live here</h4>
-          <dl class="ds-facts"><div><dt>Managers</dt><dd>${d.managers}</dd></div><div><dt>Team Leaders</dt><dd>${d.agents}</dd></div><div><dt>Sales Partners</dt><dd>${d.partners}</dd></div></dl>
+          <dl class="ds-facts"><div><dt>Business Development Managers</dt><dd>${d.managers}</dd></div><div><dt>Team Leaders</dt><dd>${d.agents}</dd></div><div><dt>Sales Partners</dt><dd>${d.partners}</dd></div></dl>
           <dl class="ds-facts"><div><dt>What they sold</dt><dd>${money(d.sales)}</dd></div><div><dt>Their paid orders</dt><dd>${d.orders}</dd></div><div><dt>Commission to pay</dt><dd>${money(d.owed)}</dd></div>
             <div><dt>Running plans</dt><dd>${d.plans}${d.late ? ` <small class="ds-late">${d.late} overdue</small>` : ''}</dd></div><div><dt>Income every month</dt><dd>${money(d.monthly)}</dd></div></dl>
           ${waiting.length ? `<h4>Applications <span class="count">${waiting.length}</span></h4>${waiting.map((p) => `<div class="ds-person"><span class="avatar lv-${p.level}">${esc(TN.initials(p.name))}</span>
