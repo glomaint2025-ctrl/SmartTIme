@@ -1430,7 +1430,10 @@
             <section class="product-form-card" id="product-delivery" data-product-section="4">
               <header class="product-form-card-head"><span class="product-form-icon">${icon('truck')}</span><div><b>Checkout &amp; Delivery</b><small>Questions to ask customers and how you deliver</small></div></header>
               <div class="product-form-fields">
-                ${field('Checkout questions for this product', `<textarea class="textarea" name="requirements_prompt" maxlength="600" style="min-height:84px" placeholder="One question per line, e.g.&#10;Business name?&#10;WhatsApp number?&#10;Do you have a domain?">${esc(p.requirements_prompt)}</textarea>`, '(optional — each line becomes its own question box at checkout)')}
+                <div class="field"><span>Checkout questions <span class="hint">(optional — asked to the customer at checkout)</span></span>
+                  <textarea name="requirements_prompt" hidden>${esc(p.requirements_prompt)}</textarea>
+                  <div id="pqList" class="stack" style="gap:8px"></div>
+                  <button type="button" class="btn sm ghost" id="pqAdd" style="width:max-content;margin-top:4px">${icon('plus', 'sm')}Add question</button></div>
                 <div class="seg" id="modeSeg">
                   <label><input type="radio" name="delivery_mode" value="manual" ${p.delivery_mode === 'manual' ? 'checked' : ''}><span>${icon('code', 'sm')}I deliver it</span></label>
                   <label><input type="radio" name="delivery_mode" value="auto" ${p.delivery_mode === 'auto' ? 'checked' : ''}><span>${icon('key', 'sm')}Automatic keys</span></label></div>
@@ -1553,6 +1556,24 @@
     f.addEventListener('input', updateProductPreview);
     f.addEventListener('change', updateProductPreview);
     updateProductPreview();
+
+    const pqList = $('#pqList', m.el);
+    const syncPq = () => {
+      f.requirements_prompt.value = $$('[data-pq]', pqList).map((i) => i.value.trim()).filter(Boolean).join('\n');
+    };
+    const addPqRow = (val = '', focus = false) => {
+      const row = document.createElement('div');
+      row.className = 'row';
+      row.style.gap = '6px';
+      row.innerHTML = `<input class="input" data-pq value="${esc(val)}" maxlength="200" placeholder="e.g. Business name?"><button type="button" class="btn icon-btn sm ghost" data-pq-del aria-label="Remove question">${icon('trash', 'sm')}</button>`;
+      pqList.appendChild(row);
+      const inp = $('[data-pq]', row);
+      inp.addEventListener('input', syncPq);
+      $('[data-pq-del]', row).onclick = () => { row.remove(); syncPq(); };
+      if (focus) inp.focus();
+    };
+    String(p.requirements_prompt || '').split(/\r?\n/).map((s) => s.trim()).filter(Boolean).forEach((q) => addPqRow(q));
+    $('#pqAdd', m.el).onclick = () => addPqRow('', true);
 
     // --- Sinhala and Tamil: the English text shows faintly in each empty box, so it is clear what to translate
     const wordBox = (k, name) => $(`[data-words=${k}] [data-w=${name}]`, m.el);
