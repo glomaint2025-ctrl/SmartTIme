@@ -103,7 +103,7 @@
             ${u.two_step && !u.me ? '<button type="button" class="btn ghost" data-act="two">Turn off their sign-in code</button>' : ''}
             ${u.admin || u.status === 'pending' ? '' : `<button type="button" class="btn ${u.status === 'suspended' ? 'primary' : 'danger'}" data-act="stop">${u.status === 'suspended' ? 'Allow again' : 'Suspend'}</button>`}</div>` });
       m.el.classList.add('sec-side');
-      $('.modal', m.el).classList.add('dashboard-dark');
+      $('.modal', m.el).classList.toggle('dashboard-dark', document.documentElement.dataset.theme === 'dark');
       const done = (msg) => { toast(msg); m.close(); draw(); };
       m.el.addEventListener('click', async (e) => {
         const b = e.target.closest('[data-act], [data-out]');
@@ -231,7 +231,7 @@
     function ask({ title, body, ok, danger, save }) {
       const m = TN.modal({ title, body: `<form class="sec-form" novalidate>${body}<div class="form-error" role="alert" hidden></div>
         <div class="row" style="justify-content:flex-end;gap:10px"><button type="button" class="btn ghost" data-cancel>Cancel</button><button class="btn ${danger ? 'danger' : 'primary'}">${ok}</button></div></form>` });
-      $('.modal', m.el).classList.add('dashboard-dark');
+      $('.modal', m.el).classList.toggle('dashboard-dark', document.documentElement.dataset.theme === 'dark');
       const f = $('form', m.el); const b = $('button:not([type])', f); const err = $('.form-error', f);
       $('[data-cancel]', f).onclick = m.close;
       f.onsubmit = async (e) => {
@@ -269,7 +269,7 @@
       const m = TN.modal({ title: 'Save your backup codes', body: `<p style="margin:0 0 14px">Use one of these when you don't have your phone. Each code works once. They are shown only now, so keep them somewhere safe, not only on this phone or computer.</p>
         <div class="sec-codes">${codes.map((c) => `<code>${esc(c)}</code>`).join('')}</div>`,
       foot: `<button type="button" class="btn ghost" data-copy>${icon('copy', 'sm')}Copy</button><button type="button" class="btn ghost" data-file>${icon('download', 'sm')}Download</button><button type="button" class="btn primary" data-close>I saved them</button>` });
-      $('.modal', m.el).classList.add('dashboard-dark');
+      $('.modal', m.el).classList.toggle('dashboard-dark', document.documentElement.dataset.theme === 'dark');
       $('[data-copy]', m.el).onclick = async () => { await TN.copyText(text); toast('Codes copied'); };
       $('[data-file]', m.el).onclick = () => {
         const a = document.createElement('a');

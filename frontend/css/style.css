@@ -1377,7 +1377,7 @@ td > .split-line { margin-top: 0; }
 .dashboard-dark .top-nav { background: #0b1a2e; border-color: #1b344e; }
 @media (max-width: 1023px) { .dashboard-dark .top-nav-wrap { background: #071323; } .dashboard-dark .top-nav { background: none; } }
 @media (max-width: 520px) { .topbar .pop-wrap { position: static; } .topbar .pop.right { right: 12px; max-width: calc(100% - 24px); } }
-.dashboard-dark .content { max-width: 1380px; margin: 0 auto; }
+.dashboard-dark .content, .admin-app .content { max-width: 1380px; margin: 0 auto; }
 .dashboard-dark .btn.brand, .dashboard-dark .btn.primary { --b-ink: var(--brand-ink); }
 .dashboard-dark .btn.primary { --b-bg: var(--brand); }
 .dashboard-dark .lchart .tip text { fill: var(--brand-ink); }
@@ -1389,13 +1389,13 @@ td > .split-line { margin-top: 0; }
 .dashboard-dark .ptable th { background: #10243b; color: #9eb2c7; }
 .dashboard-dark .ptable td { border-color: #1b344e; }
 .dashboard-dark .ptable tbody tr.go:hover td { background: #10243b; }
-.admin-app .kpi { padding-top: 20px; background: linear-gradient(145deg, #10243b, #0b1a2e 75%); border-color: #1b3853; }
+.admin-app.dashboard-dark .kpi { padding-top: 20px; background: linear-gradient(145deg, #10243b, #0b1a2e 75%); border-color: #1b3853; }
 .admin-app .kpi-ic { width: 48px; height: 48px; border-radius: 13px; }
-.admin-app .tone-brand { background: rgba(211, 158, 66, .16); color: #d6a44f; }
-.admin-app .tone-ok { background: rgba(52, 211, 153, .16); color: #34d399; }
-.admin-app .tone-info { background: rgba(218, 174, 98, .17); color: #daae62; }
-.admin-app .tone-accent { background: rgba(167, 139, 250, .17); color: #b69cff; }
-.admin-app .panel-head h3 { color: #f2f7fc; }
+.admin-app.dashboard-dark .tone-brand { background: rgba(211, 158, 66, .16); color: #d6a44f; }
+.admin-app.dashboard-dark .tone-ok { background: rgba(52, 211, 153, .16); color: #34d399; }
+.admin-app.dashboard-dark .tone-info { background: rgba(218, 174, 98, .17); color: #daae62; }
+.admin-app.dashboard-dark .tone-accent { background: rgba(167, 139, 250, .17); color: #b69cff; }
+.admin-app.dashboard-dark .panel-head h3 { color: #f2f7fc; }
 .admin-app .ov-grid.g-dashboard, .admin-app .ov-grid.g-dashboard-bottom { grid-template-columns: minmax(0, 1.7fr) minmax(300px, .85fr); }
 .admin-product-list, .admin-customer-list { display: grid; gap: 2px; }
 .admin-product { display: flex; align-items: center; gap: 11px; padding: 11px 2px; border-bottom: 1px solid var(--line); }
@@ -2407,7 +2407,7 @@ html[data-test-site]:not(:has(.test-strip)) body::before { content: 'Test site, 
 .bal-store dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 12px; margin: 14px 0 0; } .bal-store dt { color: var(--ink-3); font-size: 13px; } .bal-store dd { margin: 2px 0 0; font-size: 18px; font-weight: 700; }
 @media (max-width: 640px) { .bal-top { flex-wrap: wrap; } .bal-top .btn { width: 100%; } }
 /* Admin > Agents: the list on the left, the profile of the chosen agent on the right. The same profile is a window in Messages. */
-#ag { --lv1: #a78bfa; --lv2: #38bdf8; --lv3: #fb923c; } #ag .avatar { color: #0a0b0f; } /* the admin pages are dark in both themes */
+#ag { --lv1: #a78bfa; --lv2: #38bdf8; --lv3: #fb923c; } #ag .avatar { color: #0a0b0f; } /* light avatar colours; the level names have their own in light */
 #ag .toolbar .input-group { flex: 1 1 220px; max-width: none; } #ag .toolbar .select { flex: 0 1 auto; max-width: 210px; }
 #ag #afbox { display: contents; } #ag .fbar { margin: 0; } #ag .fbar .btn { height: 42px; } #ag .fpanel { flex: 1 0 100%; margin: 0; }
 .ag-split { display: grid; grid-template-columns: minmax(270px, 340px) minmax(0, 1fr); align-items: start; border: 1px solid var(--line); border-radius: 18px; background: var(--surface); }
@@ -2662,3 +2662,16 @@ html:is([lang="si"], [lang="ta"]) .bo-text h2 { font-size: 18.5px; }
 @media (max-width: 900px) { .py { grid-template-columns: minmax(0, 1fr); } .py-days { gap: 8px; } .py-days li:not(.gap), .py.slim .py-days li:not(.gap) { flex: 1 1 0; width: auto; max-width: 104px; min-width: 0; } .py-days li > span { font-size: 14px; } }
 @media (max-width: 480px) { .py.slim { gap: 18px; } .py.slim .py-text p:not(.sr-only) { display: none; } .py { padding: 24px 18px; border-radius: 28px; } .py-page, .py.slim .py-page { height: 92px; border-radius: 16px; } .py-page small { height: 27px; border-radius: 16px 16px 0 0; } .py-page b, .py.slim .py-page b { height: 52px; font-size: 32px; } .py-page { padding-top: 29px; } .py .gap div, .py.slim .gap div { height: 92px; } .py p:not(.sr-only) { font-size: 16.5px; } }
 @media (prefers-reduced-motion: no-preference) { .py-page { animation: py-hop 6s calc(var(--i) * .55s) cubic-bezier(.3, .9, .4, 1) infinite; } @keyframes py-hop { 0%, 14%, 100% { transform: none; } 6% { transform: translateY(-12px) rotate(-2deg); } } }
+
+/* Admin in light: white pages, with the menu and the logo on navy. The button in the top bar changes it to dark. */
+.admin-app .top-nav > *, .admin-app .top-nav-link { flex: none; }
+.theme-btn { gap: 8px; flex: none; } .theme-btn span, .theme-item span, .of-theme { display: inline-flex; align-items: center; } .theme-btn .icon, .theme-item .icon { width: 18px; height: 18px; }
+@media (max-width: 1199px) { .theme-btn { display: none; } } @media (max-width: 1380px) { .theme-btn [data-theme-text] { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); } } @media (min-width: 1200px) { .pop-item.theme-item { display: none; } }
+.of-theme { justify-content: center; width: 44px; height: 44px; margin-right: -10px; padding: 0; border: 0; border-radius: 12px; background: none; color: inherit; cursor: pointer; } .of-theme:hover { background: color-mix(in srgb, currentColor 10%, transparent); }
+@media (max-width: 479px) { .of-theme { width: 38px; } }
+:root[data-start]:not([data-theme="dark"]) { --ink-3: #5b6a80; --ok: #0a7350; --warn: #8a5200; --info: #1f56c9; --lv1: #6d28d9; --lv2: #0369a1; --lv3: #b23c06; }
+:root[data-start]:not([data-theme="dark"]) .lv-text-1 { color: #6d28d9; } :root[data-start]:not([data-theme="dark"]) .lv-text-2 { color: #0369a1; } :root[data-start]:not([data-theme="dark"]) .lv-text-3 { color: #b23c06; }
+.admin-app .ds-stats .v { font-size: clamp(18px, 1.55vw, 24px); }
+.admin-app:not(.dashboard-dark) .top-nav-wrap { --bg: #0a1f3a; --surface: #12305a; --surface-2: rgba(255, 255, 255, .09); --surface-3: #1f4170; --ink: #fff; --ink-2: #dbe5f1; --ink-3: #a3b5cc; --line: rgba(255, 255, 255, .14); --line-2: #3a5780; --brand: #dca94f; --brand-ink: #1a1204; color: #fff; background: #0a1f3a; }
+@media (min-width: 1024px) { .admin-app:not(.dashboard-dark) .topbar { --logo-mark: url(/img/smarttime-mark-light.svg); background: linear-gradient(90deg, #0a1f3a 250px, #fff 250px); } .admin-app:not(.dashboard-dark) .topbar-logo { width: 234px; margin-right: 12px; color: #fff; } }
+.admin-app:not(.dashboard-dark) .ds-stats .stat .si { background: #dbe8fa; color: #0a1f3a; } .admin-app:not(.dashboard-dark) .ds-stats .stat:nth-child(3n) .si { background: #f6e5c4; color: #7a5210; } .admin-app:not(.dashboard-dark) .ds-stats .stat:nth-child(4) .si { background: #d7f0e2; color: #0c6b48; }

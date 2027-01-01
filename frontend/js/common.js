@@ -148,10 +148,13 @@
   // ---------------------------------------------------------------- theme
   function applyTheme(t) {
     document.documentElement.setAttribute('data-theme', t);
+    $$('.admin-app').forEach((a) => a.classList.toggle('dashboard-dark', t === 'dark'));
     $$('[data-theme-icon]').forEach((b) => { b.innerHTML = icon(t === 'dark' ? 'sun' : 'moon'); });
+    $$('[data-theme-text]').forEach((b) => { b.textContent = t === 'dark' ? 'Light mode' : 'Dark mode'; });
   }
   const savedTheme = store.get('theme', null);
-  applyTheme(savedTheme || (window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'));
+  // The admin panel starts light; the other pages start as the device is set.
+  applyTheme(savedTheme || document.documentElement.dataset.start || (window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'));
   // Colour theme chosen by the admin. Remembered locally so the next page load paints in it straight away.
   function applyPalette(p) {
     if (!p) return;

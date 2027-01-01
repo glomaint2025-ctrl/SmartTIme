@@ -5,7 +5,7 @@
 {
   const { esc, icon, $ } = TN;
   const tel = (n) => `tel:${n.replace(/[^\d+]/g, '')}`;
-  const bar = () => `<div class="of-bar"><span class="logo" role="img" aria-label="SmartTime"><span class="gn"><i class="gn-mark"></i><span class="gn-word">SmartTime</span></span></span><a class="of-track" href="/track">${icon('receipt', 'sm')}<span>Track order</span></a>${window.I18N ? I18N.menu() : ''}</div>`;
+  const bar = () => `<div class="of-bar"><span class="logo" role="img" aria-label="SmartTime"><span class="gn"><i class="gn-mark"></i><span class="gn-word">SmartTime</span></span></span><a class="of-track" href="/track">${icon('receipt', 'sm')}<span>Track order</span></a>${window.I18N ? I18N.menu() : ''}<button type="button" class="of-theme" data-toggle-theme data-theme-icon aria-label="Light or dark mode">${icon(document.documentElement.dataset.theme === 'dark' ? 'sun' : 'moon')}</button></div>`;
   const foot = (s) => {
     const phone = s.hotline || s.contact_phone;
     return `<footer class="of-foot"><div class="of-about"><h2>Smart Solutions for Your Business</h2><p>Explore innovative digital products and technology solutions for your business.</p></div><a href="/terms">Terms</a><a href="/privacy">Privacy Policy</a><a href="/track">Track order</a>${phone ? `<a href="${esc(tel(phone))}">${esc(phone)}</a>` : ''}${s.company ? `<p class="of-by">Powered by ${esc(s.company)}</p>` : ''}</footer>`;
