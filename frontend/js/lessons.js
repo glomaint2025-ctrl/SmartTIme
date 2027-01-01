@@ -4,6 +4,16 @@
   'use strict';
   const { icon, esc, api, $, $$ } = TN;
   const SHOWN = 4; // names in the list; the rest are only counted
+  // The cover of a video without a photo of its own: an agent, the phone with the order, and the money. The bottom is left free for the name.
+  const COVER = `<svg class="fl-art" viewBox="0 0 640 360" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+    <rect width="640" height="360" fill="#2a63b3"/><circle cx="330" cy="150" r="230" fill="#3470c4"/>
+    <g><circle cx="176" cy="118" r="44" fill="#f1dcae"/><path d="M130 112a46 46 0 0 1 92-6c-26 4-44-2-56-14-6 12-18 20-36 20z" fill="#0a1f3a"/><path d="M84 300c0-76 36-122 92-122s92 46 92 122z" fill="#dca94f"/><path d="M152 180l24 34 24-34c-7-2-15-3-24-3s-17 1-24 3z" fill="#fff"/></g>
+    <g transform="translate(14 -6)"><g class="fl-a1"><path d="M232 34h92a18 18 0 0 1 18 18v30a18 18 0 0 1-18 18h-64l-24 20 4-20h-8a18 18 0 0 1-18-18V52a18 18 0 0 1 18-18z" fill="#fff"/><path d="M234 58h86M234 76h54" stroke="#bcd3f0" stroke-width="8" stroke-linecap="round"/></g></g>
+    <g><rect x="376" y="26" width="156" height="290" rx="26" fill="#0a1f3a"/><rect x="386" y="36" width="136" height="270" rx="18" fill="#fff"/><rect x="398" y="52" width="112" height="70" rx="12" fill="#bcd3f0"/><rect x="420" y="68" width="68" height="42" rx="6" fill="#fff"/><path d="M420 74a6 6 0 0 1 6-6h56a6 6 0 0 1 6 6v6h-68z" fill="#1f4f95"/>
+      <path d="M400 140h76" stroke="#0a1f3a" stroke-width="9" stroke-linecap="round"/><path d="M400 160h48" stroke="#bcd3f0" stroke-width="8" stroke-linecap="round"/>
+      <g class="fl-a2"><rect x="398" y="178" width="112" height="40" rx="12" fill="#e2f7ef"/><circle cx="418" cy="198" r="11" fill="#0f9f6e"/><path d="M413 198l4 4 7-8" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/><path d="M438 198h56" stroke="#0f9f6e" stroke-width="7" stroke-linecap="round"/></g></g>
+    ${[[572, 92, 26, 3], [590, 176, 20, 4], [342, 176, 20, 5]].map(([x, y, r, n]) => `<g class="fl-a${n}"><circle cx="${x}" cy="${y}" r="${r}" fill="#dca94f"/><circle cx="${x}" cy="${y}" r="${r - 6}" fill="none" stroke="#a97714" stroke-width="2"/><text x="${x}" y="${y + r * .25}" text-anchor="middle" font-size="${r * .7}" font-weight="800" fill="#1a1204">Rs</text></g>`).join('')}
+  </svg>`;
 
   TN.homeLessons = async function (sec) {
     if (TN.user && TN.user.role === 'agent') return; // has all of them on the Training page
@@ -30,7 +40,8 @@
     const box = $('.fl-play', sec);
     const mark = () => $$('[data-lesson]', sec).forEach((b) => b.setAttribute('aria-pressed', Number(b.dataset.lesson) === now.id));
     function cover() {
-      box.innerHTML = `<button type="button">${TN.materialPic({ ...now, section: 'training' })}<span class="fl-go">${icon('play')}</span><span class="fl-name">${esc(now.name)}</span></button>`;
+      const pic = TN.materialPic({ ...now, section: 'training' }); // its photo, or the picture YouTube has
+      box.innerHTML = `<button type="button" ${/<img/.test(pic) ? `>${pic}` : `class="drawn">${COVER}`}<span class="fl-bar"><span class="fl-go">${icon('play')}</span><span class="fl-name">${esc(now.name)}</span></span></button>`;
       $('button', box).onclick = play;
     }
     // Nothing is loaded from YouTube or Vimeo, except a picture, until somebody presses play.
