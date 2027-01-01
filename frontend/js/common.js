@@ -536,7 +536,7 @@
     // Customers never sign in, so there is no "Sign in" here. Agents sign in from the footer or "Become an agent".
     const acct = !user ? null : user.role === 'agent' ? { href: '/agent', label: 'Dashboard' } : { href: '/admin', label: 'Admin' };
     const link = (href, label, key) => `<a href="${href}" class="${active === key || (active === 'product' && key === 'shop') ? 'active' : ''}">${label}</a>`;
-    const links = link('/', 'Home', 'home') + link('/#how-it-works', 'How it works', 'how') + link('/products', 'Products', 'shop') + link('/track', 'Track order', 'track') + link('/register', 'Become an agent', 'agent');
+    const links = link('/', 'Home', 'home') + link('/#how-it-works', 'How it works', 'how') + link('/products', 'Products', 'shop') + link('/track', 'My orders', 'track') + link('/register', 'Become an agent', 'agent');
     return `<header class="site-header" id="siteHeader"><div class="wrap">
       <a href="/" class="logo" aria-label="${esc(s.store_name)} home"><span class="gn"><i class="gn-mark"></i><span class="gn-word">SmartTime</span></span></a>
       <nav class="nav-links" aria-label="Main">${links}</nav>
@@ -575,7 +575,7 @@
       <div><a href="/" class="logo" aria-label="${esc(s.store_name)} home" style="margin-bottom:12px"><span class="gn"><i class="gn-mark"></i><span class="gn-word">SmartTime</span></span></a>
         <p style="max-width:34ch">${esc(s.tagline)}</p></div>
       <div><h4>Products</h4><a href="/products">All products</a><a href="/products?type=software">Software</a><a href="/products?type=website">Websites</a><a href="/products?type=digital">Downloads</a></div>
-      <div><h4>Help</h4><a href="/track">Track order</a><a href="/terms">Terms</a><a href="/privacy">Privacy Policy</a></div>
+      <div><h4>Help</h4><a href="/track">My orders</a><a href="/terms">Terms</a><a href="/privacy">Privacy Policy</a></div>
       <div><h4>Agents</h4><a href="/#how-it-works">How it works</a><a href="/register">Become an agent</a><a href="/login">Agent sign in</a></div>
       ${footerContact(s)}
     </div><p class="small foot-end"><button type="button" data-toggle-theme>${icon('sun', 'sm')}Light or dark mode</button><span>&copy; ${new Date().getFullYear()} ${esc(s.store_name)}. All prices in ${esc(String(s.currency).replace(/\.$/, ''))}.</span></p></div></footer>`;
