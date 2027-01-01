@@ -95,7 +95,7 @@
   const facts = `<ul class="pdp-facts">
           ${isAgent ? '' : `<li>${icon('user', 'sm')}<span>No account or sign in needed to buy.</span></li>`}
           <li>${icon('bolt', 'sm')}<span>${deliveryLine}</span></li>
-          <li>${icon('bank', 'sm')}<span>Pay by bank transfer and upload the slip.</span></li>
+          <li>${icon('bank', 'sm')}<span>Pay within ${TN.payDays()} days by bank transfer and upload the slip.</span></li>
         </ul>`;
 
   $('#pdp').innerHTML = `
@@ -119,12 +119,14 @@
         <div class="pdp-actions">
           <button class="btn brand lg" id="buyBtn">Buy now ${icon('arrowRight', 'sm')}</button>
         </div>
+        <p class="pay-later" id="payLater">${TN.payLater()}</p>
         ${isAgent ? '' : facts}
         ${askUrl ? `<a class="pdp-ask" target="_blank" rel="noopener" href="${askUrl}">${icon('whatsapp', 'sm')}Ask a question on WhatsApp</a>` : ''}
       </div>
       ${isAgent ? `<section class="pdp-agent" aria-labelledby="agentShareH">
         <h2 id="agentShareH">Share with your customer</h2>
         <p>Orders from this link are credited to you.<span id="agentEarn"></span></p>
+        <p class="pay-later" id="agentLater">${icon('clock', 'sm')}<span>Your customer can order now and pay within ${TN.payDays()} days.</span></p>
         <input class="input" id="agentLink" readonly value="${esc(shareUrl)}" aria-label="Your product link">
         <div class="pdp-agent-btns">
           <button type="button" class="btn brand" id="agentCopy">${icon('copy', 'sm')}Copy link</button>
@@ -158,6 +160,7 @@
   function refresh() {
     const ask = plan.billing === 'ask';
     const max = TN.maxQty(p, plan);
+    for (const id of ['#payLater', '#agentLater']) if ($(id)) $(id).hidden = ask || max <= 0;
     const sold = !ask && max <= 0;
     qty = Math.max(1, Math.min(qty, Math.max(1, max)));
     if (!isWeb) { $('#qtyRow').hidden = ask; $('#qv').textContent = qty; $('#qm').disabled = qty <= 1; $('#qp').disabled = qty >= max; }
@@ -182,7 +185,7 @@
     if (isAgent) {
       const mine = shares.get(plan.id);
       $('#agentEarn').innerHTML = mine ? ` You earn <b>${money(mine)}</b> on ${esc(plan.name)}.` : '';
-      $('#agentWa').href = `https://wa.me/?text=${encodeURIComponent(`${p.name} (${plan.name}) - ${ask ? TN.ASK_PRICE : money(plan.price)}${every ? ` every ${every}` : ''}${plan.setup_fee ? ` ${TN.setupNote(plan)}` : ''}\n${shareUrl}`)}`;
+      $('#agentWa').href = `https://wa.me/?text=${encodeURIComponent(`${p.name} (${plan.name}) - ${ask ? TN.ASK_PRICE : money(plan.price)}${every ? ` every ${every}` : ''}${plan.setup_fee ? ` ${TN.setupNote(plan)}` : ''}${ask ? '' : `\nOrder now, pay within ${TN.payDays()} days:`}\n${shareUrl}`)}`;
     }
   }
   const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;

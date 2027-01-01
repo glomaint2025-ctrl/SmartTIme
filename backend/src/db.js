@@ -259,6 +259,8 @@ ALTER TABLE materials ENABLE ROW LEVEL SECURITY;
 ALTER TABLE material_done ENABLE ROW LEVEL SECURITY`;
 // A video lesson everybody can watch on the home page: 1 = the admin put it there, -1 = took it off, 0 = never chosen (homeLessons in backend/server.js).
 const ADD_HOME = 'ALTER TABLE materials ADD COLUMN IF NOT EXISTS home INTEGER NOT NULL DEFAULT 0';
+// The last day to pay an order, told to the customer when they order (setting pay_days). '' = an order from before this.
+const ADD_PAY_BY = "ALTER TABLE orders ADD COLUMN IF NOT EXISTS pay_by TEXT NOT NULL DEFAULT ''";
 // Phone codes sent by SMS: one waiting code for each number.
 const ADD_PHONE = `CREATE TABLE IF NOT EXISTS phone_codes (
   phone TEXT PRIMARY KEY,
@@ -834,6 +836,7 @@ ${ADD_CHANGE};
 ${ADD_REMIND};
 ${ADD_MATERIALS};
 ${ADD_HOME};
+${ADD_PAY_BY};
 ${ADD_EVENTS};
 ${ADD_RECEIVED};
 ${ADD_DISCOUNTS};
@@ -990,6 +993,7 @@ function init() {
         if (!(await query("SELECT 1 FROM pg_constraint WHERE conname = 'users_role_check' AND pg_get_constraintdef(oid) LIKE '%finance%'")).rows.length) await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_FINANCE}`);
         try { await query('SELECT policy_id FROM orders LIMIT 1'); } catch (e) { if (e.code !== '42703') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_POLICIES}`); }
         try { await query('SELECT home FROM materials LIMIT 1'); } catch (e) { if (e.code !== '42703') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_HOME}`); }
+        try { await query('SELECT pay_by FROM orders LIMIT 1'); } catch (e) { if (e.code !== '42703') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_PAY_BY}`); }
         try { await query('SELECT setup FROM order_items LIMIT 1'); } catch (e) { if (e.code !== '42703') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_SETUP}`); }
       }
     }
@@ -1098,6 +1102,8 @@ const DEFAULT_SETTINGS = {
   comm_cap_renew: '15',
   // How many days a new customer lead stays with the agent who wrote it down first.
   lead_days: '3',
+  // How many days a customer has to pay after they order. A late order is not cancelled by itself.
+  pay_days: '3',
   // Colour theme for the whole site: forest (the default, Gloma navy and gold), indigo, ocean, sunset, berry or royal.
   palette: 'forest',
   // Emails to the admins: a new device signed in, wrong passwords for an admin, bank details or payouts changed.
@@ -1132,7 +1138,7 @@ async function getSettings() {
   if (out.store_name === 'TechNest' || out.store_name === 'Gloma Nest') out.store_name = 'SmartTime';
   // The first version had a shorter company name and no address: a save from then gets the full ones.
   if (out.company === 'Gloma International') { delete out.company; if (!out.address) delete out.address; }
-  for (const k of ['company', 'address', 'contact_phone', 'questions', 'refund_days', 'commission_approval', 'payout_days', 'payout_min', 'payout_max', 'empty_share', 'renewal_months', 'comm_cap_first', 'comm_cap_renew', 'remind_days', 'remind_by', 'lead_days']) if (out[k] === undefined) out[k] = DEFAULT_SETTINGS[k]; // added later
+  for (const k of ['company', 'address', 'contact_phone', 'questions', 'refund_days', 'commission_approval', 'payout_days', 'payout_min', 'payout_max', 'empty_share', 'renewal_months', 'comm_cap_first', 'comm_cap_renew', 'remind_days', 'remind_by', 'lead_days', 'pay_days']) if (out[k] === undefined) out[k] = DEFAULT_SETTINGS[k]; // added later
   // Same for the first tagline, unless the admin typed their own.
   if (out.tagline === 'Software, websites and digital tools. Delivered fast.') out.tagline = DEFAULT_SETTINGS.tagline;
   return out;

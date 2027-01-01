@@ -151,7 +151,7 @@
 
     // One link in one row: what it is for, the link (press to copy) and WhatsApp.
     const linkRow = (x) => `<section class="ov-link">
-          <div class="ov-link-t"><span class="ov-link-i ${x.team ? 'team' : ''}">${icon(x.ic)}</span><div><h3>${esc(x.title)}</h3><p>${x.text}</p></div></div>
+          <div class="ov-link-t"><span class="ov-link-i ${x.team ? 'team' : ''}">${icon(x.ic)}</span><div><h3>${esc(x.title)}</h3><p>${x.text}</p>${x.later ? `<p>Your customer can order now and pay within ${TN.payDays()} days.</p>` : ''}</div></div>
           <button type="button" class="ov-link-u" data-copy="${esc(x.url)}"><code>${esc(x.url.replace(/^https?:\/\//, ''))}</code><span>${icon('copy', 'sm')}Copy</span></button>
           <a class="btn share-wa" target="_blank" rel="noopener" href="${esc(waLink(x.message))}">${icon('whatsapp', 'sm')}WhatsApp</a>
         </section>`;
@@ -169,7 +169,7 @@
         <button type="button" class="btn sm ghost" id="ovAddMem">${icon('plus', 'sm')}Add ${esc(UNDER)}</button>
       </div>` : ''}
       <div class="ov-links">
-        ${linkRow({ ic: 'bag', title: 'Share all products', text: 'One link with every product. Every order from it is yours, for 30 days.', url: storeUrl, message: `Software, websites and digital tools at ${settings.store_name}: ${storeUrl}` })}
+        ${linkRow({ ic: 'bag', title: 'Share all products', text: 'One link with every product. Every order from it is yours, for 30 days.', url: storeUrl, later: true, message: `Software, websites and digital tools at ${settings.store_name}. Order now, pay within ${TN.payDays()} days: ${storeUrl}` })}
         ${canHaveTeam ? linkRow({ ic: 'users', team: true, title: `Invite a ${UNDER}`, text: 'They sign up here and join your team.', url: inviteUrl, message: `Join my team as a ${UNDER} at ${settings.store_name}! Register here: ${inviteUrl}` }) : ''}
       </div>
       <div class="stats agent-metrics">
@@ -384,6 +384,7 @@
       return plans.find((x) => x.plan_id === picked.get(x.product_id)) || (state.sort === 'price' ? cheapest : best)(open.length ? open : plans);
     };
     view.innerHTML = `<p class="pc-lead">Your commission is added to your balance after the delivery, when the time for refunds is over.</p>
+      <p class="pay-later">${icon('clock', 'sm')}<span>Your customer can order now and pay within ${TN.payDays()} days.</span></p>
       <div class="toolbar">
         <div class="input-group">${icon('search', 'sm')}<input class="input" id="q" type="search" placeholder="Search products" aria-label="Search products"></div>
         <select class="select" id="type" aria-label="Type"><option value="">All types</option><option value="software">Software</option><option value="website">Websites</option><option value="digital">Downloads</option></select>
@@ -403,7 +404,7 @@
             <div><small>You earn</small><b class="ok">${money(x.my_share)}</b><small>${x.upline_share ? `${money(x.upline_share)} to your leaders` : rateLabel(x)}</small>${renewLine(x)}${x.custom ? '<span class="badge brand">Special rate for you</span>' : ''}</div>`}</div>
           <div class="pc-acts"><a class="btn primary" href="/product?id=${x.product_id}&plan=${x.plan_id}">${ask(x) ? 'Ask us' : 'Sell'}</a>
             <button type="button" class="btn icon-btn ghost" data-copy="${esc(link)}" title="Copy product link" aria-label="Copy product link">${icon('link', 'sm')}</button>
-            <a class="btn icon-btn ghost" target="_blank" rel="noopener" title="Share on WhatsApp" aria-label="Share on WhatsApp" href="${esc(waLink(`${x.name} (${x.plan_name}) - ${cost(x)}${x.setup_fee ? ` ${TN.setupNote(x)}` : ''}${x.video ? '\nWatch the video and order here:' : ''}\n${link}`))}">${icon('whatsapp', 'sm')}</a></div>
+            <a class="btn icon-btn ghost" target="_blank" rel="noopener" title="Share on WhatsApp" aria-label="Share on WhatsApp" href="${esc(waLink(`${x.name} (${x.plan_name}) - ${cost(x)}${x.setup_fee ? ` ${TN.setupNote(x)}` : ''}${x.video ? '\nWatch the video and order here:' : ''}${ask(x) || x.signup ? '' : `\nOrder now, pay within ${TN.payDays()} days:`}\n${link}`))}">${icon('whatsapp', 'sm')}</a></div>
         </div></article>`;
     };
     const render = () => {
@@ -470,9 +471,9 @@
           <td class="num">${money(o.subtotal)}<div class="small muted">commission ${money(o.total_commission)}</div></td>
           <td>${splitLine(o) || '<span class="small muted">All yours</span>'}</td>
           <td class="num"><span class="comm"><b style="${o.status === 'cancelled' ? 'color:var(--ink-3);text-decoration:line-through' : ''}">${money(o.my_share)}</b>${commissionState(o)}</span></td>
-          <td><div class="stack" style="gap:4px">${TN.statusPill(o.status)}${o.renewal ? `<span class="badge info">${o.plan_change ? 'Plan change' : 'Renewal'}</span>` : ''}</div></td></tr>`).join('')}</tbody></table></div>
+          <td><div class="stack" style="gap:4px">${TN.statusPill(o.status)}${o.status === 'awaiting_payment' && o.slip ? '<span class="badge info">Slip received</span>' : TN.payBadge(o)}${o.renewal ? `<span class="badge info">${o.plan_change ? 'Plan change' : 'Renewal'}</span>` : ''}</div></td></tr>`).join('')}</tbody></table></div>
         <div class="m-list m-only">${rows.map((o) => `<div class="m-item" data-no="${esc(o.order_no)}"><div class="grow"><b>${orderWho(o)}</b>
-          <small>${esc(o.order_no)} &middot; ${TN.fmtDate(o.created_at)}</small><div class="row wrap-row" style="margin-top:6px;gap:6px">${TN.statusPill(o.status)}${o.renewal ? `<span class="badge info">${o.plan_change ? 'Plan change' : 'Renewal'}</span>` : ''}${fromLabel(o)}</div>${splitLine(o)}</div>
+          <small>${esc(o.order_no)} &middot; ${TN.fmtDate(o.created_at)}</small><div class="row wrap-row" style="margin-top:6px;gap:6px">${TN.statusPill(o.status)}${o.status === 'awaiting_payment' && o.slip ? '<span class="badge info">Slip received</span>' : TN.payBadge(o)}${o.renewal ? `<span class="badge info">${o.plan_change ? 'Plan change' : 'Renewal'}</span>` : ''}${fromLabel(o)}</div>${splitLine(o)}</div>
           <div class="end"><div class="small muted">${money(o.subtotal)}</div><div class="tnum" style="font-weight:800;color:${o.status === 'cancelled' ? 'var(--ink-3)' : 'var(--ok)'}">+${money(o.my_share)}</div>${commissionState(o)}</div></div>`).join('')}</div>`;
     };
     $('#chips').addEventListener('click', (e) => { const c = e.target.closest('[data-f]'); if (c) { filter = c.dataset.f; render(); } });

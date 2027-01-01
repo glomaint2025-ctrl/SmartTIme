@@ -521,6 +521,8 @@ p { margin: 0 0 1em; }
 .pdp-qty { display: flex; align-items: center; justify-content: space-between; margin-top: 14px; color: var(--ink-2); font-size: 16px; font-weight: 600; }
 .pdp-actions { display: grid; gap: 10px; margin-top: 18px; }
 .pdp-actions .btn { width: 100%; }
+.pay-later { display: flex; gap: 8px; margin: 12px 0 0; color: var(--ink-2); font-size: 15px; line-height: 1.45; } .pay-later[hidden] { display: none; }
+.pay-later b { color: var(--ink); } .pay-later .icon { flex: none; margin-top: 2px; color: var(--brand); } .pc-lead + .pay-later { margin: 0 0 16px; }
 .pdp-facts { display: grid; gap: 11px; margin: 20px 0 0; padding: 18px 0 0; border-top: 1px solid var(--line); list-style: none; color: var(--ink-2); font-size: 15px; line-height: 1.45; }
 .pdp-facts li { display: flex; gap: 11px; }
 .pdp-facts .icon { flex: none; width: 19px; height: 19px; margin-top: 1px; color: var(--brand); }

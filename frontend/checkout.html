@@ -78,14 +78,14 @@
       ${askHtml}
       <section class="step-card">
         <h3><span class="step-num">${2 + n}</span>Pay by bank transfer</h3>
-        <p class="muted small" style="margin-top:-6px">Transfer the total to this account, then upload the slip or a screenshot. You can also upload it later from your order page within <b>3 days</b>.</p>
+        <p class="muted small" style="margin-top:-6px">Transfer the total to this account, then upload the slip or a screenshot. You can also upload it later from your order page.</p>
         ${settings.bank_details ? `<div class="bank-box" style="margin-bottom:8px">${esc(settings.bank_details)}</div>
           <button type="button" class="btn sm ghost" id="copyBank">${icon('copy', 'sm')}Copy bank details</button>`
           : `<div class="notice warn">${icon('info')}<div>Bank details will be shown on your order page and sent on WhatsApp.</div></div>`}
-        <div class="notice" style="margin-top:12px">${icon('clock')}<div><b>Payment window: 3 days</b><br>Please complete the bank transfer and upload your receipt within <b>3 days</b> of placing this order.</div></div>
+        <div class="notice" style="margin-top:12px">${icon('clock')}<div><b>You do not have to pay now</b><br><span>Place the order first. Then pay and upload the slip within ${TN.payDays()} days.</span></div></div>
         <label class="slip-drop" id="slipDrop" style="margin-top:14px">
           <input type="file" accept="image/*" id="slipFile" hidden>
-          <span id="slipInner">${icon('upload')}<b>Upload payment slip</b><span class="small muted">Photo or screenshot. Optional now — upload within 3 days.</span></span>
+          <span id="slipInner">${icon('upload')}<b>Upload payment slip</b><span class="small muted">Photo or screenshot. Optional now.</span></span>
         </label>
       </section>
       ${isAgent ? '' : `<section class="step-card">
@@ -112,6 +112,7 @@
         <div id="robot"></div>
         <div id="formError" class="form-error" style="margin-top:14px" hidden></div>
         <button class="btn brand lg block" type="submit" id="placeBtn" style="margin-top:16px">Place order</button>
+        <p class="pay-later" style="justify-content:center">${icon('clock', 'sm')}<span>No payment needed now. You have ${TN.payDays()} days to pay.</span></p>
         <div class="row small muted" style="justify-content:center;margin-top:12px;text-align:center">${icon('shield', 'sm')}We deliver once your payment is confirmed</div>
       </div>
     </aside>

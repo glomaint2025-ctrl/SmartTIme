@@ -474,6 +474,11 @@ function publicProduct(p, plans, agent, ovs, counts) {
 const BILLING = { once: 'One time', month: 'Every month', year: 'Every year', ask: 'Price on request' };
 const paidPlanName = (pl) => (['month', 'year'].includes(pl.billing) && !/month|year/i.test(pl.name) ? `${pl.name}, 1 ${pl.billing}` : pl.name);
 
+// Days to pay after ordering. Every order keeps its own last day (pay_by), so a later change of the setting does not move it.
+const payDays = (s) => Number(s.pay_days) || 3;
+// Days left to pay: 0 = today is the last day, less than 0 = late, null = nothing to wait for (a slip came, it is paid, or an order without a last day).
+const payLeft = (o) => (o.status === 'awaiting_payment' && !o.slip && o.pay_by ? Math.round((Date.parse(o.pay_by) - Date.parse(localNow().slice(0, 10))) / 864e5) : null);
+
 // ---------------------------------------------------------------- public API
 route('GET', '/api/settings', async () => {
   const s = (await getSettings());
@@ -481,7 +486,7 @@ route('GET', '/api/settings', async () => {
     store_name: s.store_name, tagline: s.tagline, currency: s.currency,
     whatsapp: s.whatsapp, hotline: s.hotline, bank_details: s.bank_details,
     palette: PALETTES.includes(s.palette) ? s.palette : 'forest', phone_code: sms.smsStatus().configured, questions: pj(s.questions, []),
-    company: s.company, address: s.address, contact_phone: s.contact_phone, robot_key: robot.siteKey(), codes: await anyCodes(),
+    company: s.company, address: s.address, contact_phone: s.contact_phone, robot_key: robot.siteKey(), codes: await anyCodes(), pay_days: payDays(s),
   };
 });
 
@@ -700,10 +705,10 @@ route('POST', '/api/orders', { bodyLimit: 8 * 1024 * 1024 }, async ({ body, user
     const orderNo = await newOrderNo();
     const token = crypto.randomBytes(16).toString('hex');
     const info = await db.prepare(`INSERT INTO orders
-      (order_no, token, agent_id, customer_name, phone, email, notes, payment_method, slip, slip_at, subtotal, total, total_cost, total_commission, assigned_to, agreed_at)
-      VALUES (?,?,?,?,?,?,?,'bank',?,?,?,?,?,?,?,?)`).run(
+      (order_no, token, agent_id, customer_name, phone, email, notes, payment_method, slip, slip_at, subtotal, total, total_cost, total_commission, assigned_to, agreed_at, pay_by)
+      VALUES (?,?,?,?,?,?,?,'bank',?,?,?,?,?,?,?,?,?)`).run(
       orderNo, token, agent ? agent.id : null, customer.name, customer.phone, customer.email, customer.notes,
-      slip, slip ? localNow() : null, subtotal, subtotal, totalCost, totalComm, office ? office.id : null, localNow());
+      slip, slip ? localNow() : null, subtotal, subtotal, totalCost, totalComm, office ? office.id : null, localNow(), ledger.addDays(localNow().slice(0, 10), payDays(await getSettings())));
     const orderId = Number(info.lastInsertRowid);
     const ins = db.prepare(`INSERT INTO order_items (order_id, product_id, plan_id, product_name, plan_name, image, icon, type, delivery_mode,
       qty, unit_price, unit_cost, cost_free, unit_commission, requirements, billing, renew_type, renew_value, setup) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
@@ -736,7 +741,7 @@ async function orderForCustomer(o) {
   const show = !['cancelled', 'refunded'].includes(o.status);
   return {
     order_no: o.order_no, status: o.status, customer_name: o.customer_name, phone: o.phone, email: o.email,
-    total: o.total, asked: o.asked, discount: o.discount, discount_code: o.discount_code, received: o.status === 'awaiting_payment' ? o.received || 0 : 0, refunded: o.refunded, slip: o.slip ? true : false, slip_url: o.slip, created_at: o.created_at, paid_at: o.paid_at, delivered_at: o.delivered_at,
+    total: o.total, asked: o.asked, discount: o.discount, discount_code: o.discount_code, received: o.status === 'awaiting_payment' ? o.received || 0 : 0, refunded: o.refunded, slip: o.slip ? true : false, slip_url: o.slip, pay_by: o.pay_by, pay_left: payLeft(o), created_at: o.created_at, paid_at: o.paid_at, delivered_at: o.delivered_at,
     delivery_note: show && (o.status === 'delivered' || o.status === 'in_progress') ? o.delivery_note : '',
     items: items.map((i) => ({ ...i, delivered: show ? i.delivered : '' })),
   };
@@ -1155,6 +1160,7 @@ async function orderEmail(orderId, kind, back = 0, nextDay = '') {
     const items = await db.prepare('SELECT product_name, plan_name, qty, unit_price FROM order_items WHERE order_id = ?').all(o.id);
     const link = `${mail.siteUrl()}/order?no=${encodeURIComponent(o.order_no)}&t=${o.token}`;
     const first = mail.esc(o.customer_name.split(' ')[0]);
+    const until = o.pay_by ? new Date(`${o.pay_by}T00:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' }) : '';
     const list = `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;margin:6px 0 14px;font-size:14px">
       ${items.map((i) => `<tr><td style="padding:8px 0;border-bottom:1px solid #e5e7eb">${mail.esc(i.product_name)}${i.plan_name ? ` <span style="color:#6b7280">(${mail.esc(i.plan_name)})</span>` : ''}${i.qty > 1 ? ` &times; ${i.qty}` : ''}</td>
         <td align="right" style="padding:8px 0;border-bottom:1px solid #e5e7eb;white-space:nowrap">${mail.esc(money(i.unit_price * i.qty))}</td></tr>`).join('')}
@@ -1166,10 +1172,10 @@ async function orderEmail(orderId, kind, back = 0, nextDay = '') {
         subject: `Order ${o.order_no} received`, title: 'Thank you for your order!',
         html: mail.p(`Hi ${first}, we got your order <b>${mail.esc(o.order_no)}</b>.`) + list
           + (o.slip ? mail.p('We received your payment slip and will check it soon.')
-            : mail.p('Please pay by bank transfer and upload the slip on your order page.')
+            : mail.p('Please pay by bank transfer and upload the slip on your order page.') + (until ? mail.p(`You can pay until <b>${until}</b>.`) : '')
               + (s.bank_details ? `<div style="background:#f3f4f6;border-radius:10px;padding:12px 14px;margin:0 0 12px;font-size:14px;white-space:pre-line">${mail.esc(s.bank_details)}</div>` : ''))
           + mail.button(link, 'View my order'),
-        text: `Hi ${o.customer_name},\n\nWe got your order ${o.order_no}.\n${textItems}\nTotal: ${money(o.total)}\n\n${o.slip ? 'We received your payment slip and will check it soon.' : `Please pay by bank transfer and upload the slip on your order page.${s.bank_details ? `\n\n${s.bank_details}` : ''}`}\n\nYour order page: ${link}`,
+        text: `Hi ${o.customer_name},\n\nWe got your order ${o.order_no}.\n${textItems}\nTotal: ${money(o.total)}\n\n${o.slip ? 'We received your payment slip and will check it soon.' : `Please pay by bank transfer and upload the slip on your order page.${until ? `\nYou can pay until ${until}.` : ''}${s.bank_details ? `\n\n${s.bank_details}` : ''}`}\n\nYour order page: ${link}`,
       },
       part: {
         subject: `We got ${money(back)} for order ${o.order_no}`, title: 'We got a part of your payment',
@@ -1392,7 +1398,7 @@ route('GET', '/api/agent/products', { role: 'agent' }, async ({ user }) => {
 
 route('GET', '/api/agent/orders', { role: 'agent' }, async ({ user }) => {
   // Own sales and team sales the agent gets a share of. The customer is shown only for their own sales.
-  const orders = await db.prepare(`SELECT o.id, o.order_no, o.customer_name, o.phone, o.status, o.sub_id IS NOT NULL AS renewal, o.sub_change = 1 AS plan_change, ${REV} AS subtotal, o.total, o.discount, o.refunded, CASE WHEN o.status = 'cancelled' THEN o.total_commission ELSE ${COMM} END AS total_commission, o.created_at, COALESCE(oc.ok, false) AS approved, ${ledger.CHECKING} AS checking,
+  const orders = await db.prepare(`SELECT o.id, o.order_no, o.customer_name, o.phone, o.status, o.sub_id IS NOT NULL AS renewal, o.sub_change = 1 AS plan_change, ${REV} AS subtotal, o.total, o.discount, o.refunded, CASE WHEN o.status = 'cancelled' THEN o.total_commission ELSE ${COMM} END AS total_commission, o.created_at, o.pay_by, o.slip, COALESCE(oc.ok, false) AS approved, ${ledger.CHECKING} AS checking,
       COALESCE(CASE WHEN o.status = 'cancelled' THEN oc.gross ELSE oc.amount END, 0) AS my_share, COALESCE(oc.role, 'seller') AS role, COALESCE(oc.helper, 0) AS helper, s.name AS seller_name
      FROM orders o LEFT JOIN ${OC} oc ON oc.order_id = o.id AND oc.agent_id = ? LEFT JOIN users s ON s.id = o.agent_id
      WHERE o.agent_id = ? OR oc.id IS NOT NULL ORDER BY o.id DESC LIMIT 500`).all(user.id, user.id);
@@ -1411,7 +1417,7 @@ route('GET', '/api/agent/orders', { role: 'agent' }, async ({ user }) => {
       splits.get(s.order_id).push({ name: s.name, role: s.helper ? 'helper' : s.role, amount: s.amount, me: s.agent_id === user.id });
     }
   }
-  return orders.map((o) => ({ ...ownCustomer(o), items: by.get(o.id) || [], split: splits.get(o.id) || [] }));
+  return orders.map(({ slip, ...o }) => ({ ...ownCustomer(o), slip: !!slip, pay_left: payLeft({ ...o, slip }), items: by.get(o.id) || [], split: splits.get(o.id) || [] }));
 });
 
 // Plans the agent (or their team) sold that customers pay again. The customer is shown only for the agent's own sales.
@@ -2346,7 +2352,7 @@ route('GET', '/api/admin/orders', { role: 'admin' }, async ({ query }) => {
     counts, limited: orders.length >= 2000,
     orders: orders.map((o) => {
       const { token, open_share, ...rest } = o;
-      return { ...rest, link: `/order?no=${o.order_no}&t=${token}`, profit: o.net_profit, cost: o.net_cost,
+      return { ...rest, pay_left: payLeft(o), link: `/order?no=${o.order_no}&t=${token}`, profit: o.net_profit, cost: o.net_cost,
         payments: came.filter((x) => x.order_id === o.id), refunds: o.refunded ? backs.filter((x) => x.order_id === o.id) : [], items: by.get(o.id) || [], splits: splits.get(o.id) || [], open: ledger.openShares(o, splits.get(o.id) || []).filter((x) => !x.given && x.amount > 0), again: again.filter((x) => x.for_order === o.id) };
     }),
   };
@@ -4329,6 +4335,7 @@ route('PUT', '/api/admin/settings', { role: 'admin' }, async ({ body, user, req,
   if (has('comm_cap_first')) s.comm_cap_first = String(num(body.comm_cap_first || 0, { min: 0, max: 100, name: 'Commission limit of a sale' }));
   if (has('comm_cap_renew')) s.comm_cap_renew = String(num(body.comm_cap_renew || 0, { min: 0, max: 100, name: 'Commission limit of a renewal' }));
   if (has('remind_days')) s.remind_days = remind.TIMES[body.remind_days] ? String(body.remind_days) : '';
+  if (has('pay_days')) s.pay_days = String(int(body.pay_days, { min: 2, max: 30, name: 'Days to pay' }));
   if (has('remind_by')) s.remind_by = body.remind_by === 'email' ? 'email' : 'both';
   if (has('empty_share')) s.empty_share = body.empty_share === 'seller' ? 'seller' : 'company';
   if (Number(s.payout_max) && Number(s.payout_min) > Number(s.payout_max)) throw bad('The smallest payout cannot be more than the largest');
@@ -4343,7 +4350,7 @@ route('PUT', '/api/admin/settings', { role: 'admin' }, async ({ body, user, req,
   await logChanges(log, 'settings', '', { store_name: 'store name', tagline: 'tagline', currency: 'currency', whatsapp: 'WhatsApp number', hotline: 'hotline', company: 'company name', address: 'address', contact_phone: 'contact number', palette: 'colour theme',
     team_parent_pct: "Team Leader's share", team_grand_pct: "manager's share", team_limit_l1: 'limit of Team Leaders per Business Development Manager', team_limit_l2: 'limit of Sales Partners per Team Leader',
     ...Object.fromEntries([['refund_days', 'days for refunds before commission is approved'], ['commission_approval', 'way commission is approved'], ['payout_days', 'payout days'], ['payout_min', 'smallest payout'],
-      ['payout_max', 'largest payout'], ['empty_share', 'share of an empty post'], ['renewal_months', 'months renewals pay commission'], ['comm_cap_first', 'commission limit of a sale'], ['comm_cap_renew', 'commission limit of a renewal'], ['remind_days', 'payment reminders'], ['remind_by', 'way payment reminders are sent']].filter(([k]) => s[k] !== undefined)) }, before, s,
+      ['payout_max', 'largest payout'], ['empty_share', 'share of an empty post'], ['renewal_months', 'months renewals pay commission'], ['comm_cap_first', 'commission limit of a sale'], ['comm_cap_renew', 'commission limit of a renewal'], ['remind_days', 'payment reminders'], ['pay_days', 'days to pay an order'], ['remind_by', 'way payment reminders are sent']].filter(([k]) => s[k] !== undefined)) }, before, s,
   (k, v) => (k === 'remind_days' ? remind.TIMES[v] || v : k === 'remind_by' ? (v === 'email' ? 'Email' : 'Email and SMS') : k === 'payout_days' ? ledger.RULES[v] || v : k === 'commission_approval' ? (v === 'admin' ? 'An admin approves' : 'By itself') : k === 'empty_share' ? (v === 'seller' ? 'The seller' : 'The company') : /^comm_cap/.test(k) ? (Number(v) ? `${v}% after your cost` : 'No limit') : /_pct$/.test(k) && v !== '' ? `${v}%` : v));
   if (s.bank_details !== (before.bank_details || '')) await bankChanged(req, user, log, 'the bank details shown to customers', before.bank_details, s.bank_details);
   return { ok: true };

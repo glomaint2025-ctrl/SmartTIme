@@ -342,6 +342,12 @@
     if (!settingsP) settingsP = api('/api/settings').then((s) => { CURRENCY = s.currency || 'Rs.'; TN.settings = s; applyPalette(s.palette); return s; });
     return settingsP;
   }
+  // Customers order first and pay within some days (Settings, Days to pay).
+  const payDays = () => (TN.settings && TN.settings.pay_days) || 3;
+  const payLater = () => `${icon('clock', 'sm')}<span><b>Order now, pay later.</b> <span>You have ${payDays()} days to pay after you order.</span></span>`;
+  // One badge for an order that is not paid: how many days are left.
+  const payBadge = (o) => (o.pay_left === null || o.pay_left === undefined ? '' : o.pay_left < 0 ? '<span class="badge bad">Payment is late</span>'
+    : `<span class="badge ${o.pay_left < 2 ? 'warn' : ''}">${o.pay_left === 0 ? 'Last day to pay' : o.pay_left === 1 ? '1 day left to pay' : `${o.pay_left} days left to pay`}</span>`);
   let meP = null;
   function loadMe() {
     if (!meP) meP = api('/api/auth/me').then((r) => { TN.user = r.user; return r.user; }).catch(() => null);
@@ -758,7 +764,7 @@
 
   const TN = {
     icon, esc, $, $$, money, num, initials, fmtDate, timeAgo, store, debounce, api, toast, modal, confirmBox, setBusy, copyText,
-    toggleTheme, applyTheme, applyPalette, getRef, captureRef, clearRef, refQuery, Buying, buyNow, loadSettings, loadMe, loadProducts, loadCategories, inMyLanguage, media, productCards,
+    toggleTheme, applyTheme, applyPalette, getRef, captureRef, clearRef, refQuery, Buying, buyNow, loadSettings, payDays, payLater, payBadge, loadMe, loadProducts, loadCategories, inMyLanguage, media, productCards,
     skeletonCards, discountPct, stockNote, productUrl, mountStore, robot, agreeBox, orderLines, orderTotals, barChart, lastNDays,
     statusPill, STATUS_LABEL, DISTRICTS, chatHtml, videoEmbed, maxQty, LEVEL_NAME, TYPE_LABEL, TYPE_ICON, rememberOrder, myOrders, resizeImage, isVideo, materialPic,
     perMonth, planMonths, isLength, canBuy, ASK_PRICE, setupNote,

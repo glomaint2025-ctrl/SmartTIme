@@ -185,6 +185,7 @@ TN.offerPage = async (id, asked) => {
           ${isWeb ? '' : `<div class="pdp-qty" id="ofQty"><span>Quantity</span><div class="qty lg"><button type="button" data-q="-1" aria-label="Decrease">${icon('minus', 'sm')}</button><span></span><button type="button" data-q="1" aria-label="Increase">${icon('plus', 'sm')}</button></div></div>`}
           <p class="of-note" id="ofNote"></p>
           ${acts('here')}
+          <p class="pay-later" id="ofLater">${TN.payLater()}</p>
         </div>
       </article>
       <div class="of-more">
@@ -194,7 +195,7 @@ TN.offerPage = async (id, asked) => {
           ${p.specs.length ? `<section><h2>Details</h2><table class="spec-table">${p.specs.map((x) => `<tr><td>${esc(x.k)}</td><td>${esc(x.v)}</td></tr>`).join('')}</table></section>` : ''}
         </div>
         <section class="of-next"><h2>What happens next</h2><ol class="of-steps">
-          ${step('Order here', 'No account or sign in needed to buy.')}${step('Make the payment', 'Pay by bank transfer and upload the slip.')}${step(isWeb ? 'We build your website' : 'You get your product', delivery)}</ol>
+          ${step('Order here', 'No account or sign in needed to buy.')}${step('Make the payment', `Pay within ${TN.payDays()} days by bank transfer and upload the slip.`)}${step(isWeb ? 'We build your website' : 'You get your product', delivery)}</ol>
           ${p.requirements_prompt ? `<h2>What we ask at checkout</h2><p class="pdp-detail-copy">${esc(p.requirements_prompt)}</p>` : ''}</section>
       </div>
       <a class="btn lg ghost of-all" href="/products?ref=${encodeURIComponent(agent.code)}">See all products</a>`, acts('stick'));
@@ -218,6 +219,7 @@ TN.offerPage = async (id, asked) => {
       $('#ofQty [data-q="-1"]').disabled = qty <= 1;
       $('#ofQty [data-q="1"]').disabled = qty >= max;
     }
+    $('#ofLater').hidden = ask || sold;
     $$('.of-go').forEach((b) => {
       b.disabled = sold || (ask && !priceUrl);
       b.innerHTML = `<span>${sold ? 'Sold out' : ask ? 'Ask for the price' : 'Order now'}</span>${sold ? '' : icon('arrowRight', 'sm')}`;

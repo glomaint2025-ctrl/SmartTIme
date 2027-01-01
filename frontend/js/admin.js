@@ -554,7 +554,7 @@
       render();
     });
     const match = (o) => !filter || (filter === 'slip' ? o.status === 'awaiting_payment' && o.slip : filter === 'in_progress' ? ['paid', 'in_progress'].includes(o.status) : filter === 'refunded' ? o.refunded > 0 : o.status === filter);
-    const nextStep = (o) => (o.status === 'awaiting_payment' ? (o.slip ? `<span class="badge warn">${icon('bank', 'sm')}Check slip</span>` : '<span class="badge">No slip yet</span>')
+    const nextStep = (o) => (o.status === 'awaiting_payment' ? (o.slip ? `<span class="badge warn">${icon('bank', 'sm')}Check slip</span>` : TN.payBadge(o) || '<span class="badge">No slip yet</span>')
       : ['paid', 'in_progress'].includes(o.status) ? `<span class="badge info">${icon('code', 'sm')}Deliver</span>` : '');
     const who = (o) => (o.assigned_name ? `<span class="badge brand">${icon('user', 'sm')}${esc(o.assigned_name)}</span>`
       : ['delivered', 'cancelled', 'refunded'].includes(o.status) ? '' : '<span class="badge">Not assigned</span>');
@@ -3165,6 +3165,9 @@
           <p class="small muted" style="margin:10px 0 0" id="capEx"></p>
           <p class="small muted" style="margin:10px 0 0">When the shares, limits or months change, the rules get a new number. Each order keeps the number it was made with.</p>
           <button type="button" class="btn sm ghost" id="polBtn" style="margin-top:10px">${icon('clock', 'sm')}See all commission rules</button></div>
+        <div class="card" style="padding:16px"><h3 style="margin-bottom:10px">Paying an order</h3>
+          <div class="grid-2">${field('Days to pay', `<input class="input" name="pay_days" type="number" min="2" max="30" required value="${esc(s.pay_days)}">`, '(after the customer orders)')}</div>
+          <p class="small muted" style="margin:10px 0 0">Customers and agents see this on their pages. For new orders. A late order is not cancelled by itself: you decide.</p></div>
         <div class="card" id="remindSet" style="padding:16px"><h3 style="margin-bottom:10px">Payment reminders</h3>
           <div class="grid-2">${field('Remind customers', `<select class="select" name="remind_days">${[['', 'Off'], ['1', '1 day before'], ['3', '3 days before'], ['5', '5 days before'], ['7', '7 days before'], ['7,1', '7 days and 1 day before']].map(([k, t]) => `<option value="${k}" ${s.remind_days === k ? 'selected' : ''}>${t}</option>`).join('')}</select>`)}
             ${field('Send by', `<select class="select" name="remind_by"><option value="both">Email and SMS</option><option value="email" ${s.remind_by === 'email' ? 'selected' : ''}>Email only</option></select>`)}</div>
@@ -3371,7 +3374,7 @@
       const f = e.target;
       const body = Object.fromEntries(['store_name', 'currency', 'tagline', 'whatsapp', 'hotline', 'company', 'address', 'contact_phone', 'bank_details',
         'team_parent_pct', 'team_grand_pct', 'team_limit_l1', 'team_limit_l2',
-        'refund_days', 'commission_approval', 'payout_days', 'empty_share', 'payout_min', 'payout_max', 'renewal_months', 'comm_cap_first', 'comm_cap_renew', 'remind_days', 'remind_by'].map((k) => [k, f[k].value]));
+        'refund_days', 'commission_approval', 'payout_days', 'empty_share', 'payout_min', 'payout_max', 'renewal_months', 'comm_cap_first', 'comm_cap_renew', 'remind_days', 'remind_by', 'pay_days'].map((k) => [k, f[k].value]));
       body.palette = f.palette.value;
       try { await api('/api/admin/settings', { method: 'PUT', body }); smsInfo = null; loadCaps().catch(() => {}); toast('Settings saved'); TN.setCurrency(body.currency); TN.applyPalette(body.palette); savedPalette = body.palette; settings = { ...settings, ...body }; }
       catch (ex) { toast(ex.message, 'error'); }
