@@ -2165,7 +2165,7 @@ async function materialInput(b) {
     product_id: b.section === 'marketing' ? int(b.product_id, { min: 1, name: 'Product', allowNull: true }) : null,
     sort: b.section === 'training' ? int(b.sort || 0, { max: 999, name: 'Lesson number' }) : 0,
     active: b.active ? 1 : 0,
-    home: b.section === 'training' && b.home ? 1 : 0,
+    home: b.section !== 'training' ? 0 : b.home === true ? 1 : b.home === false ? -1 : null, // null: not chosen now, stays as it is
   };
   if (!Object.hasOwn(SECTION_NAME, x.section)) throw bad('Choose training or marketing');
   if (!['', 'en', 'si', 'ta'].includes(x.lang)) throw bad('Choose a language');
@@ -2191,13 +2191,14 @@ route('GET', '/api/admin/materials', { role: 'admin' }, async () => {
       FROM materials m LEFT JOIN products p ON p.id = m.product_id ${MATERIAL_ORDER}`).all(),
     db.prepare("SELECT COUNT(*) n FROM users WHERE role = 'agent' AND status = 'active'").get(),
   ]);
-  return { list, agents: agents.n };
+  const home = homeLessons(list);
+  return { list: list.map((m) => ({ ...m, on_home: home.has(m.id) })), agents: agents.n };
 });
 
 route('POST', '/api/admin/materials', { role: 'admin' }, async ({ body, log }) => {
   const x = await materialInput(body);
   const id = Number((await db.prepare('INSERT INTO materials (section, name, body, image, file, link, lang, product_id, sort, active, home, shown_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
-    .run(x.section, x.name, x.body, x.image, x.file, x.link, x.lang, x.product_id, x.sort, x.active, x.home, x.active ? localNow() : '')).lastInsertRowid);
+    .run(x.section, x.name, x.body, x.image, x.file, x.link, x.lang, x.product_id, x.sort, x.active, x.home || 0, x.active ? localNow() : '')).lastInsertRowid);
   await log({ kind: 'training', what: `Added the ${SECTION_NAME[x.section]} ${x.name}`, now: x.active ? 'Shown' : 'Hidden' });
   return { id };
 });
@@ -2207,12 +2208,13 @@ route('PUT', '/api/admin/materials/:id', { role: 'admin' }, async ({ body, param
   const old = await tx(async () => {
     const was = await db.prepare('SELECT * FROM materials WHERE id = ?').get(Number(params.id));
     if (!was) throw new HttpError(404, 'This is not here any more');
+    if (x.home === null) x.home = was.home;
     await db.prepare('UPDATE materials SET section=?, name=?, body=?, image=?, file=?, link=?, lang=?, product_id=?, sort=?, active=?, home=?, shown_at=? WHERE id=?')
       .run(x.section, x.name, x.body, x.image, x.file, x.link, x.lang, x.product_id, x.sort, x.active, x.home, was.shown_at || (x.active ? localNow() : ''), was.id);
     return was;
   });
   await dropFiles([old.image !== x.image && old.image, old.file !== x.file && old.file]);
-  if (old.home !== x.home) await log({ kind: 'training', what: `${x.home ? 'Opened' : 'Closed'} the lesson ${x.name} on the home page`, now: x.home ? 'Everyone can watch it' : 'Agents only' });
+  if (old.home !== x.home) await log({ kind: 'training', what: `${x.home === 1 ? 'Opened' : 'Closed'} the lesson ${x.name} on the home page`, now: x.home === 1 ? 'Everyone can watch it' : 'Agents only' });
   await log({ kind: 'training', what: `Changed the ${SECTION_NAME[x.section]} ${x.name}`, old: old.name === x.name ? '' : old.name, now: old.active === x.active ? '' : x.active ? 'Shown' : 'Hidden' });
   return { ok: true };
 });
@@ -2225,13 +2227,20 @@ route('DELETE', '/api/admin/materials/:id', { role: 'admin' }, async ({ params, 
   return { ok: true };
 });
 
-// The home page: the lessons the admin opened for everybody can be watched there. Of the others it gets the name only, never the video or the text.
 const VIDEO_LINKS = [/^https:\/\/(?:www\.|m\.)?(?:youtube\.com\/(?:watch\/?\?(?:[^#\s]*&)?v=|shorts\/|embed\/(?!videoseries)|live\/)|youtu\.be\/)([\w-]{6,})/i, /^https:\/\/(?:www\.|player\.)?vimeo\.com\/(?:video\/)?\d/i, /\.(mp4|webm)(\?|$)/i]; // the same as TN.isVideo
+// The lessons everybody can watch on the home page (a set of ids): the ones with the tick. While there is none, the first lesson with a video,
+// unless the admin took a lesson off. list: in the order of the lessons.
+function homeLessons(list) {
+  const can = list.filter((m) => m.section === 'training' && m.active === 1 && VIDEO_LINKS.some((r) => r.test(m.link)));
+  const ticked = can.filter((m) => m.home === 1);
+  return new Set((ticked.length || list.some((m) => m.home === -1) ? ticked : can.slice(0, 1)).map((m) => m.id));
+}
+// Of the other lessons the home page gets the name only, never the video or the text.
 route('GET', '/api/lessons', async () => {
-  const list = await db.prepare("SELECT id, name, image, link, lang, home FROM materials WHERE active = 1 AND section = 'training' ORDER BY sort, id").all();
-  const open = (m) => m.home === 1 && VIDEO_LINKS.some((r) => r.test(m.link));
-  if (!list.some(open)) return [];
-  return list.map((m) => (open(m) ? { id: m.id, name: m.name, lang: m.lang, image: m.image, link: m.link } : { id: m.id, name: m.name, lang: m.lang }));
+  const list = await db.prepare("SELECT id, section, name, image, link, lang, active, home FROM materials WHERE section = 'training' ORDER BY sort, id").all();
+  const home = homeLessons(list);
+  if (!home.size) return [];
+  return list.filter((m) => m.active === 1).map((m) => (home.has(m.id) ? { id: m.id, name: m.name, lang: m.lang, image: m.image, link: m.link } : { id: m.id, name: m.name, lang: m.lang }));
 });
 
 // What the agents see: only what is shown, and the product only while it is in the store.

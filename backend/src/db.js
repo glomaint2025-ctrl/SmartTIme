@@ -256,7 +256,7 @@ CREATE TABLE IF NOT EXISTS material_done (
 );
 ALTER TABLE materials ENABLE ROW LEVEL SECURITY;
 ALTER TABLE material_done ENABLE ROW LEVEL SECURITY`;
-// A video lesson everybody can watch on the home page (home = 1).
+// A video lesson everybody can watch on the home page: 1 = the admin put it there, -1 = took it off, 0 = never chosen (homeLessons in backend/server.js).
 const ADD_HOME = 'ALTER TABLE materials ADD COLUMN IF NOT EXISTS home INTEGER NOT NULL DEFAULT 0';
 // Phone codes sent by SMS: one waiting code for each number.
 const ADD_PHONE = `CREATE TABLE IF NOT EXISTS phone_codes (

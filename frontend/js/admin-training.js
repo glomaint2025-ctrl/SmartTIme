@@ -82,12 +82,14 @@
               : field('Product', `<select class="select" name="product_id">${opts([['', 'No product'], ...products.map((p) => [p.id, p.name])], v.product_id)}</select>`)}
           </div>
           <label class="check"><input type="checkbox" name="active" ${v.active ? 'checked' : ''}> Show it to the agents</label>
-          ${lesson ? `<div><label class="check"><input type="checkbox" name="home" ${v.home ? 'checked' : ''}> Everyone can watch it on the home page</label>
-            <small class="muted">For a lesson with a video. Your other lessons show there with a lock, by name only.</small></div>` : ''}
+          ${lesson ? `<div><label class="check"><input type="checkbox" name="home" ${v.home === 1 || v.on_home ? 'checked' : ''}> Everyone can watch it on the home page</label>
+            <small class="muted">For a lesson with a video. Your other lessons show there with a lock, by name only. Until you choose one, the first lesson with a video is there.</small></div>` : ''}
           <div class="form-error" data-err hidden></div></form>`,
         foot: `<button class="btn ghost" data-close>Close</button><button class="btn primary" form="matForm" data-ok>${x ? 'Save' : 'Add'}</button>`,
       });
       const f = $('#matForm', m.el);
+      let chose = false; // did the admin touch the tick for the home page
+      if (lesson) f.home.addEventListener('change', () => { chose = true; });
       const kept = { image: v.image, file: v.file };
       const showKept = () => $$('[data-has]', m.el).forEach((el) => {
         const k = el.dataset.has;
@@ -107,7 +109,7 @@
           if (pdf && pdf.size > PDF_MAX) throw new Error('The PDF is bigger than 4 MB. Put it on Google Drive and paste its link.');
           if (video && video.size > VIDEO_MAX) throw new Error('The video is bigger than 50 MB. Upload it to YouTube (Unlisted) and paste the link below.');
           const linkVal = f.link.value.trim();
-          if (lesson && f.home.checked && !video && !TN.isVideo(linkVal)) {
+          if (lesson && f.home.checked && (chose || v.home === 1) && !video && !TN.isVideo(linkVal)) {
             throw new Error(linkVal ? 'The home page cannot play this link. Use the link of one YouTube or Vimeo video, or upload the video file. Or take off the tick for the home page.'
               : 'There is no video to show on the home page. Choose a video file or paste a YouTube link. Or take off the tick for the home page.');
           }
@@ -118,7 +120,7 @@
           const payload = {
             section, name: f.name.value, body: f.body.value || (video && !kept.image && !kept.file && !linkVal ? 'Video lesson' : ''),
             image: kept.image, file: kept.file, link: linkVal, lang: f.lang.value,
-            product_id: lesson ? null : f.product_id.value, sort: lesson ? f.sort.value : 0, active: f.active.checked, home: lesson && f.home.checked,
+            product_id: lesson ? null : f.product_id.value, sort: lesson ? f.sort.value : 0, active: f.active.checked, home: chose ? f.home.checked : undefined,
           };
           const saved = await api(x ? `/api/admin/materials/${x.id}` : '/api/admin/materials', { method: x ? 'PUT' : 'POST', body: payload });
           const matId = x ? x.id : saved.id;
@@ -151,7 +153,7 @@
     }
 
     // Why a lesson with the tick is not on the home page; '' when it is there.
-    const notHome = (m) => (!m.home || uploads.has(m.id) ? '' : !m.active ? 'Not on the home page, because it is hidden' : TN.isVideo(m.link) ? ''
+    const notHome = (m) => (m.home !== 1 || m.on_home || uploads.has(m.id) ? '' : !m.active ? 'Not on the home page, because it is hidden'
       : m.link ? 'Not on the home page: its link is not a video that can play there' : 'Not on the home page: it has no video');
     async function view(page) {
       shell.actions('');
@@ -172,7 +174,7 @@
             ${TN.materialPic(m)}
             <div class="grow"><b>${lesson && m.sort ? `${m.sort}. ` : ''}${esc(m.name)}</b>
               <small>${[m.product, LANG[m.lang], m.body && 'Text', m.image && 'Photo', m.file && 'PDF', m.link && (TN.isVideo(m.link) ? 'Video' : 'Link')].filter(Boolean).map(esc).join(' &middot; ')}</small>
-              ${lesson && m.active ? `<small>${m.done} of ${agents} agents finished it</small>` : ''}${notHome(m) ? `<small class="mt-warn">${icon('alert', 'sm')}${notHome(m)}</small>` : m.home && m.active && !uploads.has(m.id) ? `<small class="mt-warn ok">${icon('check', 'sm')}On the home page</small>` : ''}</div>
+              ${lesson && m.active ? `<small>${m.done} of ${agents} agents finished it</small>` : ''}${notHome(m) ? `<small class="mt-warn">${icon('alert', 'sm')}${notHome(m)}</small>` : m.on_home ? `<small class="mt-warn ok">${icon('check', 'sm')}On the home page</small>` : ''}</div>
             ${m.active ? '' : '<span class="badge warn">Hidden</span>'}
             <span data-up="${m.id}">${ringHtml(uploads.get(m.id))}</span>
             <div class="row" style="gap:6px"><button class="btn sm ghost" data-edit="${m.id}">${icon('edit', 'sm')}Change</button>

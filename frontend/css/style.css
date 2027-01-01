@@ -2527,6 +2527,8 @@ html[data-test-site]:not(:has(.test-strip)) body::before { content: 'Test site, 
 /* The page a customer sees from an agent's product link (js/offer.js) */
 .of-in { width: 100%; max-width: 1100px; margin: 0 auto; padding: 0 16px; }
 .of-bar { display: flex; align-items: center; justify-content: space-between; height: 62px; }
+.of-track { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; margin-left: auto; padding: 0 12px; border-radius: 12px; color: inherit; font-size: 15.5px; font-weight: 600; text-decoration: none; } .of-track:hover { background: color-mix(in srgb, currentColor 10%, transparent); }
+@media (max-width: 479px) { .of-track { padding: 0 6px; font-size: 14.5px; white-space: nowrap; } .of-track .icon { display: none; } .of-bar .gn { font-size: 20px; } .of-bar .lang summary { padding: 0 4px; } }
 .of-body { padding-bottom: 110px; }
 .of-pics { display: flex; overflow-x: auto; scroll-snap-type: x mandatory; border-radius: 26px; background: var(--bg); }
 .of-pics > div { flex: 0 0 100%; aspect-ratio: 16 / 10; scroll-snap-align: start; }
