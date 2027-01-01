@@ -84,8 +84,8 @@
           : `<div class="notice warn">${icon('info')}<div>Bank details will be shown on your order page and sent on WhatsApp.</div></div>`}
         <div class="notice" style="margin-top:12px">${icon('clock')}<div><b>You do not have to pay now</b><br><span>Place the order first. Then pay and upload the slip within ${TN.payDays()} days.</span></div></div>
         <label class="slip-drop" id="slipDrop" style="margin-top:14px">
-          <input type="file" accept="image/*" id="slipFile" hidden>
-          <span id="slipInner">${icon('upload')}<b>Upload payment slip</b><span class="small muted">Photo or screenshot. Optional now.</span></span>
+          <input type="file" accept="image/*,application/pdf" id="slipFile" hidden>
+          <span id="slipInner">${icon('upload')}<b>Upload payment slip</b><span class="small muted">Photo, screenshot or PDF. Optional now.</span></span>
         </label>
       </section>
       ${isAgent ? '' : `<section class="step-card">
@@ -157,13 +157,15 @@
   const cb = $('#copyBank');
   if (cb) cb.onclick = () => TN.copyText(settings.bank_details);
 
-  // Slip: pick, shrink, preview.
+  // Slip: pick (image or PDF), shrink if image, preview.
   const slipFile = $('#slipFile');
   async function takeSlip(file) {
     if (!file) return;
     try {
-      slipData = await TN.resizeImage(file);
-      $('#slipInner').innerHTML = `<img class="slip-thumb" src="${slipData}" alt="Payment slip"><span class="small"><b>Slip added.</b> Tap to change.</span>`;
+      slipData = await TN.readUpload(file);
+      $('#slipInner').innerHTML = TN.isPdf(slipData)
+        ? `${icon('receipt')}<b>PDF slip added</b><span class="small muted">${esc(file.name)} &middot; Tap to change.</span>`
+        : `<img class="slip-thumb" src="${slipData}" alt="Payment slip"><span class="small"><b>Slip added.</b> Tap to change.</span>`;
     } catch (e) { TN.toast(e.message, 'error'); }
   }
   slipFile.addEventListener('change', () => takeSlip(slipFile.files[0]));

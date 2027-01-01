@@ -94,8 +94,8 @@
         <div class="row wrap-row" style="margin:8px 0 14px"><button class="btn sm ghost" data-copy="${esc(settings.bank_details)}">${icon('copy', 'sm')}Copy bank details</button><button class="btn sm ghost" data-copy="${esc(String(due))}">${icon('copy', 'sm')}Copy amount</button></div>`
         : `<div class="notice warn" style="margin-bottom:14px">${icon('info')}<div>We will send you the bank details on WhatsApp.</div></div>`}
       ${o.slip ? `<div class="notice ok" style="margin-bottom:12px">${icon('check')}<div><b>Thanks! We got your slip.</b> We are checking it now. This page updates by itself.</div></div>` : payBy()}
-      <label class="slip-drop" id="slipDrop"><input type="file" accept="image/*" id="slipFile" hidden>
-        <span id="slipInner">${icon('upload')}<b>${o.slip ? 'Upload a different slip' : 'Upload payment slip'}</b><span class="small muted">Photo or screenshot of the transfer</span></span></label></div>`;
+      <label class="slip-drop" id="slipDrop"><input type="file" accept="image/*,application/pdf" id="slipFile" hidden>
+        <span id="slipInner">${icon('upload')}<b>${o.slip ? 'Upload a different slip' : 'Upload payment slip'}</b><span class="small muted">Photo, screenshot or PDF of the transfer</span></span></label></div>`;
   }
 
   function render() {
@@ -127,7 +127,7 @@
         if (!file) return;
         try {
           $('#slipInner').innerHTML = '<span class="spin" style="width:22px;height:22px;border:2px solid var(--brand);border-right-color:transparent;border-radius:50%;animation:spin .7s linear infinite"></span><b>Uploading...</b>';
-          const data = await TN.resizeImage(file);
+          const data = await TN.readUpload(file);
           await TN.api('/api/orders/slip', { method: 'POST', body: { no: o.order_no, t, data } });
           TN.toast('Slip uploaded. We will confirm soon.');
           load();

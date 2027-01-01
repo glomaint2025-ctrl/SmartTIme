@@ -108,6 +108,19 @@ async function saveImage(dataUrl, maxBytes = 5 * 1024 * 1024, prefix = '') {
   return saveFile(`${prefix}${crypto.randomBytes(10).toString('hex')}.${ext}`, buf, `image/${m[1]}`);
 }
 
+// Save either an image (PNG/JPG/WebP) or a PDF (for payment slips and payout receipts).
+async function saveImageOrPdf(dataUrl, maxBytes = 5 * 1024 * 1024, prefix = '') {
+  const s = String(dataUrl || '');
+  const pdf = /^data:application\/pdf;base64,([A-Za-z0-9+/=]+)$/.exec(s);
+  if (pdf) {
+    const buf = Buffer.from(pdf[1], 'base64');
+    if (buf.length > maxBytes) throw bad(`PDF is too large (max ${Math.round(maxBytes / (1024 * 1024))} MB)`);
+    if (buf.toString('ascii', 0, 5) !== '%PDF-') throw bad('That file does not look like a valid PDF');
+    return saveFile(`${prefix}${crypto.randomBytes(10).toString('hex')}.pdf`, buf, 'application/pdf');
+  }
+  return saveImage(dataUrl, maxBytes, prefix);
+}
+
 // ---------------------------------------------------------------- router
 const routes = [];
 function route(method, pattern, opts, handler) {
@@ -673,7 +686,7 @@ route('POST', '/api/orders', { bodyLimit: 8 * 1024 * 1024 }, async ({ body, user
   const code = codeOf(body.code);
   // Checked before the photo is saved, and again below when the order is made.
   if (code) await limitedCode(req, async () => { if (!await db.prepare('SELECT 1 FROM discounts WHERE code = ? AND active = 1').get(code)) throw bad('This discount code is not valid'); });
-  const slip = body.slip ? await saveImage(body.slip) : '';
+  const slip = body.slip ? await saveImageOrPdf(body.slip) : '';
 
   const placed = await tx(async () => {
     const ts = await teamSettings(); // read here, so they are the same rules saveSplit() writes down
@@ -760,7 +773,7 @@ route('GET', '/api/orders/view', async ({ query }) => orderForCustomer(await fin
 route('POST', '/api/orders/slip', { bodyLimit: 8 * 1024 * 1024 }, async ({ body }) => {
   const o = await findOrderByToken(body.no, body.t);
   if (o.status !== 'awaiting_payment') throw bad('Payment for this order is already confirmed');
-  const url = await saveImage(body.data);
+  const url = await saveImageOrPdf(body.data);
   await db.prepare(`UPDATE orders SET slip=?, slip_at=${NOW}, updated_at=${NOW} WHERE id=?`).run(url, o.id);
   return { ok: true };
 });
@@ -3986,7 +3999,7 @@ route('POST', '/api/admin/payouts', { role: 'admin', finance: true, bodyLimit: 6
   const amount = int(body.amount, { min: 1, name: 'Amount' });
   const method = str(body.method, { max: 40, name: 'Method' });
   const ref = str(body.ref, { max: 60, name: 'Bank reference' });
-  const receipt = body.receipt ? await saveImage(body.receipt, 4 * 1024 * 1024, 'pay-') : '';
+  const receipt = body.receipt ? await saveImageOrPdf(body.receipt, 4 * 1024 * 1024, 'pay-') : '';
   const note = str(body.note, { max: 200, name: 'Note' });
   const settings = await getSettings();
   const r = ledger.rules(settings);

@@ -741,6 +741,22 @@
     } finally { URL.revokeObjectURL(url); }
   }
 
+  const isPdf = (u) => /\.pdf(\?|$)/i.test(String(u || '')) || /^data:application\/pdf/i.test(String(u || ''));
+
+  async function readUpload(file, maxMb = 4) {
+    if (!file) throw new Error('No file chosen');
+    if (file.type === 'application/pdf' || /\.pdf$/i.test(file.name || '')) {
+      if (file.size > maxMb * 1024 * 1024) throw new Error(`PDF is too large (max ${maxMb} MB)`);
+      return new Promise((res, rej) => {
+        const r = new FileReader();
+        r.onload = () => res(String(r.result || ''));
+        r.onerror = () => rej(new Error('Could not read that PDF'));
+        r.readAsDataURL(file);
+      });
+    }
+    return resizeImage(file);
+  }
+
   // Orders placed on this device, so customers can find their order page again.
   function myOrders() { return store.get('myOrders', []).filter((o) => o && o.no && o.t); }
   function rememberOrder(no, t, total) {
@@ -766,7 +782,7 @@
     icon, esc, $, $$, money, num, initials, fmtDate, timeAgo, store, debounce, api, toast, modal, confirmBox, setBusy, copyText,
     toggleTheme, applyTheme, applyPalette, getRef, captureRef, clearRef, refQuery, Buying, buyNow, loadSettings, payDays, payLater, payBadge, loadMe, loadProducts, loadCategories, inMyLanguage, media, productCards,
     skeletonCards, discountPct, stockNote, productUrl, mountStore, robot, agreeBox, orderLines, orderTotals, barChart, lastNDays,
-    statusPill, STATUS_LABEL, DISTRICTS, chatHtml, videoEmbed, maxQty, LEVEL_NAME, TYPE_LABEL, TYPE_ICON, rememberOrder, myOrders, resizeImage, isVideo, materialPic,
+    statusPill, STATUS_LABEL, DISTRICTS, chatHtml, videoEmbed, maxQty, LEVEL_NAME, TYPE_LABEL, TYPE_ICON, rememberOrder, myOrders, resizeImage, readUpload, isPdf, isVideo, materialPic,
     perMonth, planMonths, isLength, canBuy, ASK_PRICE, setupNote,
     settings: null, user: null, productMap: null, planMap: null,
     setCurrency(c) { CURRENCY = c || 'Rs.'; },

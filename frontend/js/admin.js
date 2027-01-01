@@ -556,7 +556,7 @@
             </div>
             <div class="small" style="margin-bottom:8px"><b>${esc(o.customer_name)}</b> &middot; ${esc(o.phone || '')}${o.agent_name ? `<div class="muted">Agent: ${esc(o.agent_name)} (${esc(o.agent_code || '')})</div>` : ''}</div>
             <div class="small muted" style="margin-bottom:10px">${esc(items)}</div>
-            <a class="pay-app-slip" href="${esc(o.slip)}" target="_blank" rel="noopener" title="Open full slip"><img src="${esc(o.slip)}" alt="Payment slip" loading="lazy"></a>
+            ${TN.isPdf(o.slip) ? `<a class="pay-app-slip" href="${esc(o.slip)}" target="_blank" rel="noopener" style="display:flex;align-items:center;justify-content:center;gap:10px;padding:28px 14px;color:var(--brand);font-weight:700">${icon('receipt')}<span>Open PDF payment slip</span></a>` : `<a class="pay-app-slip" href="${esc(o.slip)}" target="_blank" rel="noopener" title="Open full slip"><img src="${esc(o.slip)}" alt="Payment slip" loading="lazy"></a>`}
             <div class="row wrap-row" style="gap:8px;margin-top:auto">
               <button type="button" class="btn sm primary" data-quick-approve="${o.id}" style="flex:1">${icon('check', 'sm')}${allAuto ? 'Approve & deliver' : 'Approve payment'}</button>
               <button type="button" class="btn sm ghost" data-open="${o.id}">Details</button>
@@ -797,8 +797,8 @@
               <select class="select" id="asg" aria-label="Assigned to"><option value="">Nobody yet</option>${team.map((t) => `<option value="${t.id}" ${t.id === o.assigned_to ? 'selected' : ''}>${esc(t.name)}${t.me ? ' (you)' : ''}</option>`).join('')}</select>
               <p class="small muted" style="margin:8px 0 0">They get an email. Add team members in Settings, Office accounts.</p></div>
             <div class="card" style="padding:18px"><h3>Payment slip</h3>
-              ${o.slip ? `<a href="${esc(o.slip)}" target="_blank" rel="noopener"><img class="slip-thumb" src="${esc(o.slip)}" alt="Payment slip"></a>
-                <p class="small muted" style="margin:8px 0 0">Check the amount (${money(o.total - (o.status === 'awaiting_payment' && o.received || 0))}) against your bank before confirming. Tap the photo to open it full size.</p>`
+              ${o.slip ? `${TN.isPdf(o.slip) ? `<a class="btn sm ghost" href="${esc(o.slip)}" target="_blank" rel="noopener">${icon('receipt', 'sm')}Open PDF payment slip</a>` : `<a href="${esc(o.slip)}" target="_blank" rel="noopener"><img class="slip-thumb" src="${esc(o.slip)}" alt="Payment slip"></a>`}
+                <p class="small muted" style="margin:8px 0 0">Check the amount (${money(o.total - (o.status === 'awaiting_payment' && o.received || 0))}) against your bank before confirming. Tap to open full size.</p>`
                 : `<p class="muted small" style="margin:0">${o.status === 'awaiting_payment' ? 'No slip uploaded yet. You can still confirm if you see the money in your bank.' : 'No slip was uploaded.'}</p>`}</div>
             <div class="card" style="padding:18px"><h3>Customer</h3>
               <div class="stack small"><div><b>${esc(o.customer_name)}</b></div>
@@ -2677,7 +2677,7 @@
         <div class="grid-2">${field('Amount', '<input class="input" id="pamt" type="number" min="1" inputmode="numeric">', '<span id="pmax"></span>')}
           ${field('Method', '<select class="select" id="pm"><option>Bank transfer</option><option>Cash</option><option>Other</option></select>')}</div>
         <div id="pref">${field('Reference number', '<input class="input" id="pr" maxlength="60" autocomplete="off" placeholder="From the bank transfer">')}
-          ${field('Transfer receipt photo', '<input class="input" type="file" id="prcp" accept="image/*">', '(optional, the agent can view it in their wallet)')}</div>
+          ${field('Transfer receipt (photo or PDF)', '<input class="input" type="file" id="prcp" accept="image/*,application/pdf">', '(optional, the agent can view it in their wallet)')}</div>
         ${field('Note', '<input class="input" id="pn" maxlength="200">', '(optional, the agent sees it)')}
         <div id="perr2" class="form-error" hidden></div></div>`,
       foot: '<button class="btn ghost" data-close>Cancel</button><button class="btn primary" id="psave">Save payout</button>',
@@ -2709,7 +2709,7 @@
       TN.setBusy(b, true);
       try {
         const rfile = $('#prcp', m.el) && $('#prcp', m.el).files[0];
-        const receipt = rfile ? await TN.resizeImage(rfile) : '';
+        const receipt = rfile ? await TN.readUpload(rfile) : '';
         await api('/api/admin/payouts', { method: 'POST', body: { agent_id: $('#pa', m.el).value, amount: $('#pamt', m.el).value, method: $('#pm', m.el).value, ref: bank() ? $('#pr', m.el).value : '', note: $('#pn', m.el).value, bank_ok: !!(ok && ok.checked), receipt } });
         toast('Payout recorded'); m.close(); if (onDone) onDone();
       } catch (ex) { err.textContent = ex.message; err.hidden = false; TN.setBusy(b, false); }
