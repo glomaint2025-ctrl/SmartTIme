@@ -1496,6 +1496,7 @@ td > .split-line { margin-top: 0; }
   max-width: 1200px;
   max-height: calc(100dvh - 28px);
   overflow: hidden;
+  overflow: clip;
   border: 1px solid rgba(207, 149, 50, .45);
   border-radius: 24px;
   background:
@@ -1513,7 +1514,7 @@ td > .split-line { margin-top: 0; }
 }
 .product-modal .modal-head { position: absolute; top: 12px; right: 14px; z-index: 6; padding: 0; border: 0; background: transparent; }
 .product-modal .modal-head h3 { display: none; }
-.product-modal .modal-body { flex: 1; min-height: 0; padding: 14px 18px 16px; background: transparent; scroll-behavior: smooth; }
+.product-modal .modal-body { flex: 1; min-height: 0; padding: 14px 18px 16px; overflow-x: hidden; overflow-y: auto; background: transparent; scroll-behavior: smooth; }
 .product-modal .modal-foot { flex: none; flex-wrap: wrap; align-items: center; gap: 9px; padding: 9px 18px calc(9px + env(safe-area-inset-bottom)); border-top-color: rgba(77, 134, 184, .2); background: rgba(5, 17, 35, .96); }
 .product-modal .btn.ghost { --b-ink: var(--ink); --b-line: var(--line-2); }
 .product-modal .btn.brand { --b-bg: linear-gradient(105deg, #d19b3c, #d09736); --b-ink: #041423; box-shadow: 0 6px 22px rgba(199, 143, 47, .25); }
