@@ -2412,6 +2412,7 @@
       ${chain.length ? `<p class="ag-up">Reports to ${chain.slice().reverse().map((p) => `<button type="button" class="linkish" data-manage="${p.id}">${esc(p.name)}</button>`).join(', then ')}</p>` : ''}
       <div class="ag-acts">${a.status === 'pending' ? `<button type="button" class="btn brand" id="okA">${icon('check', 'sm')}Approve</button>` : ''}
         <button type="button" class="btn ${a.status === 'pending' ? 'ghost' : 'brand'}" id="editA">${icon('edit', 'sm')}Edit</button>
+        <button type="button" class="btn ghost" id="moveA">${icon('users', 'sm')}Change leader</button>
         <button type="button" class="btn ghost" id="payBtn">${icon('wallet', 'sm')}Record payout</button>
         ${a.status !== 'pending' ? `<button type="button" class="btn ghost" id="msgA">${icon('chat', 'sm')}Message</button>` : ''}
         <button type="button" class="btn ghost" id="sendA">${icon('send', 'sm')}Send email or SMS</button></div>
@@ -2567,6 +2568,33 @@
       };
     };
     $('#editA', m.el).onclick = openEdit;
+    $('#moveA', m.el).onclick = () => {
+      const myIds = new Set([a.id, ...below.map((x) => x.a.id)]);
+      const hasGrand = below.some((x) => x.depth >= 2);
+      const maxParentLevel = hasGrand ? 0 : below.length ? 1 : 2;
+      const leaders = all.filter((x) => x.status === 'active' && !myIds.has(x.id) && x.level <= maxParentLevel && x.id !== a.parent_id && (!x.team_limit || (x.team_size || 0) < x.team_limit))
+        .sort((x, y) => x.level - y.level || x.name.localeCompare(y.name));
+      const opts = [
+        ...(a.parent_id ? [`<option value="">None — make ${esc(LEVEL_NAME[1])} (own team)</option>`] : []),
+        ...leaders.map((x) => `<option value="${x.id}">${esc(LEVEL_NAME[x.level + 1])} under ${esc(x.name)} (${esc(x.agent_code)}${x.district ? `, ${esc(x.district)}` : ''})</option>`),
+      ];
+      askForm({
+        title: `Change leader for ${a.name}`,
+        ok: 'Move agent',
+        body: `<p class="small muted" style="margin:0">Currently: <b>${parent ? `${esc(LEVEL_NAME[lvl])} under ${esc(parent.name)} (${esc(parent.agent_code)})` : `${esc(LEVEL_NAME[1])} (own team)`}</b>. Past orders keep their old commission; new orders use the new team.</p>
+          ${field('New team / leader', `<select class="select" id="mvPar"><option value="__pick__">Choose new leader...</option>${opts.join('')}</select>`)}
+          ${field('Reason', '<input class="input" id="mvWhy" maxlength="300" placeholder="e.g. Entered wrong leader code at sign-up">', '(saved in history)')}`,
+        save: async (el) => {
+          const v = $('#mvPar', el).value;
+          if (v === '__pick__') throw new Error('Choose a new leader');
+          const reason = $('#mvWhy', el).value.trim();
+          if (reason.length < 3) throw new Error('Enter a short reason');
+          await api(`/api/admin/agents/${a.id}/move`, { method: 'POST', body: { parent_id: v ? Number(v) : null, reason } });
+          toast(`${a.name} moved`);
+          await reopen();
+        },
+      });
+    };
     api(`/api/admin/agents/${a.id}/history`).then((h) => { $('#apLog', m.el).innerHTML = applicants.historyHtml(h); }, (ex) => { $('#apLog', m.el).textContent = ex.message; });
     if ($('#okA', m.el)) $('#okA', m.el).onclick = () => approveAgent(a, all, reopen);
     $('#payBtn', m.el).onclick = () => payoutForm(a.id, () => { m.close(); if (opts.box) onDone(); });

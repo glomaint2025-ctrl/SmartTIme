@@ -3797,17 +3797,19 @@ route('POST', '/api/admin/agents/:id/promote', { role: 'admin' }, async ({ param
 // Put an agent, with their team, under another leader.
 route('POST', '/api/admin/agents/:id/move', { role: 'admin' }, async ({ params, body, user, log }) => {
   const reason = moveReason(body);
-  const [a, leader] = [await agentRow(Number(params.id)), await agentRow(int(body.parent_id, { min: 1, name: 'Leader' }))];
+  const pid = int(body.parent_id, { min: 1, name: 'Leader', allowNull: true });
+  const [a, leader] = [await agentRow(Number(params.id)), pid ? await agentRow(pid) : null];
   if (!a) throw new HttpError(404, 'Agent not found');
-  if (!leader) throw bad('Leader not found');
+  if (pid && !leader) throw bad('Leader not found');
+  if (!pid && !a.parent_id) throw bad(`${a.name} is already a ${ROLE_NAME[1]}`);
   const before = await agentRow(a.parent_id);
   await tx(async () => {
     const x = await agentRow(a.id);
     const was = await placeOf(x);
-    await moveAgent(x, await agentRow(leader.id));
+    await moveAgent(x, leader ? await agentRow(leader.id) : null);
     await keepNote(a.id, user.name, 'move', { old: was, now: await placeOf(await agentRow(a.id)), note: reason });
   });
-  await log({ kind: 'users', what: `Moved ${a.name} to another leader`, old: before ? before.name : ROLE_NAME[1], now: `${leader.name} (${reason})`, level: 'warn' });
+  await log({ kind: 'users', what: `Moved ${a.name} to another leader`, old: before ? before.name : ROLE_NAME[1], now: `${leader ? leader.name : ROLE_NAME[1]} (${reason})`, level: 'warn' });
   return { ok: true };
 });
 
