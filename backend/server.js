@@ -146,6 +146,8 @@ async function getUser(req) {
   delete u.session_last;
   return u;
 }
+// The people of the office. An agent or a dealer shop is not one of them.
+const isOffice = (u) => u.role === 'admin' || u.role === 'finance';
 function publicUser(u) {
   if (!u) return null;
   return {
@@ -178,9 +180,9 @@ async function startSession(u, req, how = '') {
   await db.prepare('INSERT INTO sessions (token, user_id, expires_at, last_at, device, ip, place) VALUES (?,?,?,?,?,?,?)')
     .run(token, u.id, Date.now() + SESSION_DAYS * 86400000, Date.now(), sec.deviceName(req), clientIp(req), sec.placeOf(req));
   await sec.tidyTries();
-  await sec.writeLog(req, clientIp(req), { user: u, kind: 'signin', code: 'signin', device_id: devId, level: !known && u.role !== 'agent' ? 'warn' : '',
+  await sec.writeLog(req, clientIp(req), { user: u, kind: 'signin', code: 'signin', device_id: devId, level: !known && isOffice(u) ? 'warn' : '',
     what: `Signed in${how ? ` ${how}` : ''}${known ? '' : ' from a new device'}` });
-  if (!known && u.role !== 'agent') {
+  if (!known && isOffice(u)) {
     await alertAdmins('alert_device', req, `${u.name} signed in from a new device`, [['Account', `${u.name} (${u.email})`]],
       'If this was not you or your team, open Security, sign that device out and change the password.');
   }
@@ -228,7 +230,7 @@ async function wrongPassword(req, u, t) {
   await sec.logWrong(req, clientIp(req), u);
   if (!(u ? t.account >= 5 : t.ip >= 10)) return;
   try {
-    if (!(await sec.oncePerHour(u && u.role !== 'agent' ? `wrong:${u.id}` : 'wrong:other'))) return;
+    if (!(await sec.oncePerHour(u && isOffice(u) ? `wrong:${u.id}` : 'wrong:other'))) return;
   } catch (e) { console.error(e.message); return; }
   await alertAdmins('alert_tries', req, u ? `Many wrong passwords for ${u.name}` : 'Many wrong passwords on the sign-in page',
     [['Account', u ? `${u.name} (${u.email})` : 'Emails that have no account'], ['Wrong tries', `${u ? t.account : t.ip} in 15 minutes`]],
@@ -896,7 +898,7 @@ const hiddenPhone = (m) => (m ? `0${m.slice(0, 2)} ••• ${m.slice(-4)}` : '
 const stepKey = (token) => `step:${sec.hash(`step:${token}`)}`;
 const backupHash = (userId, code) => sec.hash(`backup:${userId}:${code}`);
 async function signIn(u, req, how = '') {
-  if (u.role === 'agent' || !u.two_step_phone) return startSession(u, req, how);
+  if (!isOffice(u) || !u.two_step_phone) return startSession(u, req, how);
   const token = crypto.randomBytes(32).toString('hex');
   await db.prepare('DELETE FROM signin_steps WHERE expires_at < ?').run(Date.now());
   await db.prepare('INSERT INTO signin_steps (token_hash, user_id, how, expires_at) VALUES (?,?,?,?)').run(stepKey(token), u.id, how, Date.now() + STEP_MINUTES * 60000);
@@ -1016,7 +1018,8 @@ route('POST', '/api/auth/logout', async ({ req, user, log }) => {
   return { $headers: { 'Set-Cookie': sessionCookie('', 0) }, ok: true };
 });
 
-route('GET', '/api/auth/me', async ({ user }) => ({ user: publicUser(user) }));
+// has_shop: an agent who also has a dealer shop opens it with the same sign-in.
+route('GET', '/api/auth/me', async ({ user }) => ({ user: user && user.role === 'agent' ? { ...publicUser(user), has_shop: await dealers.owns(user.id) } : publicUser(user) }));
 
 // Accounts are created only by the admin (Admin -> Agents -> Add agent). There is no public sign-up.
 
@@ -3514,7 +3517,8 @@ const leads = require('./src/leads')({ route, HttpError, bad, str, int, cleanDis
 
 // ---------------------------------------------------------------- dealer shops (backend/src/dealers.js)
 const dealers = require('./src/dealers')({ route, HttpError, bad, str, int, cleanDistrict, cleanEmail: (v) => cleanEmail(v), localNow, normPhone, lkMobile, agreed, notRobot, throttle: checkRegistrationThrottle, clientIp,
-  smsOn: () => sms.smsStatus().configured, checkPhoneCode, saveFile: saveImageOrPdf, getAgentByCode, mail, storeName });
+  smsOn: () => sms.smsStatus().configured, checkPhoneCode, saveFile: saveImageOrPdf, getAgentByCode, mail, storeName,
+  parseCookies, cookieSecure: COOKIE_SECURE, hashPassword, endSessions, newPasswordLink });
 
 // ---------------------------------------------------------------- admin: applicants
 // Everyone who waits for approval, with the step the office is at. Only an approval makes the account active, whatever the step.
@@ -3845,7 +3849,7 @@ async function emailFree(email, exceptId = 0) {
 const OFFICE = { admin: 'admin', finance: 'finance account' };
 const officeRole = (v) => { if (!Object.hasOwn(OFFICE, v)) throw bad('Choose what this account can do'); return v; };
 route('GET', '/api/admin/admins', { role: 'admin' }, async ({ user }) =>
-  (await db.prepare("SELECT id, name, email, role, created_at FROM users WHERE role <> 'agent' ORDER BY id").all()).map((a) => ({ ...a, me: a.id === user.id })));
+  (await db.prepare("SELECT id, name, email, role, created_at FROM users WHERE role IN ('admin','finance') ORDER BY id").all()).map((a) => ({ ...a, me: a.id === user.id })));
 
 route('POST', '/api/admin/admins', { role: 'admin' }, async ({ body, log }) => {
   const name = str(body.name, { min: 2, max: 80, name: 'Name' });
@@ -3867,7 +3871,7 @@ route('GET', '/api/admin/sms', { role: 'admin' }, async () => ({ ...sms.smsStatu
 
 route('PUT', '/api/admin/admins/:id', { role: 'admin' }, async ({ body, params, user, req, log }) => {
   const id = Number(params.id);
-  const a = await db.prepare("SELECT * FROM users WHERE id = ? AND role <> 'agent'").get(id);
+  const a = await db.prepare("SELECT * FROM users WHERE id = ? AND role IN ('admin','finance')").get(id);
   if (!a) throw new HttpError(404, 'Account not found');
   const role = body.role !== undefined ? officeRole(body.role) : a.role;
   if (role !== a.role && id === user.id) throw bad('You cannot change what your own account can do. Ask another admin to do it.');
@@ -3878,7 +3882,7 @@ route('PUT', '/api/admin/admins/:id', { role: 'admin' }, async ({ body, params, 
   await logChanges(log, 'users', name, { name: 'name', email: 'email' }, a, { name, email });
   if (role !== a.role) {
     await tx(async () => {
-      await db.prepare("UPDATE users SET role = ? WHERE id = ? AND role <> 'agent'").run(role, id);
+      await db.prepare("UPDATE users SET role = ? WHERE id = ? AND role IN ('admin','finance')").run(role, id);
       // Two admins can change each other at the same moment.
       if (!(await db.prepare("SELECT 1 FROM users WHERE role = 'admin' AND status = 'active'").get())) throw bad('One admin has to stay');
     });
@@ -3900,7 +3904,7 @@ route('DELETE', '/api/admin/admins/:id', { role: 'admin' }, async ({ params, use
   if (id === user.id) throw bad('You cannot remove your own account. Ask another admin to do it.');
   const name = await nameOf('users', id);
   await tx(async () => {
-    const x = await db.prepare("DELETE FROM users WHERE id = ? AND role <> 'agent' RETURNING role").get(id);
+    const x = await db.prepare("DELETE FROM users WHERE id = ? AND role IN ('admin','finance') RETURNING role").get(id);
     if (!x) throw new HttpError(404, 'Account not found');
     if (!(await db.prepare("SELECT 1 FROM users WHERE role = 'admin' AND status = 'active'").get())) throw bad('One admin has to stay');
   });
@@ -4429,7 +4433,7 @@ route('PUT', '/api/admin/questions', { role: 'admin' }, async ({ body, log }) =>
 const LOG_KINDS = ['signin', 'orders', 'products', 'payouts', 'users', 'training', 'settings'];
 const ALERTS = { alert_device: 'An admin signs in from a new device', alert_tries: 'There are many wrong passwords', alert_money: 'Bank details, payouts or refunds change', alert_errors: 'Something breaks on the site' };
 const LOG_COLUMNS = 'id, at, user_id, who, kind, what, old_value, new_value, n, level, device, ip, place';
-const roleOf = (u) => (u.role === 'admin' ? 'Admin' : u.role === 'finance' ? 'Finance' : ROLE_NAME[u.level] || 'Agent');
+const roleOf = (u) => (u.role === 'admin' ? 'Admin' : u.role === 'finance' ? 'Finance' : u.role === 'dealer' ? 'Dealer shop' : ROLE_NAME[u.level] || 'Agent');
 const isDay = (v) => /^\d{4}-\d{2}-\d{2}$/.test(v || '');
 
 async function liveSessions(req, userId = 0) {
@@ -4471,7 +4475,7 @@ route('GET', '/api/admin/security/users/:id', { role: 'admin' }, async ({ params
   const u = await db.prepare('SELECT * FROM users WHERE id = ?').get(Number(params.id));
   if (!u) throw new HttpError(404, 'User not found');
   const last = await db.prepare("SELECT at, place, device FROM audit_log WHERE user_id = ? AND code = 'signin' ORDER BY id DESC LIMIT 1").get(u.id);
-  return { id: u.id, name: u.name, email: u.email, role: roleOf(u), admin: u.role !== 'agent', two_step: !!u.two_step_phone, status: u.status, me: u.id === user.id, last: last || null,
+  return { id: u.id, name: u.name, email: u.email, role: roleOf(u), admin: isOffice(u), two_step: !!u.two_step_phone, status: u.status, me: u.id === user.id, last: last || null,
     devices: await liveSessions(req, u.id), log: await db.prepare(`SELECT ${LOG_COLUMNS} FROM audit_log WHERE user_id = ? ORDER BY id DESC LIMIT 8`).all(u.id), mail_on: mail.mailStatus().configured };
 });
 
@@ -4590,7 +4594,7 @@ route('POST', '/api/admin/security/two-step/codes', { role: 'admin', finance: tr
 });
 // Your own, or another admin's who lost their phone and backup codes ({ user_id }).
 route('POST', '/api/admin/security/two-step/off', { role: 'admin', finance: true }, async ({ body, user, req, log }) => {
-  const u = body.user_id ? await db.prepare("SELECT * FROM users WHERE id = ? AND role <> 'agent'").get(Number(body.user_id) || 0) : user;
+  const u = body.user_id ? await db.prepare("SELECT * FROM users WHERE id = ? AND role IN ('admin','finance')").get(Number(body.user_id) || 0) : user;
   if (body.user_id && user.role !== 'admin') throw new HttpError(403, 'You do not have access to this');
   if (!u) throw new HttpError(404, 'User not found');
   await askPassword(req, user, body.password);
@@ -4629,7 +4633,7 @@ const MIME = {
 };
 const PAGES = { '/': 'index.html', '/products': 'shop/index.html', '/shop': 'shop/index.html', '/product': 'product.html', '/checkout': 'checkout.html', '/order': 'order.html',
   '/track': 'track.html', '/login': 'login.html', '/register': 'register.html', '/agent': 'agent.html', '/admin': 'admin.html',
-  '/reset': 'reset.html', '/integration': 'integration.html', '/terms': 'legal.html', '/privacy': 'legal.html' };
+  '/reset': 'reset.html', '/integration': 'integration.html', '/dealers': 'dealers.html', '/dealer': 'dealer.html', '/terms': 'legal.html', '/privacy': 'legal.html' };
 
 // Content fingerprint for a file, remembered until the file changes (size or time). Big files (videos) use size + time.
 const etags = new Map();

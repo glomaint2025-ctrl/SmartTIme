@@ -546,6 +546,32 @@ CREATE INDEX IF NOT EXISTS idx_dealer_notes ON dealer_notes (branch_id, id);
 ALTER TABLE dealers ENABLE ROW LEVEL SECURITY;
 ALTER TABLE dealer_branches ENABLE ROW LEVEL SECURITY;
 ALTER TABLE dealer_notes ENABLE ROW LEVEL SECURITY`;
+// The link of a shop (/?shop=ST001). dealer_codes = codes that do not work any more; they are never given to another shop.
+// shop_sessions = the shop of one customer's phone (only a hash of its cookie). dealer_visits = one row for each phone that opened the link of a shop.
+// A dealer is a login of its own, so anything made for the office or for agents stays closed to it.
+const ADD_SHOP_LINKS = `CREATE TABLE IF NOT EXISTS dealer_codes (
+  code TEXT PRIMARY KEY,
+  branch_id INTEGER NOT NULL REFERENCES dealer_branches(id) ON DELETE CASCADE,
+  reason TEXT NOT NULL DEFAULT '',
+  revoked_at TEXT NOT NULL DEFAULT (${T})
+);
+CREATE TABLE IF NOT EXISTS shop_sessions (
+  token_hash TEXT PRIMARY KEY,
+  branch_id INTEGER NOT NULL REFERENCES dealer_branches(id) ON DELETE CASCADE,
+  expires_at BIGINT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS dealer_visits (
+  id SERIAL PRIMARY KEY,
+  branch_id INTEGER NOT NULL REFERENCES dealer_branches(id) ON DELETE CASCADE,
+  visitor TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (${T}),
+  UNIQUE (branch_id, visitor)
+);
+ALTER TABLE dealer_codes ENABLE ROW LEVEL SECURITY;
+ALTER TABLE shop_sessions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE dealer_visits ENABLE ROW LEVEL SECURITY;
+ALTER TABLE users DROP CONSTRAINT IF EXISTS users_role_check;
+ALTER TABLE users ADD CONSTRAINT users_role_check CHECK (role IN ('admin','finance','agent','dealer'))`;
 // Customer leads (backend/src/leads.js): a business somebody talks to about one product. status is open, review (looks like another one), won or lost.
 // biz_key and phone_key are the name and the number in one form. Only one open lead for the same business, number and product.
 const ADD_LEADS = `CREATE TABLE IF NOT EXISTS leads (
@@ -908,6 +934,7 @@ ${ADD_FINANCE};
 ${ADD_POLICIES};
 ${ADD_SETUP};
 ${ADD_DEALERS};
+${ADD_SHOP_LINKS};
 ${ADD_SECURITY}`;
 const TABLES = ['users', 'sessions', 'categories', 'products', 'plans', 'agent_overrides', 'orders', 'order_items', 'license_keys', 'payouts', 'settings', 'order_commissions', 'files', 'password_tokens', 'conversations', 'messages', 'message_reads', 'tries', 'audit_log', 'phone_codes', 'refunds', 'ledger', 'subs', 'materials', 'material_done'];
 // Every table of the shop, in the order they are made. Read from the schema itself, so a backup can't forget a new one.
@@ -1052,6 +1079,7 @@ function init() {
         try { await query('SELECT pay_by FROM orders LIMIT 1'); } catch (e) { if (e.code !== '42703') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_PAY_BY}`); }
         try { await query('SELECT setup FROM order_items LIMIT 1'); } catch (e) { if (e.code !== '42703') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_SETUP}`); }
         try { await query('SELECT 1 FROM dealer_notes LIMIT 1'); } catch (e) { if (e.code !== '42P01') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_DEALERS}`); }
+        try { await query('SELECT 1 FROM dealer_visits LIMIT 1'); } catch (e) { if (e.code !== '42P01') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_SHOP_LINKS}`); }
       }
     }
     if (!ready) {

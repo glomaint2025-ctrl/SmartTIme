@@ -58,6 +58,35 @@
         detail();
       }
 
+      // The QR of the shop, and the sign-in of its owner.
+      const door = (x) => `<div class="dl-door"><div class="dl-qr">${x.state === 'active' ? `<div class="dl-qr-pic">${TN.qrSvg(x.link, `QR code of ${x.shop}`)}</div>` : ''}<div><b>${x.state === 'active' ? 'Shop QR' : 'The QR does not work while the shop is suspended'}</b>
+          <small>${x.visits} ${x.visits === 1 ? 'phone' : 'phones'} opened this link</small><div class="pl-actions">${x.state === 'active' ? '<button type="button" class="btn sm ghost" data-qr="png">PNG</button><button type="button" class="btn sm ghost" data-qr="svg">SVG</button><button type="button" class="btn sm ghost" data-qr="a5">A5 page</button><button type="button" class="btn sm ghost" data-qr="link">Copy link</button>' : ''}<button type="button" class="btn sm ghost" data-newcode>New code</button></div></div></div>
+        <div><b>Owner sign-in</b><small>${x.owner_id ? `${esc(x.owner_login)} signs in ${x.owner_role === 'agent' ? 'with their agent account' : `with ${esc(x.owner_email)}`}` : 'The owner has no sign-in yet'}</small>${x.owner_role === 'agent' ? '' : `<div class="pl-actions"><button type="button" class="btn sm ${x.owner_id ? 'ghost' : 'brand'}" data-login>${x.owner_id ? 'Send the link again' : 'Make a sign-in'}</button></div>`}</div></div>`;
+      function login() {
+        const x = cur();
+        const m = TN.modal({ title: 'Owner sign-in', body: `<form id="dlLog" class="form-grid"><p style="margin:0">${esc(x.owner_name)} gets an email with a link to choose a password.</p>${field('Email of the owner', `<input class="input" name="email" type="email" maxlength="120" value="${esc(x.owner_email)}" required>`)}<div id="dlTaken" hidden></div><div class="form-error" hidden></div></form>`,
+          foot: '<button type="button" class="btn ghost" data-close>Cancel</button><button type="submit" form="dlLog" class="btn primary" id="dlLogOk">Send the link</button>' });
+        let taken = '';
+        $('#dlLog', m.el).addEventListener('input', () => { taken = ''; $('#dlTaken', m.el).hidden = true; $('#dlLogOk', m.el).textContent = 'Send the link'; });
+        $('#dlLog', m.el).addEventListener('submit', async (e) => {
+          e.preventDefault();
+          const btn = $('#dlLogOk', m.el); const err = $('.form-error', m.el); const email = e.target.email.value.trim(); err.hidden = true;
+          TN.setBusy(btn, true, 'Saving');
+          try {
+            const r = await api(`/api/admin/dealers/${x.id}/login`, { method: 'POST', body: { email, link: taken === email } });
+            TN.setBusy(btn, false);
+            if (r.taken) {
+              taken = email; btn.textContent = 'Use this account';
+              $('#dlTaken', m.el).innerHTML = `<p class="ds-warn">${icon('alert', 'sm')}<span>This email already has an account: <b>${esc(r.taken.name)}</b>${r.taken.code ? ` (${esc(r.taken.code)})` : ''}, ${esc(r.taken.phone)}. The phone of this shop's owner is ${esc(x.owner_phone)}. Use this account only if it is the same person.</span></p>`;
+              $('#dlTaken', m.el).hidden = false;
+              return;
+            }
+            m.close(); await load();
+            if (r.link) TN.modal({ title: 'The email did not go out', body: `<p>Send this link to the owner yourself. It works once, for 48 hours.</p><input class="input" readonly value="${esc(r.link)}" aria-label="Link" onfocus="this.select()">`, foot: '<button type="button" class="btn primary" data-close>Close</button>' });
+            else toast(r.linked ? 'The owner opens the shop with that account' : 'The link is sent');
+          } catch (ex) { err.textContent = ex.message; err.hidden = false; TN.setBusy(btn, false); }
+        });
+      }
       let turn = 0;
       async function detail() {
         const x = cur(); const me = ++turn;
@@ -76,6 +105,7 @@
             ${x.spot ? `<a class="btn ghost" href="https://www.google.com/maps?q=${esc(x.spot)}" target="_blank" rel="noopener">${icon('pin', 'sm')}Open the map</a>` : ''}</div>
           ${x.reason ? `<p class="ds-warn">${icon('info', 'sm')}<span>${esc(x.reason)}</span></p>` : ''}
           ${x.doubles.map((d) => `<button type="button" class="ds-warn" data-open="${d.id}">${icon('alert', 'sm')}<span>Looks like <b>${esc(d.shop)}</b> in ${esc(d.city)} (${STATE[d.state][0]}). Open it and compare.</span></button>`).join('')}
+          ${x.active_at && x.state !== 'closed' ? door(x) : ''}
           <dl class="ap-facts">${fact('Owner', `${esc(x.owner_name)}${x.owner_agent ? `, agent ${esc(x.owner_code)}` : ''}`)}${fact('Email', esc(x.owner_email))}${fact('Type of shop', esc(x.kind))}${fact('Registration number', esc(x.reg_no) || 'Not given')}
             ${fact('Address', esc(x.address))}${fact('Shop phone', esc(x.phone))}${fact('Opening hours', esc(x.hours))}${fact('Brought by', x.agent ? `${esc(x.agent)} (${esc(x.agent_code)})` : '')}${fact('Applied', TN.fmtDate(x.created_at, true))}${fact('Active since', x.active_at ? TN.fmtDate(x.active_at) : '')}
             ${fact('Papers and photos', x.docs.map((u, i) => `<a href="${esc(u)}" target="_blank" rel="noopener">File ${i + 1}${TN.isPdf(u) ? ' (PDF)' : ''}</a>`).join(', ') || 'None')}</dl>
@@ -119,9 +149,10 @@
 
       async function step(to) {
         const x = cur();
-        const ASK = { needs_info: ['Ask for details', `${x.owner_name} gets an email with this text and a link to correct the form.`, 'What is missing?', 'Send'], rejected: ['Reject this shop', `${x.owner_name} gets an email with the reason.`, 'Reason', 'Reject'],
+        const ASK = { code: ['Make a new shop code', 'The old QR stops working at once. Everything the shop printed has to be printed again. Old orders stay as they are.', 'Reason', 'Make a new code'], needs_info: ['Ask for details', `${x.owner_name} gets an email with this text and a link to correct the form.`, 'What is missing?', 'Send'], rejected: ['Reject this shop', `${x.owner_name} gets an email with the reason.`, 'Reason', 'Reject'],
           suspended: ['Suspend this shop', 'It stays in the list, and you can switch it on again.', 'Reason', 'Suspend'], closed: ['Close this shop', 'A closed shop cannot be switched on again. The owner would have to apply again.', 'Reason', 'Close'] }[to];
         const send = async (reason) => {
+          if (to === 'code') { const { code } = await api(`/api/admin/dealers/${x.id}/code`, { method: 'POST', body: { reason } }); return toast(`The new code is ${code}`); }
           const f = $('#dlForm');
           if (f && dirty(f)) await saveForm();
           const r = await api(`/api/admin/dealers/${x.id}/state`, { method: 'POST', body: { state: to, reason } });
@@ -161,7 +192,15 @@
           if (innerWidth < 900) { root.classList.add('pl-open'); scrollTo(0, 0); $('#dlDetail').focus({ preventScroll: true }); }
         } else if (b.dataset.back !== undefined) root.classList.remove('pl-open');
         else if (b.dataset.open) { e.preventDefault(); show(Number(b.dataset.open)); } else if (b.dataset.branch !== undefined) addBranch();
-        else if (b.dataset.state) { b.disabled = true; try { await step(b.dataset.state); } finally { b.disabled = false; } }
+        else if (b.dataset.newcode !== undefined) step('code');
+        else if (b.dataset.login !== undefined) login();
+        else if (b.dataset.qr) {
+          const x = cur();
+          if (b.dataset.qr === 'link') return void TN.copyText(x.link);
+          b.disabled = true;
+          try { await TN.shopQr({ ...x, code: x.shop_code, products: x.services.map((i) => (data.products.find((p) => p.id === i) || {}).name).filter(Boolean) })[b.dataset.qr](); } catch (ex) { toast(ex.message, 'error'); }
+          b.disabled = false;
+        } else if (b.dataset.state) { b.disabled = true; try { await step(b.dataset.state); } finally { b.disabled = false; } }
       });
       root.addEventListener('submit', async (e) => {
         if (e.target.id !== 'dlForm') return;

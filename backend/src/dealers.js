@@ -27,13 +27,15 @@ const hash = (t) => crypto.createHash('sha256').update(String(t)).digest('hex');
 const list = (t) => { try { const x = JSON.parse(t); return Array.isArray(x) ? x : []; } catch { return []; } };
 const plain = (t) => String(t || '').toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, '');
 
-module.exports = ({ route, HttpError, bad, str, int, cleanDistrict, cleanEmail, localNow, normPhone, lkMobile, agreed, notRobot, throttle, clientIp, smsOn, checkPhoneCode, saveFile, getAgentByCode, mail, storeName }) => {
+module.exports = ({ route, HttpError, bad, str, int, cleanDistrict, cleanEmail, localNow, normPhone, lkMobile, agreed, notRobot, throttle, clientIp, smsOn, checkPhoneCode, saveFile, getAgentByCode, mail, storeName, parseCookies, cookieSecure, hashPassword, endSessions, newPasswordLink }) => {
   const note = (id, who, kind, o = {}) => db.prepare('INSERT INTO dealer_notes (branch_id, kind, old_value, new_value, note, who) VALUES (?,?,?,?,?,?)').run(id, kind, o.old || '', o.now || '', o.note || '', who);
   const services = () => db.prepare('SELECT id, name FROM products WHERE active = 1 ORDER BY name').all();
   const ROW = `SELECT b.*, d.name AS shop, d.kind, d.reg_no, d.owner_name, d.owner_phone, d.owner_email, d.owner_id,
-      o.name AS owner_agent, o.agent_code AS owner_code, a.name AS agent, a.agent_code AS agent_code, m.name AS manager, m.agent_code AS manager_code, m.status AS manager_status, l.name AS leader, l.agent_code AS leader_code, l.status AS leader_status
+      o.name AS owner_login, o.role AS owner_role, o.agent_code AS owner_code, (SELECT COUNT(*) FROM dealer_visits v WHERE v.branch_id = b.id) AS visits, a.name AS agent, a.agent_code AS agent_code, m.name AS manager, m.agent_code AS manager_code, m.status AS manager_status, l.name AS leader, l.agent_code AS leader_code, l.status AS leader_status
     FROM dealer_branches b JOIN dealers d ON d.id = b.dealer_id LEFT JOIN users o ON o.id = d.owner_id LEFT JOIN users a ON a.id = b.agent_id
     LEFT JOIN users m ON m.id = b.manager_id LEFT JOIN users l ON l.id = b.leader_id`;
+
+  const shopLink = (c) => `${mail.siteUrl()}/?shop=${encodeURIComponent(c)}`;
 
   // The details of a place, from the public form or the office.
   async function place(body) {
@@ -167,7 +169,7 @@ module.exports = ({ route, HttpError, bad, str, int, cleanDistrict, cleanEmail, 
   const show = (b, all) => {
     const twins = doubles(b, all);
     const { fix_hash, request_key, public_code, ...x } = b; // eslint-disable-line no-unused-vars
-    return { ...x, dealer: code('DL-', b.dealer_id), branch: code('BR-', b.id), application: code('DA-', b.id), shop_code: b.active_at ? public_code : '', services: list(b.services), docs: list(b.docs),
+    return { ...x, dealer: code('DL-', b.dealer_id), branch: code('BR-', b.id), application: code('DA-', b.id), shop_code: b.active_at ? public_code : '', link: b.active_at ? shopLink(public_code) : '', owner_agent: b.owner_role === 'agent' ? b.owner_login : '', services: list(b.services), docs: list(b.docs),
       doubles: twins.map((t) => ({ id: t.id, shop: t.shop, city: t.city, district: t.district, state: t.state })), missing: missing(b, twins) };
   };
   const everything = () => db.prepare(`${ROW} ORDER BY b.id DESC`).all();
@@ -261,29 +263,160 @@ module.exports = ({ route, HttpError, bad, str, int, cleanDistrict, cleanEmail, 
       return x;
     });
     await log({ kind: 'users', what: `Dealer shop ${b.shop}, ${b.city}`, old: STATES[b.state], now: STATES[to], level: ['suspended', 'closed'].includes(to) ? 'warn' : '' });
-    const sent = await tell(b, to, reason, key);
+    // The first time a shop is switched on, its owner gets a sign-in. When the email already has an account, the office decides (see /login below).
+    let door = '';
+    if (to === 'active' && !b.owner_id) {
+      try { const u = await newLogin(b); if (u) { door = await newPasswordLink(u, 'invite'); await log({ kind: 'users', what: `Made a sign-in for the dealer shop ${b.shop}`, now: u.email }); } } catch (e) { console.error('Dealer sign-in:', e.message); }
+    }
+    const sent = await tell(b, to, reason, key, door);
     return { ok: true, state: to, emailed: Boolean(sent && sent.sent), email_error: sent && !sent.sent && mail.mailStatus().configured ? sent.error : undefined };
   });
 
-  async function tell(b, to, reason, key) {
+  async function tell(b, to, reason, key, door = '') {
     const store = await storeName();
-    const link = key ? `${mail.siteUrl()}/register?shop=1&fix=${key}` : '';
+    const link = key ? `${mail.siteUrl()}/register?shop=1&fix=${key}` : door || (to === 'active' && b.owner_id ? `${mail.siteUrl()}/dealer` : '');
+    const label = key ? 'Send the details' : door ? 'Choose my password' : 'Open my shop page';
     const T = {
       needs_info: ['We need a few more details', `Thank you for asking to become a dealer shop. Before we can go on, we need this from you: ${reason}`],
       approved: ['Your shop is approved', `${b.shop} in ${b.city} is approved. We will call you about the training. After that we switch your shop on.`],
       rejected: ['Your dealer application', `We cannot accept ${b.shop} in ${b.city} as a dealer shop now. Reason: ${reason}`],
-      active: b.state === 'suspended' ? ['Your shop is active again', `${b.shop} in ${b.city} is an active dealer shop again.`] : ['Your shop is an active dealer', `${b.shop} in ${b.city} is now an active dealer shop.`],
+      active: b.state === 'suspended' ? ['Your shop is active again', `${b.shop} in ${b.city} is an active dealer shop again.`] : ['Your shop is an active dealer', `${b.shop} in ${b.city} is now an active dealer shop. Your QR code and your shop link are on your shop page.${door ? ` Choose your password first. The button works once, for 48 hours. Your sign-in email is ${b.owner_email}.` : ''}`],
       suspended: ['Your dealer shop is on hold', `${b.shop} in ${b.city} is on hold. Reason: ${reason}`],
       closed: ['Your dealer shop is closed', `${b.shop} in ${b.city} is closed as a dealer shop. Reason: ${reason}`],
     }[to];
     if (!T) return null;
     const rows = to === 'active' ? [['Dealer number', b.dealer], ['Branch number', b.branch]] : [];
     return mail.sendMail({ to: b.owner_email, fromName: store, subject: `${T[0]} | ${store}`,
-      html: mail.layout(store, T[0], mail.p(`Dear ${mail.esc(b.owner_name)},`) + mail.p(mail.esc(T[1])) + (rows.length ? mail.details(rows) : '') + (link ? mail.button(link, 'Send the details') : '')),
-      text: [`Dear ${b.owner_name},`, '', T[1], ...rows.map(([k, v]) => `${k}: ${v}`), ...(link ? ['', `Send the details: ${link}`] : [])].join('\n') });
+      html: mail.layout(store, T[0], mail.p(`Dear ${mail.esc(b.owner_name)},`) + mail.p(mail.esc(T[1])) + (rows.length ? mail.details(rows) : '') + (link ? mail.button(link, label) : '')),
+      text: [`Dear ${b.owner_name},`, '', T[1], ...rows.map(([k, v]) => `${k}: ${v}`), ...(link ? ['', `${label}: ${link}`] : [])].join('\n') });
   }
+
+  // ---------- the owner's sign-in ----------
+  // A sign-in for the owner of the business, for all its places. Nothing when the email already has an account.
+  const newLogin = (b) => tx(async () => {
+    const d = await db.prepare('SELECT owner_id FROM dealers WHERE id = ? FOR UPDATE').get(b.dealer_id);
+    if (d.owner_id || await db.prepare('SELECT 1 FROM users WHERE lower(email) = lower(?)').get(b.owner_email)) return null;
+    const u = await db.prepare("INSERT INTO users (role, name, email, phone, city, password_hash, status) VALUES ('dealer', ?, ?, ?, ?, ?, 'active') RETURNING *").get(b.owner_name, b.owner_email, b.owner_phone, b.city, hashPassword(crypto.randomBytes(24).toString('base64url')));
+    await db.prepare('UPDATE dealers SET owner_id = ? WHERE id = ?').run(u.id, b.dealer_id);
+    return u;
+  });
+
+  // Make the sign-in, send the link again, or correct the email. link: true = the account that already has this email belongs to the owner.
+  route('POST', '/api/admin/dealers/:id/login', { role: 'admin' }, async ({ params, body, user, log }) => {
+    let b = await one(params.id);
+    if (!b.active_at) throw bad('Switch the shop on first');
+    const email = body.email ? cleanEmail(body.email) : b.owner_email;
+    if (email.toLowerCase() !== b.owner_email.toLowerCase()) {
+      if (b.owner_role === 'agent') throw bad('This owner signs in as an agent. Change the email on the Agents page.');
+      await tx(async () => {
+        if (b.owner_id) {
+          if (await db.prepare('SELECT 1 FROM users WHERE lower(email) = lower(?) AND id <> ?').get(email, b.owner_id)) throw bad('An account with this email already exists');
+          await db.prepare("UPDATE users SET email = ? WHERE id = ? AND role = 'dealer'").run(email, b.owner_id);
+          await db.prepare('DELETE FROM password_tokens WHERE user_id = ?').run(b.owner_id);
+          await endSessions(b.owner_id);
+        }
+        await db.prepare(b.owner_id ? 'UPDATE dealers SET owner_email = ? WHERE owner_id = ?' : 'UPDATE dealers SET owner_email = ? WHERE id = ?').run(email, b.owner_id || b.dealer_id);
+        await note(b.id, user.name, 'Email', { old: b.owner_email, now: email });
+      });
+      await log({ kind: 'users', what: `${b.shop}: email of the owner`, old: b.owner_email, now: email, level: 'warn' });
+      b = await one(params.id);
+    }
+    if (!b.owner_id) {
+      const other = await db.prepare('SELECT id, name, role, phone, agent_code, status FROM users WHERE lower(email) = lower(?)').get(email);
+      if (other) {
+        if (!['agent', 'dealer'].includes(other.role) || other.status !== 'active') throw bad('This email belongs to another account. Use another email.');
+        if (body.link !== true) return { taken: { name: other.name, phone: other.phone, role: other.role, code: other.agent_code || '' } };
+        await db.prepare('UPDATE dealers SET owner_id = ? WHERE id = ? AND owner_id IS NULL').run(other.id, b.dealer_id);
+        await note(b.id, user.name, 'Sign-in', { now: `The account of ${other.name}` });
+        await log({ kind: 'users', what: `${b.shop} opens with the account of ${other.name}`, now: email, level: 'warn' });
+        return { ok: true, linked: true };
+      }
+      if (!await newLogin(b)) throw new HttpError(409, 'Somebody changed this shop just now. Open it again.');
+      await note(b.id, user.name, 'Sign-in', { now: email });
+      await log({ kind: 'users', what: `Made a sign-in for the dealer shop ${b.shop}`, now: email });
+      b = await one(params.id);
+    }
+    if (b.owner_role !== 'dealer') throw bad('This owner already signs in as an agent');
+    const u = await db.prepare('SELECT * FROM users WHERE id = ?').get(b.owner_id);
+    const link = await newPasswordLink(u, 'invite');
+    const store = await storeName();
+    const text = `Choose a password for your shop page. The button works once, for 48 hours. Your sign-in email is ${u.email}.`;
+    const sent = await mail.sendMail({ to: u.email, fromName: store, subject: `Your sign-in for ${b.shop} | ${store}`, html: mail.layout(store, 'Your shop page', mail.p(`Dear ${mail.esc(u.name)},`) + mail.p(mail.esc(text)) + mail.button(link, 'Choose my password')), text: `Dear ${u.name},\n\n${text}\n\nChoose my password: ${link}` });
+    return { ok: true, emailed: Boolean(sent && sent.sent), link: sent && sent.sent ? undefined : link };
+  });
+
+  // A new code when somebody misuses the old one. The old one stops at once, and every printed QR has to be printed again.
+  route('POST', '/api/admin/dealers/:id/code', { role: 'admin' }, async ({ params, body, user, log }) => {
+    const id = Number(params.id);
+    const reason = str(body.reason, { min: 3, max: 500, name: 'Reason' });
+    const letters = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+    const r = await tx(async () => {
+      await db.prepare('SELECT id FROM dealer_branches WHERE id = ? FOR UPDATE').get(id);
+      const b = await one(id);
+      if (!['active', 'suspended'].includes(b.state)) throw bad('Only an active or suspended shop has a code');
+      const fresh = `${code('ST', id)}${Array.from({ length: 4 }, () => letters[crypto.randomInt(letters.length)]).join('')}`;
+      await db.prepare('INSERT INTO dealer_codes (code, branch_id, reason) VALUES (?,?,?)').run(b.shop_code, id, reason);
+      if (await db.prepare('SELECT 1 FROM dealer_codes WHERE code = ?').get(fresh)) throw new HttpError(409, 'Please try again');
+      await db.prepare('UPDATE dealer_branches SET public_code = ? WHERE id = ?').run(fresh, id);
+      await db.prepare('DELETE FROM shop_sessions WHERE branch_id = ?').run(id);
+      await note(id, user.name, 'Shop code', { old: b.shop_code, now: fresh, note: reason });
+      return { b, fresh };
+    });
+    await log({ kind: 'users', what: `New shop code for ${r.b.shop}, ${r.b.city}`, old: r.b.shop_code, now: r.fresh, level: 'warn' });
+    return { code: r.fresh };
+  });
+
+  // ---------- the owner's own page ----------
+  const owns = async (userId) => !!(await db.prepare('SELECT 1 FROM dealers WHERE owner_id = ?').get(userId));
+  route('GET', '/api/dealer/home', { role: 'any' }, async ({ user }) => {
+    if (!['dealer', 'agent'].includes(user.role)) throw new HttpError(403, 'You do not have access to this');
+    const rows = await db.prepare(`SELECT b.id, b.dealer_id, b.state, b.reason, b.district, b.city, b.address, b.phone, b.hours, b.services, b.public_code, b.active_at, b.created_at, d.name AS shop, m.name AS manager, m.phone AS manager_phone,
+        (SELECT COUNT(*) FROM dealer_visits v WHERE v.branch_id = b.id) AS visits, (SELECT COUNT(*) FROM dealer_visits v WHERE v.branch_id = b.id AND v.created_at >= ${sqlTime.daysAgo(6)}) AS visits_week
+      FROM dealers d JOIN dealer_branches b ON b.dealer_id = d.id LEFT JOIN users m ON m.id = b.manager_id AND m.status = 'active' WHERE d.owner_id = ? ORDER BY b.id`).all(user.id);
+    // The code is shown only while it works, so nobody prints a QR that does not open.
+    return { shops: rows.map(({ public_code, services: s, ...b }) => ({ ...b, services: list(s), dealer: b.active_at ? code('DL-', b.dealer_id) : '', branch: b.active_at ? code('BR-', b.id) : '', application: code('DA-', b.id),
+      ...(b.state === 'active' ? { code: public_code, link: shopLink(public_code) } : {}) })) };
+  });
+
+  // ---------- customers: the shop of this phone ----------
+  // The cookie is a random key. What a customer sees of a shop: its name and place.
+  const COOKIE = 'shop';
+  const SHOP_DAYS = 30;
+  const cookie = (v, days) => `${COOKIE}=${v}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${days * 86400}${cookieSecure ? '; Secure' : ''}`;
+  const tokenOf = (req) => { const t = parseCookies(req)[COOKIE] || ''; return /^[\w-]{32}$/.test(t) ? t : ''; };
+  const SEEN = 'SELECT b.id, d.name AS shop, b.city, b.district FROM dealer_branches b JOIN dealers d ON d.id = b.dealer_id';
+  const seen = (b) => ({ shop: b.shop, city: b.city, district: b.district });
+  const forget = async (req) => { const t = tokenOf(req); if (t) await db.prepare('DELETE FROM shop_sessions WHERE token_hash = ?').run(hash(t)); return { 'Set-Cookie': cookie('', 0) }; };
+  // The active shop this customer came from, or null. The order page will use this.
+  const shopOfVisitor = async (req) => { const t = tokenOf(req); return (t && await db.prepare(`${SEEN} JOIN shop_sessions s ON s.branch_id = b.id WHERE s.token_hash = ? AND s.expires_at > ? AND b.state = 'active'`).get(hash(t), Date.now())) || null; };
+
+  route('GET', '/api/shop', async ({ req }) => {
+    const b = await shopOfVisitor(req);
+    return b ? { shop: seen(b) } : { $headers: await forget(req), shop: null };
+  });
+  route('DELETE', '/api/shop', async ({ req }) => ({ $headers: await forget(req), shop: null }));
+  route('POST', '/api/shop', async ({ body, req }) => {
+    const c = str(body.code, { max: 40, name: 'Shop code' }).toUpperCase();
+    const b = c && await db.prepare(`${SEEN} WHERE b.public_code = ? AND b.state = 'active'`).get(c);
+    // A wrong or stopped code also ends the shop from before, so a sale never goes to a shop the customer did not choose.
+    if (!b) return { $headers: await forget(req), shop: null, gone: true };
+    const before = await shopOfVisitor(req);
+    if (before && before.id !== b.id && body.change !== true) return { ask: true, shop: seen(b), now: seen(before) };
+    const token = tokenOf(req) || crypto.randomBytes(24).toString('base64url');
+    await db.prepare('DELETE FROM shop_sessions WHERE expires_at < ?').run(Date.now());
+    await db.prepare('INSERT INTO shop_sessions (token_hash, branch_id, expires_at) VALUES (?,?,?) ON CONFLICT (token_hash) DO UPDATE SET branch_id = EXCLUDED.branch_id, expires_at = EXCLUDED.expires_at').run(hash(token), b.id, Date.now() + SHOP_DAYS * 86400000);
+    await db.prepare('INSERT INTO dealer_visits (branch_id, visitor) VALUES (?,?) ON CONFLICT (branch_id, visitor) DO NOTHING').run(b.id, hash(`visit:${token}`));
+    return { $headers: { 'Set-Cookie': cookie(token, SHOP_DAYS) }, shop: seen(b) };
+  });
+
+  // Find a dealer: only active shops, and only what is on their sign anyway.
+  route('GET', '/api/dealers', async () => {
+    const names = new Map((await services()).map((x) => [x.id, x.name]));
+    const rows = await db.prepare("SELECT b.id, d.name AS shop, d.kind, b.city, b.district, b.address, b.phone, b.hours, b.services, b.spot FROM dealer_branches b JOIN dealers d ON d.id = b.dealer_id WHERE b.state = 'active' ORDER BY d.name, b.city").all();
+    return { shops: rows.map((b) => ({ ...b, services: list(b.services).filter((x) => names.has(x)) })), services: [...names].map(([id, name]) => ({ id, name })) };
+  });
 
   // For the bell: new ones, the ones being checked, and active shops whose manager is gone.
   const toCheck = async () => (await db.prepare(`SELECT COUNT(*) AS n FROM dealer_branches b LEFT JOIN users m ON m.id = b.manager_id WHERE b.state IN ('submitted', 'review') OR (b.state = 'active' AND (m.id IS NULL OR m.status <> 'active'))`).get()).n;
-  return { toCheck };
+  return { toCheck, owns, shopOfVisitor };
 };

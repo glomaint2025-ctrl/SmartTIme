@@ -326,6 +326,35 @@
   function clearRef() { store.del('ref'); }
   const refQuery = () => { const r = getRef(); return r ? `ref=${encodeURIComponent(r.code)}` : ''; };
 
+  // ---------------------------------------------------------------- the shop a customer came from (/?shop=ST001)
+  // The server remembers the shop with a cookie. Only its name is kept here, so the line on top of the page is there at once.
+  const shopHint = () => { const s = store.get('shop', null); return s && s.shop && Date.now() - (s.at || 0) < REF_DAYS * 86400000 ? s : null; };
+  const shopLine = (s) => (s ? `<div class="agent-strip shop-strip"><div class="wrap">${icon('store', 'sm')}<span>Your shop: <b>${esc(s.shop)}</b>, ${esc(s.city)}</span><span class="badge ok">Approved dealer</span><span class="spacer"></span><button type="button" data-clear-shop>Remove</button></div></div>` : '');
+  const shopGone = () => `<div class="agent-strip shop-strip gone" role="status"><div class="wrap">${icon('info', 'sm')}<span>This shop code does not work now. You can still see all products.</span><span class="spacer"></span><a href="/dealers">Find a dealer shop</a></div></div>`;
+  function showShop(s, gone = false) {
+    if (s) store.set('shop', { shop: s.shop, city: s.city, at: Date.now() }); else store.del('shop');
+    const box = $('#shopLine');
+    if (box) box.innerHTML = gone ? shopGone() : shopLine(s);
+  }
+  async function checkShop() {
+    const u = new URL(location.href);
+    const code = u.searchParams.get('shop');
+    try {
+      if (!code) { if (shopHint()) { const r = await api('/api/shop'); showShop(r.shop, !r.shop); } return; }
+      u.searchParams.delete('shop');
+      history.replaceState(history.state, '', u);
+      const r = await api('/api/shop', { method: 'POST', body: { code } });
+      if (!r.ask) return showShop(r.shop, r.gone);
+      // Another shop was chosen before: the customer decides.
+      const m = modal({ title: 'Change your shop?', body: `<p>You came from <b>${esc(r.now.shop)}</b>, ${esc(r.now.city)}. Do you want to change to <b>${esc(r.shop.shop)}</b>, ${esc(r.shop.city)}?</p>`,
+        foot: `<button type="button" class="btn ghost" data-close>Keep ${esc(r.now.shop)}</button><button type="button" class="btn primary" id="shopYes">Change</button>` });
+      showShop(r.now);
+      $('#shopYes', m.el).onclick = async () => {
+        try { const x = await api('/api/shop', { method: 'POST', body: { code, change: true } }); showShop(x.shop, x.gone); m.close(); } catch (ex) { toast(ex.message, 'error'); }
+      };
+    } catch (ex) { if (code) toast(ex.message, 'error'); }
+  }
+
   // ---------------------------------------------------------------- buying
   // There is no cart: "Buy now" remembers one plan and opens the checkout. [{ plan_id, qty }]
   const Buying = {
@@ -543,7 +572,7 @@
   // ---------------------------------------------------------------- store chrome
   function storeHeader(active, s, user) {
     // Customers never sign in, so there is no "Sign in" here. Agents sign in from the footer or "Become an agent".
-    const acct = !user ? null : user.role === 'agent' ? { href: '/agent', label: 'Dashboard' } : { href: '/admin', label: 'Admin' };
+    const acct = !user ? null : user.role === 'agent' ? { href: '/agent', label: 'Dashboard' } : user.role === 'dealer' ? { href: '/dealer', label: 'My shop' } : { href: '/admin', label: 'Admin' };
     const link = (href, label, key) => `<a href="${href}" class="${active === key || (active === 'product' && key === 'shop') ? 'active' : ''}">${label}</a>`;
     const links = link('/', 'Home', 'home') + link('/#how-it-works', 'How it works', 'how') + link('/products', 'Products', 'shop') + link('/track', 'My orders', 'track') + link('/register', 'Become an agent', 'agent');
     return `<header class="site-header" id="siteHeader"><div class="wrap">
@@ -555,7 +584,7 @@
         ${LANG.menu()}
         ${acct ? `<a href="${acct.href}" class="btn sm ghost acct-btn">${icon('user', 'sm')}${acct.label}</a>` : '<a href="/register" class="btn sm brand join-btn">Become an agent</a>'}
         <details class="m-menu"><summary aria-label="Menu">${icon('menu')}${icon('x')}</summary>
-          <div><nav aria-label="Menu">${links}</nav>${LANG.row()}</div></details>
+          <div><nav aria-label="Menu">${links}${link('/dealers', 'Find a dealer shop', 'dealers')}</nav>${LANG.row()}</div></details>
       </div>
     </div></header>`;
   }
@@ -584,8 +613,9 @@
       <div><a href="/" class="logo" aria-label="${esc(s.store_name)} home" style="margin-bottom:12px"><span class="gn"><i class="gn-mark"></i><span class="gn-word">SmartTime</span></span></a>
         <p style="max-width:34ch">${esc(s.tagline)}</p></div>
       <div><h4>Products</h4><a href="/products">All products</a><a href="/products?type=software">Software</a><a href="/products?type=website">Websites</a><a href="/products?type=digital">Downloads</a></div>
-      <div><h4>Help</h4><a href="/track">My orders</a><a href="/terms">Terms</a><a href="/privacy">Privacy Policy</a></div>
+      <div><h4>Help</h4><a href="/track">My orders</a><a href="/dealers">Find a dealer shop</a><a href="/terms">Terms</a><a href="/privacy">Privacy Policy</a></div>
       <div><h4>Agents</h4><a href="/#how-it-works">How it works</a><a href="/register">Become an agent</a><a href="/login">Agent sign in</a></div>
+      <div><h4>Dealer shops</h4><a href="/register?shop=1">Become a dealer shop</a><a href="/dealer">Dealer sign in</a></div>
       ${footerContact(s)}
     </div><p class="small foot-end"><button type="button" data-toggle-theme>${icon('sun', 'sm')}Light or dark mode</button><span>&copy; ${new Date().getFullYear()} ${esc(s.store_name)}. All prices in ${esc(String(s.currency).replace(/\.$/, ''))}.</span></p></div></footer>`;
   }
@@ -629,6 +659,7 @@
     const t = e.target;
     if (t.closest('[data-toggle-theme]')) toggleTheme();
     if (t.closest('[data-clear-ref]')) { clearRef(); location.reload(); }
+    if (t.closest('[data-clear-shop]')) api('/api/shop', { method: 'DELETE', body: {} }).then(() => showShop(null), (ex) => toast(ex.message, 'error'));
   });
   async function mountStore(active) {
     // Everything the page needs is asked for at the same time. Only the prices wait for the agent code in the link.
@@ -652,8 +683,9 @@
     }
     document.title = document.title.replace('%STORE%', s.store_name);
     const main = document.querySelector('main');
-    main.insertAdjacentHTML('beforebegin', agentStrip(user) + storeHeader(active, s, user));
+    main.insertAdjacentHTML('beforebegin', `${agentStrip(user)}<div id="shopLine">${shopLine(shopHint())}</div>` + storeHeader(active, s, user));
     main.insertAdjacentHTML('afterend', storeFooter(s));
+    checkShop();
     if (settingsError) toast('Store settings are unavailable. Some store features may not work.', 'error');
     applyTheme(document.documentElement.getAttribute('data-theme'));
     const h = $('#siteHeader');

@@ -44,7 +44,7 @@
               <span class="me-who desktop-only"><b>${esc(user.name)}</b><small>${esc(roleLabel)}</small></span>${icon('chevronDown', 'sm')}</button>
             <div class="pop right" id="mePop" hidden>
               <div class="pop-head"><b>${esc(user.name)}</b><small>${esc(user.email || roleLabel)}</small></div>
-              <a class="pop-item" href="/" target="_blank" rel="noopener">${icon('store', 'sm')}View store</a>
+              ${user.has_shop ? `<a class="pop-item" href="${location.pathname === '/dealer' ? '/agent' : '/dealer'}">${icon('user', 'sm')}${location.pathname === '/dealer' ? 'My agent page' : 'My shop'}</a>` : ''}<a class="pop-item" href="/" target="_blank" rel="noopener">${icon('store', 'sm')}View store</a>
               ${isAdmin ? '<button type="button" class="pop-item theme-item" data-toggle-theme><span data-theme-icon></span><span data-theme-text></span></button>' : ''}
               <button class="pop-item danger" data-logout>${icon('logout', 'sm')}Sign out</button>
             </div></div>
@@ -258,8 +258,8 @@
     const [settings, user] = await Promise.all([TN.loadSettings(), TN.loadMe()]);
     if (!user) { location.replace(`/login?next=${encodeURIComponent(location.pathname)}`); return null; }
     if (user.must_change_password) { location.replace(`/login?next=${encodeURIComponent(location.pathname)}`); return null; }
-    const area = user.role === 'agent' ? 'agent' : 'admin'; // a finance account uses the admin panel, with only its own pages
-    if (area !== role) { location.replace(`/${area}`); return null; }
+    const area = user.role === 'agent' || user.role === 'dealer' ? user.role : 'admin'; // a finance account uses the admin panel, with only its own pages. An agent can have a shop too.
+    if (area !== role && !(role === 'dealer' && user.has_shop)) { location.replace(`/${area}`); return null; }
     document.title = document.title.replace('%STORE%', settings.store_name);
     return { settings, user };
   };
