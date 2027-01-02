@@ -22,10 +22,31 @@
   </header>
   <main class="lb-split">
     <div class="auth-form">
-      <h1>Turn your network into income</h1>
-      <p class="muted">Become an agent and earn commission on every delivered order. The store reviews your application before you can sign in.</p>
+      <h1 id="title">Turn your network into income</h1>
+      <p class="muted" id="lead">Become an agent and earn commission on every delivered order. The store reviews your application before you can sign in.</p>
       <form id="registerForm" novalidate>
-        <label class="field"><span>Full name</span><input class="input" name="name" autocomplete="name" maxlength="80" required></label>
+        <fieldset class="roles join-as" id="joinAs"><legend>Who is joining?</legend>
+          <label class="pick"><input type="radio" name="join" value="me" checked><span><b>Me, as an agent</b><small>I sell to people I know.</small></span></label>
+          <label class="pick"><input type="radio" name="join" value="shop"><span><b>My shop, as a dealer</b><small>I have a shop and want to sell there.</small></span></label>
+        </fieldset>
+        <div class="notice" id="fixNote" role="status" hidden></div>
+        <fieldset class="part" id="shopPart" hidden disabled><legend>The shop</legend>
+          <label class="field"><span>Shop name</span><input class="input" name="shop" maxlength="80" autocomplete="organization" required></label>
+          <div class="grid-2">
+            <label class="field"><span>Type of shop</span><select class="select" name="kind" required><option value="">Choose the type</option></select></label>
+            <label class="field"><span>Shop phone</span><input class="input" name="shop_phone" type="tel" maxlength="20" required placeholder="07X XXX XXXX"></label>
+          </div>
+          <label class="field"><span>Business registration number <span class="muted" style="font-weight:400">(optional)</span></span><input class="input" name="reg_no" maxlength="40" autocomplete="off"></label>
+          <label class="field"><span>Address of the shop</span><input class="input" name="address" maxlength="200" autocomplete="street-address" required></label>
+          <label class="field"><span>Opening hours <span class="muted" style="font-weight:400">(optional)</span></span><input class="input" name="hours" maxlength="120" autocomplete="off" placeholder="Mon to Sat, 9.00 to 18.00"></label>
+          <fieldset class="roles"><legend>What do you want to sell?</legend><div class="work-list" id="services"></div></fieldset>
+          <div class="field"><span>Place on the map <span class="muted" style="font-weight:400">(optional)</span></span>
+            <div class="spot"><button type="button" class="btn ghost" id="spotBtn">Use where I am now</button><span class="hint" id="spotText" role="status">Press this when you are in the shop.</span></div></div>
+          <div class="field"><span>Photos or papers of the shop <span class="muted" style="font-weight:400">(optional)</span></span>
+            <label class="slip-drop" id="docDrop"><input type="file" accept="image/*,application/pdf" id="docFile" multiple hidden><span><b>Add a file</b><span class="small muted" id="docText">Shop front or business registration. Up to 2 files.</span></span></label></div>
+          <label class="check" id="ownBox" hidden><input type="checkbox" name="own"> <span>This is my own shop</span></label>
+        </fieldset>
+        <label class="field"><span id="nameLabel">Full name</span><input class="input" name="name" autocomplete="name" maxlength="80" required></label>
         <div class="phone-row">
           <label class="field"><span>Mobile number</span><input class="input" name="phone" type="tel" autocomplete="tel" maxlength="20" required placeholder="07X XXX XXXX"></label>
           <button type="button" class="btn ghost" id="sendBtn" hidden>Send code</button>
@@ -37,16 +58,16 @@
             <label class="field"><span>Code from the SMS</span><input class="input" name="code" id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="7" placeholder="000000"></label>
             <button type="button" class="btn primary" id="verifyBtn">Verify</button>
           </div>
-          <div id="codeOk" class="badge ok" style="margin-top:8px" hidden>&#10003; Phone number verified</div>
+          <div id="codeOk" class="badge ok" style="margin-top:8px" hidden>&#10003; <span>Phone number verified</span></div>
         </div>
         <div id="codeErr" class="form-error" role="alert" hidden></div>
-        <label class="field"><span>Email</span><input class="input" name="email" type="email" autocomplete="email" maxlength="120" required><span class="hint">Your temporary password comes here after approval.</span></label>
+        <label class="field"><span>Email</span><input class="input" name="email" type="email" autocomplete="email" maxlength="120" required><span class="hint" id="mailHint">Your temporary password comes here after approval.</span></label>
         <div class="grid-2">
           <label class="field"><span>District</span><select class="select" name="district" required><option value="">Choose district</option></select></label>
           <label class="field"><span>City / town</span><input class="input" name="city" autocomplete="address-level2" maxlength="60"></label>
         </div>
         <details class="work" id="work"><summary><span>Other districts you work in</span> <span class="hint">(optional)</span></summary><div class="work-list" id="workList"></div></details>
-        <fieldset class="roles"><legend>How do you want to work with us?</legend>
+        <fieldset class="roles" id="rolePart"><legend>How do you want to work with us?</legend>
           <label class="pick"><input type="radio" name="role" value="2" required><span><b>Team Leader</b><small>Sell, and build a small team of Sales Partners.</small></span></label>
           <label class="pick"><input type="radio" name="role" value="3"><span><b>Sales Partner</b><small>Sell in the team of a Team Leader.</small></span></label>
           <label class="pick"><input type="radio" name="role" value="1"><span><b>Business Development Manager</b><small>Lead a team of your own. Your people can live in any district.</small></span></label>
@@ -58,7 +79,7 @@
         <button class="btn primary lg block" id="submitBtn">Submit application</button>
       </form>
       <div id="success" class="notice" role="status" hidden>
-        <div>Your application is waiting for approval. When the store approves it, you get an email with a temporary password. You choose your own password when you first sign in.</div>
+        <div id="okText">Your application is waiting for approval. When the store approves it, you get an email with a temporary password. You choose your own password when you first sign in.</div>
       </div>
       <p class="muted" style="margin-top:22px;text-align:center">Already an agent? <a href="/login" style="color:var(--brand);font-weight:700">Sign in</a></p>
     </div>
@@ -74,7 +95,7 @@
   const mark = TN.logoBuild($('#mark'));
   $('#workList').innerHTML = TN.DISTRICTS.map((d) => `<label><input type="checkbox" data-work value="${esc(d)}"><span>${esc(d)}</span></label>`).join('');
   $('select[name="district"]').innerHTML += TN.DISTRICTS.map((d) => `<option value="${esc(d)}">${esc(d)}</option>`).join('');
-  const s = await TN.loadSettings();
+  const [s] = await Promise.all([TN.loadSettings(), TN.loadMe()]);
   document.title = `Become an agent | ${s.store_name}`;
   const form = $('#registerForm');
   const sendBtn = $('#sendBtn');
@@ -95,7 +116,41 @@
     3: { label: "Team Leader's agent code", placeholder: 'e.g. ST-TL-001', hint: 'No code? Leave it empty, and we will find you a Team Leader.', prefix: 'Your Team Leader' },
   };
   const currentRole = () => (form.querySelector('input[name="role"]:checked') || {}).value || '';
+  // Somebody joins as an agent or with a shop. Both use the same name, phone, email and district boxes.
+  const qs = new URLSearchParams(location.search);
+  const fixKey = qs.get('fix') || '';
+  const requestKey = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
+  const isShop = () => form.elements.join.value === 'shop';
+  const byAgent = TN.user && TN.user.role === 'agent';
+  let docs = []; let spot = ''; let shopForm = null;
+  const loadShop = async () => {
+    if (shopForm) return shopForm;
+    shopForm = await TN.api(`/api/dealer-applications/form${fixKey ? `?fix=${encodeURIComponent(fixKey)}` : ''}`);
+    form.elements.kind.innerHTML += shopForm.kinds.map((k) => `<option value="${esc(k)}">${esc(k)}</option>`).join('');
+    $('#services').innerHTML = shopForm.services.map((x) => `<label><input type="checkbox" data-service value="${x.id}"><span>${esc(x.name)}</span></label>`).join('');
+    return shopForm;
+  };
+  const syncJoin = () => {
+    const shop = isShop();
+    $('#title').textContent = shop ? 'Become a dealer shop' : 'Turn your network into income';
+    $('#lead').textContent = shop ? 'Sell our products in your shop and earn commission. Joining is free. We check every shop first.' : 'Become an agent and earn commission on every delivered order. The store reviews your application before you can sign in.';
+    $('#shopPart').hidden = $('#shopPart').disabled = !shop;
+    $('#rolePart').hidden = $('#rolePart').disabled = shop;
+    $('#work').hidden = shop;
+    $('#nameLabel').textContent = shop ? "Owner's name" : 'Full name';
+    $('#mailHint').textContent = shop ? 'We write to you here about your application.' : 'Your temporary password comes here after approval.';
+    form.elements.city.required = shop;
+    if (shop) loadShop().catch((ex) => fail($('#err'), ex));
+    syncLeaderUI();
+  };
   const syncLeaderUI = () => {
+    if (isShop()) {
+      $('#leaderBox').hidden = byAgent || Boolean(fixKey);
+      $('#leaderLabel').textContent = 'Agent code';
+      leader.placeholder = 'e.g. ST-SP-001';
+      if (!leader.value.trim()) $('#leaderHint').textContent = 'Did an agent tell you about us? Write their code here.';
+      return;
+    }
     const r = currentRole();
     const cfg = ROLE_UP[r];
     $('#leaderBox').hidden = !cfg;
@@ -104,8 +159,13 @@
     leader.placeholder = cfg.placeholder;
     if (!leader.value.trim()) $('#leaderHint').textContent = cfg.hint;
   };
-  form.addEventListener('change', (e) => { if (e.target.name === 'role') { syncLeaderUI(); if (leader.value.trim()) leader.dispatchEvent(new Event('input')); } });
-  const qp = new URLSearchParams(location.search);
+  form.addEventListener('change', (e) => { if (e.target.name === 'join') {
+      // Changing the language loads the page again, so the address remembers the choice.
+      const u = new URL(location.href); if (isShop()) u.searchParams.set('shop', '1'); else u.searchParams.delete('shop');
+      history.replaceState(null, '', u);
+      $('#err').hidden = true; syncJoin(); if (leader.value.trim()) leader.dispatchEvent(new Event('input')); } else if (e.target.name === 'role') { syncLeaderUI(); if (leader.value.trim()) leader.dispatchEvent(new Event('input')); } });
+  const qp = qs;
+  if (qp.get('shop') !== null || fixKey) form.elements.join.value = 'shop';
   const qRole = qp.get('role');
   if (qRole && ['1', '2', '3'].includes(qRole)) {
     const r = form.querySelector(`input[name="role"][value="${qRole}"]`);
@@ -120,11 +180,50 @@
   if (qCode) setTimeout(() => leader.dispatchEvent(new Event('input')), 50);
   leader.addEventListener('input', TN.debounce(async () => {
     const c = leader.value.trim();
-    const cfg = ROLE_UP[currentRole()] || ROLE_UP[3];
+    const cfg = isShop() ? { hint: 'Did an agent tell you about us? Write their code here.', prefix: 'Agent' } : ROLE_UP[currentRole()] || ROLE_UP[3];
     let text = cfg.hint;
     if (c) try { text = `${cfg.prefix}: ${(await TN.api(`/api/ref/${encodeURIComponent(c)}`)).name}`; } catch (ex) { text = ex.message; }
     if (leader.value.trim() === c) $('#leaderHint').textContent = text;
   }, 400));
+  $('#ownBox').hidden = !byAgent;
+  $('#spotBtn').onclick = () => {
+    const say = (t) => { $('#spotText').textContent = t; };
+    if (!navigator.geolocation) return say('Your browser cannot do this. You can leave it empty.');
+    say('Looking for your place...');
+    navigator.geolocation.getCurrentPosition((p) => { spot = `${p.coords.latitude.toFixed(5)},${p.coords.longitude.toFixed(5)}`; say('Place saved'); $('#spotBtn').textContent = 'Use a new place'; },
+      () => say('We could not get your place. You can leave it empty.'), { enableHighAccuracy: true, timeout: 15000 });
+  };
+  const docFile = $('#docFile');
+  docFile.addEventListener('change', async () => {
+    const files = [...docFile.files].slice(0, 2);
+    docFile.value = '';
+    if (!files.length) return;
+    try {
+      const read = [];
+      for (const f of files) read.push(await TN.readUpload(f, 1.5));
+      docs = read;
+      $('#docText').textContent = files.map((f) => f.name).join(', ');
+    } catch (ex) { TN.toast(ex.message, 'error'); }
+  });
+  if (fixKey) {
+    try {
+      const { fix } = await loadShop();
+      for (const k of ['shop', 'kind', 'reg_no', 'address', 'shop_phone', 'hours', 'name', 'phone', 'email', 'district', 'city']) form.elements[k].value = fix[k];
+      for (const k of ['name', 'phone', 'email']) form.elements[k].readOnly = true;
+      form.querySelectorAll('[data-service]').forEach((x) => { x.checked = fix.services.includes(Number(x.value)); });
+      spot = fix.spot;
+      if (spot) $('#spotText').textContent = 'Place saved';
+      $('#joinAs').hidden = true;
+      $('#joinAs').disabled = false;
+      sendBtn.hidden = true;
+      $('#agree').hidden = $('#robot').hidden = true;
+      form.elements.agree.checked = true;
+      $('#fixNote').innerHTML = `<div><b>What we need from you</b><p style="margin:4px 0 0">${esc(fix.reason)}</p></div>`;
+      $('#fixNote').hidden = false;
+      $('#submitBtn').textContent = 'Send the details';
+    } catch (ex) { form.hidden = true; $('#okText').textContent = ex.message; $('#success').hidden = false; }
+  }
+  syncJoin();
   let sentTo = '';
   let verifiedTo = '';
   let timer = 0;
@@ -199,7 +298,7 @@
     e.preventDefault();
     $('#err').hidden = $('#codeErr').hidden = true;
     if (!form.reportValidity()) return;
-    if (needCode && verifiedTo !== digits()) {
+    if (needCode && !fixKey && verifiedTo !== digits()) {
       fail($('#codeErr'), { message: sentTo ? 'Please verify the 6-digit SMS code first' : 'Press "Send code" and verify the code from the SMS' });
       (sentTo ? code : sendBtn).focus();
       return;
@@ -208,7 +307,13 @@
     const btn = $('#submitBtn');
     TN.setBusy(btn, true, 'Submitting...');
     try {
-      await TN.api('/api/auth/register', { method: 'POST', body: { ...Object.fromEntries(new FormData(form)), work_districts: [...form.querySelectorAll('[data-work]:checked')].map((x) => x.value), agree: true, robot: needCode ? undefined : robot.token() } });
+      if (isShop()) {
+        const services = [...form.querySelectorAll('[data-service]:checked')].map((x) => Number(x.value));
+        if (!services.length) throw new Error('Choose at least one product you want to sell');
+        const data = { ...Object.fromEntries(new FormData(form)), own: form.elements.own.checked, services, spot, docs, agree: true };
+        const r = await TN.api(fixKey ? '/api/dealer-applications/fix' : '/api/dealer-applications', { method: 'POST', body: { ...data, ...(fixKey ? { fix: fixKey } : { request_key: requestKey, robot: needCode ? undefined : robot.token() }) } });
+        $('#okText').textContent = `Your application ${r.application} is with us now. We check it and call you. Please keep this number.`;
+      } else await TN.api('/api/auth/register', { method: 'POST', body: { ...Object.fromEntries(new FormData(form)), work_districts: [...form.querySelectorAll('[data-work]:checked')].map((x) => x.value), agree: true, robot: needCode ? undefined : robot.token() } });
       form.reset();
       form.hidden = true;
       $('#success').hidden = false;

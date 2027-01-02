@@ -1667,7 +1667,7 @@ route('GET', '/api/admin/notifications', { role: 'admin' }, async ({ user }) => 
   ].sort((a, b) => String(b.t).localeCompare(String(a.t))).slice(0, 40);
   const commissions = (await db.prepare(toApproveSql(await getSettings())).get()).n;
   const no_cost = (await db.prepare(heldSql(await getSettings())).get()).n;
-  return { wait: { ...wait, leads: await leads.toCheck(), checks: await checks.count(), backup: await backupState(), errors: (await db.prepare(`SELECT COUNT(*) AS n FROM problems WHERE ${problems.OPEN}`).get()).n, unread, commissions, no_cost, low_keys: keysRunningOut(plans, counts).slice(0, 8) }, feed };
+  return { wait: { ...wait, leads: await leads.toCheck(), dealers: await dealers.toCheck(), checks: await checks.count(), backup: await backupState(), errors: (await db.prepare(`SELECT COUNT(*) AS n FROM problems WHERE ${problems.OPEN}`).get()).n, unread, commissions, no_cost, low_keys: keysRunningOut(plans, counts).slice(0, 8) }, feed };
 });
 
 route('GET', '/api/admin/overview', { role: 'admin' }, async ({ query }) => {
@@ -3511,6 +3511,10 @@ const leads = require('./src/leads')({ route, HttpError, bad, str, int, cleanDis
         + lines.map((x) => mail.p(`<b>${mail.esc(x)}</b>`)).join('') + mail.button(link, 'Open my customers')),
       text: `Hi ${a.name},\n\nThese customers are kept for you only until the day shown:\n${lines.join('\n')}\n\nFollow up now. If you are still talking after that day, the office decides if you get more time.\n\n${link}` });
   } });
+
+// ---------------------------------------------------------------- dealer shops (backend/src/dealers.js)
+const dealers = require('./src/dealers')({ route, HttpError, bad, str, int, cleanDistrict, cleanEmail: (v) => cleanEmail(v), localNow, normPhone, lkMobile, agreed, notRobot, throttle: checkRegistrationThrottle, clientIp,
+  smsOn: () => sms.smsStatus().configured, checkPhoneCode, saveFile: saveImageOrPdf, getAgentByCode, mail, storeName });
 
 // ---------------------------------------------------------------- admin: applicants
 // Everyone who waits for approval, with the step the office is at. Only an approval makes the account active, whatever the step.

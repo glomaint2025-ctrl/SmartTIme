@@ -491,6 +491,61 @@ const OWN_SAVE = 'ON CONFLICT (order_id) DO UPDATE SET own = excluded.own';
 const ADD_OWN = `ALTER TABLE order_checks ALTER COLUMN lead_id DROP NOT NULL;
 ALTER TABLE order_checks ADD COLUMN IF NOT EXISTS own TEXT NOT NULL DEFAULT '';
 ${OWN_SALE} AND x.status IN ('awaiting_payment','paid','in_progress','delivered') ${OWN_SAVE} WHERE order_checks.closed_at = ''`;
+// Dealer shops (backend/src/dealers.js): the business, its places, and what happened with each place. The numbers DL-001, BR-001 and DA-001 are made from the id.
+// fix_hash = the link the owner got to correct the application. request_key = one sent form makes one application, also when it is sent twice.
+const ADD_DEALERS = `CREATE TABLE IF NOT EXISTS dealers (
+  id SERIAL PRIMARY KEY,
+  name TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  reg_no TEXT NOT NULL DEFAULT '',
+  owner_name TEXT NOT NULL,
+  owner_phone TEXT NOT NULL,
+  owner_email TEXT NOT NULL,
+  owner_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at TEXT NOT NULL DEFAULT (${T})
+);
+CREATE TABLE IF NOT EXISTS dealer_branches (
+  id SERIAL PRIMARY KEY,
+  dealer_id INTEGER NOT NULL REFERENCES dealers(id) ON DELETE CASCADE,
+  public_code TEXT NOT NULL UNIQUE,
+  state TEXT NOT NULL DEFAULT 'submitted' CHECK (state IN ('submitted','review','needs_info','approved','rejected','active','suspended','closed')),
+  reason TEXT NOT NULL DEFAULT '',
+  district TEXT NOT NULL,
+  city TEXT NOT NULL,
+  address TEXT NOT NULL,
+  phone TEXT NOT NULL,
+  hours TEXT NOT NULL DEFAULT '',
+  services TEXT NOT NULL DEFAULT '[]',
+  spot TEXT NOT NULL DEFAULT '',
+  docs TEXT NOT NULL DEFAULT '[]',
+  manager_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  leader_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  agent_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  phone_ok INTEGER NOT NULL DEFAULT 0,
+  docs_ok INTEGER NOT NULL DEFAULT 0,
+  not_double INTEGER NOT NULL DEFAULT 0,
+  trained INTEGER NOT NULL DEFAULT 0,
+  request_key TEXT UNIQUE,
+  fix_hash TEXT NOT NULL DEFAULT '',
+  agreed_at TEXT NOT NULL DEFAULT '',
+  active_at TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT (${T})
+);
+CREATE INDEX IF NOT EXISTS idx_dealer_branches ON dealer_branches (state, district);
+CREATE TABLE IF NOT EXISTS dealer_notes (
+  id SERIAL PRIMARY KEY,
+  branch_id INTEGER NOT NULL REFERENCES dealer_branches(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL,
+  old_value TEXT NOT NULL DEFAULT '',
+  new_value TEXT NOT NULL DEFAULT '',
+  note TEXT NOT NULL DEFAULT '',
+  who TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT (${T})
+);
+CREATE INDEX IF NOT EXISTS idx_dealer_notes ON dealer_notes (branch_id, id);
+ALTER TABLE dealers ENABLE ROW LEVEL SECURITY;
+ALTER TABLE dealer_branches ENABLE ROW LEVEL SECURITY;
+ALTER TABLE dealer_notes ENABLE ROW LEVEL SECURITY`;
 // Customer leads (backend/src/leads.js): a business somebody talks to about one product. status is open, review (looks like another one), won or lost.
 // biz_key and phone_key are the name and the number in one form. Only one open lead for the same business, number and product.
 const ADD_LEADS = `CREATE TABLE IF NOT EXISTS leads (
@@ -852,6 +907,7 @@ ${ADD_OPEN};
 ${ADD_FINANCE};
 ${ADD_POLICIES};
 ${ADD_SETUP};
+${ADD_DEALERS};
 ${ADD_SECURITY}`;
 const TABLES = ['users', 'sessions', 'categories', 'products', 'plans', 'agent_overrides', 'orders', 'order_items', 'license_keys', 'payouts', 'settings', 'order_commissions', 'files', 'password_tokens', 'conversations', 'messages', 'message_reads', 'tries', 'audit_log', 'phone_codes', 'refunds', 'ledger', 'subs', 'materials', 'material_done'];
 // Every table of the shop, in the order they are made. Read from the schema itself, so a backup can't forget a new one.
@@ -995,6 +1051,7 @@ function init() {
         try { await query('SELECT home FROM materials LIMIT 1'); } catch (e) { if (e.code !== '42703') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_HOME}`); }
         try { await query('SELECT pay_by FROM orders LIMIT 1'); } catch (e) { if (e.code !== '42703') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_PAY_BY}`); }
         try { await query('SELECT setup FROM order_items LIMIT 1'); } catch (e) { if (e.code !== '42703') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_SETUP}`); }
+        try { await query('SELECT 1 FROM dealer_notes LIMIT 1'); } catch (e) { if (e.code !== '42P01') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_DEALERS}`); }
       }
     }
     if (!ready) {

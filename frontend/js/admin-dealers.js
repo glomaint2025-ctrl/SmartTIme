@@ -1,0 +1,215 @@
+/* Admin -> Dealer shops: applications, the checklist of each shop, and the shops that are switched on.
+   admin.js calls TN.dealers({ shell }) once and gets { view, open, panel }. open({ tab, district, id }) chooses what the page shows next.
+   panel() is the Dealer shops tab of the Overview. */
+(function () {
+  'use strict';
+  const { icon, esc, $, $$, api, toast } = TN;
+  const STATE = { submitted: ['New', 'info'], review: ['Checking', 'info'], needs_info: ['Waiting for details', 'warn'], approved: ['Approved', 'brand'], active: ['Active', 'ok'], suspended: ['Suspended', 'bad'], rejected: ['Rejected', ''], closed: ['Closed', ''] };
+  const TABS = [['new', 'Applications', ['submitted', 'review', 'needs_info', 'approved']], ['active', 'Active', ['active']], ['hold', 'Suspended', ['suspended']], ['over', 'Closed', ['rejected', 'closed']]];
+  const CHECKS = [['phone_ok', 'Mobile number checked', 'Call the owner'], ['docs_ok', 'Shop documents checked', 'Registration, address and photo'], ['not_double', 'Not a double of another shop', ''], ['trained', 'Training done', 'The owner knows the products']];
+  const pill = (s) => `<span class="badge ${STATE[s][1]}">${STATE[s][0]}</span>`;
+  const field = (label, html) => `<label class="field"><span>${label}</span>${html}</label>`;
+  const waPhone = (p) => { const d = String(p || '').replace(/\D/g, ''); return d.startsWith('0') ? `94${d.slice(1)}` : d; };
+  const tel = (p) => esc(String(p).replace(/[^\d+]/g, ''));
+  const opts = (rows, on, none) => `<option value="">${none}</option>${rows.map((x) => `<option value="${x.id}"${x.id === on ? ' selected' : ''}>${esc(x.name)} (${esc(x.code)})${x.district ? `, ${esc(x.district)}` : ''}</option>`).join('')}`;
+
+  const historyHtml = (rows) => `<ol class="ap-hist">${rows.map((r) => `<li><div>${r.kind === 'note' ? 'Note' : `${r.kind === 'state' ? '' : `${esc(r.kind)}: `}${r.old_value ? `${esc(r.old_value)} to ` : ''}<b>${esc(r.new_value)}</b>`}</div>${r.note ? `<p>${esc(r.note)}</p>` : ''}<small>${esc(r.who)}, ${TN.fmtDate(r.created_at, true)}</small></li>`).join('')}</ol>`;
+
+  TN.dealers = function ({ shell }) {
+    let next = null;
+    const open = (x) => { next = x; if (location.hash === '#dealers') dispatchEvent(new HashChangeEvent('hashchange')); else location.hash = 'dealers'; };
+
+    async function view(el) {
+      let data = await api('/api/admin/dealers');
+      const st = { tab: 'new', q: '', district: '', product: '', manager: '', sel: null, ...next };
+      next = null;
+      if (st.id) { const x = data.shops.find((s) => s.id === st.id); if (x) { st.sel = x.id; st.tab = TABS.find((t) => t[2].includes(x.state))[0]; } }
+      shell.actions(`<button type="button" class="btn sm ghost" id="dlLink">${icon('link', 'sm')}<span>Copy the sign-up link</span></button>`);
+      $('#dlLink').onclick = () => TN.copyText(`${location.origin}/register?shop=1`);
+      el.innerHTML = `<div id="dl"><div class="toolbar"><div class="pl-tabs" id="dlTabs" role="group" aria-label="Shops"></div>
+          <div class="input-group">${icon('search', 'sm')}<input class="input" id="dlQ" type="search" placeholder="Shop, owner, phone or number" aria-label="Search shops"></div>
+          <div class="dl-filters"><select class="select" data-f="district" aria-label="District"></select><select class="select" data-f="product" aria-label="Product"></select><select class="select" data-f="manager" aria-label="Manager"></select></div></div><div id="dlList"></div></div>`;
+      const root = $('#dl');
+      const match = (x) => (!st.district || x.district === st.district) && (!st.product || x.services.includes(Number(st.product))) && (!st.manager || (st.manager === 'none' ? !x.manager_id || x.manager_status !== 'active' : x.manager_id === Number(st.manager)))
+        && (!st.q || `${x.shop} ${x.owner_name} ${x.owner_phone} ${x.phone} ${x.city} ${x.district} ${x.dealer} ${x.branch} ${x.application} ${x.shop_code}`.toLowerCase().includes(st.q));
+      const choose = (k, all, rows) => { $(`[data-f="${k}"]`, root).innerHTML = [['', all], ...rows].map(([v, l]) => `<option value="${esc(v)}"${String(st[k]) === String(v) ? ' selected' : ''}>${esc(l)}</option>`).join(''); };
+      const people = (level) => { const x = cur(); const rows = level === 1 ? data.managers : data.leaders.filter((l) => l.parent_id === Number($('#dlMan').value)); const id = level === 1 ? x.manager_id : x.leader_id;
+        // Somebody who is not active any more is still shown as the one who was chosen.
+        return id && !rows.some((r) => r.id === id) && (level === 1 || x.manager_id === Number($('#dlMan').value)) ? [...rows, { id, name: `${level === 1 ? x.manager : x.leader}, not active`, code: level === 1 ? x.manager_code : x.leader_code }] : rows; };
+      const cur = () => data.shops.find((x) => x.id === st.sel);
+
+      function draw() {
+        const shops = data.shops.filter(match);
+        const states = TABS.find((t) => t[0] === st.tab)[2];
+        const list = shops.filter((x) => states.includes(x.state));
+        $('#dlTabs').innerHTML = TABS.map(([k, l, s]) => `<button type="button" data-tab="${k}" class="${st.tab === k ? 'on' : ''}" aria-pressed="${st.tab === k}">${l}<small>${shops.filter((x) => s.includes(x.state)).length}</small></button>`).join('');
+        choose('district', 'Any district', [...new Set(data.shops.map((x) => x.district))].sort().map((d) => [d, d]));
+        choose('product', 'Any product', data.products.map((p) => [p.id, p.name]));
+        choose('manager', 'Any manager', [['none', 'No active manager'], ...data.managers.map((m) => [m.id, m.name])]);
+        if (!list.length) {
+          st.sel = null; root.classList.remove('pl-open');
+          const any = data.shops.some((x) => states.includes(x.state));
+          $('#dlList').innerHTML = `<div class="empty card"><div class="ei">${icon('store', 'lg')}</div><b>${any ? 'Nothing found' : st.tab === 'new' ? 'No applications' : 'No shops here'}</b>${any ? 'Try removing a filter.' : st.tab === 'new' ? 'Shops that fill in the form on the sign-up page come here.' : ''}</div>`;
+          return;
+        }
+        if (!list.some((x) => x.id === st.sel)) { st.sel = list[0].id; root.classList.remove('pl-open'); }
+        $('#dlList').innerHTML = `<div class="pl-split"><div class="pl-list" role="group" aria-label="Shops">${list.map((x) => `<button type="button" class="pl-row" data-sel="${x.id}"><span class="w-ic">${icon('store', 'sm')}</span>
+            <span class="pl-row-t"><b>${esc(x.shop)}</b><small>${esc(x.city)}, ${esc(x.district)}</small>${x.state === 'active' && x.missing.length ? '<small class="ap-due">No active manager</small>' : ''}</span>${pill(x.state)}</button>`).join('')}</div><div class="pl-detail" id="dlDetail" tabindex="-1"></div></div>`;
+        detail();
+      }
+
+      let turn = 0;
+      async function detail() {
+        const x = cur(); const me = ++turn;
+        $$('#dlList [data-sel]').forEach((b) => { const on = Number(b.dataset.sel) === st.sel; b.classList.toggle('on', on); b.setAttribute('aria-current', String(on)); });
+        const fact = (k, v) => (v ? `<div><dt>${k}</dt><dd>${v}</dd></div>` : '');
+        const over = ['rejected', 'closed'].includes(x.state);
+        const others = data.shops.filter((y) => y.dealer_id === x.dealer_id && y.id !== x.id);
+        const ACT = { submitted: [['review', 'Start checking', 'brand'], ['needs_info', 'Ask for details', 'ghost'], ['rejected', 'Reject', 'ghost']], review: [['approved', 'Approve', 'brand'], ['needs_info', 'Ask for details', 'ghost'], ['rejected', 'Reject', 'ghost']],
+          needs_info: [['review', 'Check it again', 'ghost'], ['rejected', 'Reject', 'ghost']], approved: [['active', 'Switch on', 'brand'], ['rejected', 'Reject', 'ghost']], active: [['suspended', 'Suspend', 'ghost'], ['closed', 'Close', 'ghost']],
+          suspended: [['active', 'Switch on again', 'brand'], ['closed', 'Close', 'ghost']], rejected: [['review', 'Check it again', 'ghost']], closed: [] }[x.state];
+        const lock = (s) => s === 'active' && x.missing.length;
+        $('#dlDetail').innerHTML = `<button type="button" class="btn sm ghost pl-back" data-back>${icon('arrowLeft', 'sm')}All shops</button><div class="pl-body">
+          <div class="pl-top"><div><h2>${esc(x.shop)}</h2><p class="muted">${esc(x.city)}, ${esc(x.district)}</p></div>${pill(x.state)}</div>
+          <p class="dl-nums">${x.active_at ? `<span>Dealer <b>${x.dealer}</b></span><span>Branch <b>${x.branch}</b></span><span>Shop code <b>${esc(x.shop_code)}</b></span>` : `<span>Application <b>${x.application}</b></span>`}</p>
+          <div class="ap-reach"><a class="btn ghost" href="tel:${tel(x.owner_phone)}">${icon('phone', 'sm')}${esc(x.owner_phone)}</a><a class="btn ghost" href="https://wa.me/${esc(waPhone(x.owner_phone))}" target="_blank" rel="noopener">${icon('whatsapp', 'sm')}WhatsApp</a>
+            ${x.spot ? `<a class="btn ghost" href="https://www.google.com/maps?q=${esc(x.spot)}" target="_blank" rel="noopener">${icon('pin', 'sm')}Open the map</a>` : ''}</div>
+          ${x.reason ? `<p class="ds-warn">${icon('info', 'sm')}<span>${esc(x.reason)}</span></p>` : ''}
+          ${x.doubles.map((d) => `<button type="button" class="ds-warn" data-open="${d.id}">${icon('alert', 'sm')}<span>Looks like <b>${esc(d.shop)}</b> in ${esc(d.city)} (${STATE[d.state][0]}). Open it and compare.</span></button>`).join('')}
+          <dl class="ap-facts">${fact('Owner', `${esc(x.owner_name)}${x.owner_agent ? `, agent ${esc(x.owner_code)}` : ''}`)}${fact('Email', esc(x.owner_email))}${fact('Type of shop', esc(x.kind))}${fact('Registration number', esc(x.reg_no) || 'Not given')}
+            ${fact('Address', esc(x.address))}${fact('Shop phone', esc(x.phone))}${fact('Opening hours', esc(x.hours))}${fact('Brought by', x.agent ? `${esc(x.agent)} (${esc(x.agent_code)})` : '')}${fact('Applied', TN.fmtDate(x.created_at, true))}${fact('Active since', x.active_at ? TN.fmtDate(x.active_at) : '')}
+            ${fact('Papers and photos', x.docs.map((u, i) => `<a href="${esc(u)}" target="_blank" rel="noopener">File ${i + 1}${TN.isPdf(u) ? ' (PDF)' : ''}</a>`).join(', ') || 'None')}</dl>
+          ${over ? '' : `<form id="dlForm"><fieldset class="dl-checks"><legend>Checklist</legend>${CHECKS.filter(([k]) => k !== 'not_double' || x.doubles.length || x.not_double).map(([k, l, h]) => `<label class="check-row"><input type="checkbox" name="${k}"${x[k] ? ' checked' : ''}><span><b>${l}</b>${h ? `<small>${h}</small>` : ''}</span></label>`).join('')}</fieldset>
+            <div class="grid-2">${field('Business Development Manager', `<select class="select" name="manager_id" id="dlMan"></select>`)}${field('Team Leader (optional)', `<select class="select" name="leader_id" id="dlLead"></select>`)}</div>
+            <fieldset class="dl-prods"><legend>Products they may sell</legend><div class="work-list">${data.products.filter((p) => p.active || x.services.includes(p.id)).map((p) => `<label><input type="checkbox" data-service value="${p.id}"${x.services.includes(p.id) ? ' checked' : ''}><span>${esc(p.name)}</span></label>`).join('')}</div></fieldset>
+            ${field('Note', '<textarea class="textarea" name="note" rows="2" maxlength="1000" placeholder="What did you talk about?"></textarea>')}
+            <div class="form-error" id="dlErr" hidden></div><div class="pl-actions"><button class="btn ${x.state === 'approved' && x.missing.length ? 'brand' : 'ghost'}" id="dlSave">Save</button></div></form>`}
+          ${ACT.length ? `<div class="dl-do"><h3>Next step</h3>${x.state === 'approved' && x.missing.length ? `<p class="muted">Before you can switch it on: ${esc(x.missing.join(', '))}.</p>` : x.state === 'approved' ? '<p class="muted">Everything is ready.</p>' : x.state === 'needs_info' ? '<p class="muted">The owner has a link to send the details.</p>' : ''}
+            <div class="pl-actions">${ACT.map(([s, l, c]) => `<button type="button" class="btn ${lock(s) ? 'ghost' : c}" data-state="${s}"${lock(s) ? ' disabled' : ''}>${lock(s) ? icon('lock', 'sm') : ''}${l}</button>`).join('')}</div></div>` : ''}
+          <div class="dl-do"><div class="dl-head"><h3>Branches</h3>${['approved', 'active'].includes(x.state) ? `<button type="button" class="btn sm ghost" data-branch>${icon('plus', 'sm')}Add a branch</button>` : ''}</div>
+            ${others.length ? `<div class="exec-att">${others.map((y) => `<a href="#dealers" data-open="${y.id}">${icon('store', 'sm')}<span class="lbl">${esc(y.city)}, ${esc(y.district)}</span>${pill(y.state)}</a>`).join('')}</div>` : '<p class="muted small" style="margin:0">This dealer has one shop.</p>'}</div>
+          <h3 class="ap-h">History</h3><div id="dlHist"><div class="skel" style="height:60px;border-radius:12px"></div></div></div>`;
+        if (!over) {
+          const man = $('#dlMan'); const lead = $('#dlLead');
+          man.innerHTML = opts(people(1), x.manager_id, 'Choose a manager');
+          const leads = () => { const rows = people(2); lead.innerHTML = opts(rows, x.leader_id, rows.length ? 'No Team Leader' : 'No Team Leader in this team'); };
+          man.addEventListener('change', leads);
+          leads();
+        }
+        try { const rows = await api(`/api/admin/dealers/${x.id}/history`); if (me === turn && $('#dlHist')) $('#dlHist').innerHTML = historyHtml(rows); }
+        catch (ex) { if (me === turn && $('#dlHist')) $('#dlHist').innerHTML = `<p class="form-error">${esc(ex.message)}</p>`; }
+      }
+      // Stay on the same shop, also when it is in another tab now.
+      const load = async (id = st.sel) => {
+        const wasOpen = root.classList.contains('pl-open');
+        data = await api('/api/admin/dealers');
+        const x = data.shops.find((s) => s.id === id);
+        if (x) { st.sel = id; st.tab = TABS.find((t) => t[2].includes(x.state))[0]; if (!match(x)) { st.q = $('#dlQ').value = ''; st.district = st.product = st.manager = ''; } }
+        if (!$('#dlList')) return;
+        draw();
+        root.classList.toggle('pl-open', wasOpen);
+        shell.refreshBell();
+      };
+      const show = (id) => { const x = data.shops.find((s) => s.id === id); st.tab = TABS.find((t) => t[2].includes(x.state))[0]; if (!match(x)) { st.q = $('#dlQ').value = ''; st.district = st.product = st.manager = ''; } st.sel = id; const o = root.classList.contains('pl-open'); draw(); root.classList.toggle('pl-open', o); scrollTo(0, 0); };
+      // Ticks that are not saved yet would be lost with a step, so they are saved first.
+      const values = (f) => ({ ...Object.fromEntries(CHECKS.filter(([k]) => f.elements[k]).map(([k]) => [k, f.elements[k].checked])), manager_id: f.manager_id.value || null, leader_id: f.leader_id.value || null,
+        services: $$('[data-service]:checked', f).map((c) => Number(c.value)), note: f.note.value });
+      const dirty = (f) => { const x = cur(); const v = values(f); return v.note.trim() || CHECKS.some(([k]) => v[k] !== undefined && v[k] !== Boolean(x[k])) || Number(v.manager_id || 0) !== (x.manager_id || 0) || Number(v.leader_id || 0) !== (x.leader_id || 0) || [...v.services].sort().join() !== [...x.services].sort().join(); };
+      const saveForm = () => api(`/api/admin/dealers/${st.sel}`, { method: 'PUT', body: values($('#dlForm')) });
+
+      async function step(to) {
+        const x = cur();
+        const ASK = { needs_info: ['Ask for details', `${x.owner_name} gets an email with this text and a link to correct the form.`, 'What is missing?', 'Send'], rejected: ['Reject this shop', `${x.owner_name} gets an email with the reason.`, 'Reason', 'Reject'],
+          suspended: ['Suspend this shop', 'It stays in the list, and you can switch it on again.', 'Reason', 'Suspend'], closed: ['Close this shop', 'A closed shop cannot be switched on again. The owner would have to apply again.', 'Reason', 'Close'] }[to];
+        const send = async (reason) => {
+          const f = $('#dlForm');
+          if (f && dirty(f)) await saveForm();
+          const r = await api(`/api/admin/dealers/${x.id}/state`, { method: 'POST', body: { state: to, reason } });
+          toast(r.email_error ? `Saved, but the email did not go out: ${r.email_error}` : r.emailed ? `${STATE[to][0]}. The owner got an email.` : STATE[to][0], r.email_error ? 'error' : undefined);
+        };
+        if (!ASK) { try { await send(''); } catch (ex) { toast(ex.message, 'error'); } return void await load(); }
+        const m = TN.modal({ title: ASK[0], body: `<form id="dlWhy" class="form-grid"><p style="margin:0">${esc(ASK[1])}</p>${field(ASK[2], '<textarea class="textarea" name="reason" rows="3" maxlength="500" required></textarea>')}<div class="form-error" hidden></div></form>`,
+          foot: `<button type="button" class="btn ghost" data-close>Cancel</button><button type="submit" form="dlWhy" class="btn ${to === 'needs_info' ? 'primary' : 'danger'}" id="dlWhyOk">${ASK[3]}</button>` });
+        $('#dlWhy', m.el).addEventListener('submit', async (e) => {
+          e.preventDefault();
+          const btn = $('#dlWhyOk', m.el); const err = $('.form-error', m.el); err.hidden = true;
+          TN.setBusy(btn, true, 'Saving');
+          try { await send(e.target.reason.value); m.close(); await load(); } catch (ex) { err.textContent = ex.message; err.hidden = false; TN.setBusy(btn, false); }
+        });
+      }
+
+      function addBranch() {
+        const x = cur();
+        const m = TN.modal({ title: `New branch of ${x.shop}`, body: `<form id="dlBr" class="form-grid"><p style="margin:0">It is checked like a new shop, and gets its own shop code.</p>
+            <div class="grid-2">${field('District', `<select class="select" name="district" required><option value="">Choose district</option>${TN.DISTRICTS.map((d) => `<option>${esc(d)}</option>`).join('')}</select>`)}${field('City / town', '<input class="input" name="city" maxlength="60" required>')}</div>
+            ${field('Address', '<input class="input" name="address" maxlength="200" required>')}<div class="grid-2">${field('Shop phone', '<input class="input" name="shop_phone" type="tel" maxlength="20" required>')}${field('Opening hours (optional)', '<input class="input" name="hours" maxlength="120">')}</div><div class="form-error" hidden></div></form>`,
+          foot: '<button type="button" class="btn ghost" data-close>Cancel</button><button type="submit" form="dlBr" class="btn primary" id="dlBrOk">Add branch</button>' });
+        $('#dlBr', m.el).addEventListener('submit', async (e) => {
+          e.preventDefault();
+          const btn = $('#dlBrOk', m.el); const err = $('.form-error', m.el); err.hidden = true;
+          TN.setBusy(btn, true, 'Adding');
+          try { const { id } = await api(`/api/admin/dealers/${x.id}/branches`, { method: 'POST', body: { ...Object.fromEntries(new FormData(e.target)), services: x.services } }); m.close(); toast('Branch added'); await load(id); }
+          catch (ex) { err.textContent = ex.message; err.hidden = false; TN.setBusy(btn, false); }
+        });
+      }
+
+      root.addEventListener('click', async (e) => {
+        const b = e.target.closest('button, a[data-open]');
+        if (!b) return;
+        if (b.dataset.tab) { st.tab = b.dataset.tab; st.sel = null; draw(); } else if (b.dataset.sel) {
+          st.sel = Number(b.dataset.sel); detail();
+          if (innerWidth < 900) { root.classList.add('pl-open'); scrollTo(0, 0); $('#dlDetail').focus({ preventScroll: true }); }
+        } else if (b.dataset.back !== undefined) root.classList.remove('pl-open');
+        else if (b.dataset.open) { e.preventDefault(); show(Number(b.dataset.open)); } else if (b.dataset.branch !== undefined) addBranch();
+        else if (b.dataset.state) { b.disabled = true; try { await step(b.dataset.state); } finally { b.disabled = false; } }
+      });
+      root.addEventListener('submit', async (e) => {
+        if (e.target.id !== 'dlForm') return;
+        e.preventDefault();
+        const err = $('#dlErr'); err.hidden = true; TN.setBusy($('#dlSave'), true, 'Saving');
+        try { await saveForm(); toast('Saved'); await load(); } catch (ex) { err.textContent = ex.message; err.hidden = false; TN.setBusy($('#dlSave'), false); }
+      });
+      root.addEventListener('change', (e) => { if (e.target.dataset.f) { st[e.target.dataset.f] = e.target.value; draw(); } });
+      $('#dlQ').addEventListener('input', TN.debounce((e) => { st.q = e.target.value.trim().toLowerCase(); draw(); }, 200));
+      draw();
+      if (st.id && innerWidth < 900 && st.sel === st.id) root.classList.add('pl-open');
+    }
+
+    // ---------- Overview -> Dealer shops ----------
+    const LEVELS = [['c-hi', '51 or more', (n) => n > 50], ['c-mid', '21 to 50', (n) => n > 20], ['c-low', '1 to 20', (n) => n > 0]];
+    async function panel(box) {
+      const { shops } = await api('/api/admin/dealers');
+      if (!box.isConnected) return;
+      const count = (s) => shops.filter((x) => s.includes(x.state)).length;
+      const active = shops.filter((x) => x.state === 'active');
+      const asked = new Set(shops.filter((x) => TABS[0][2].includes(x.state)).map((x) => x.district));
+      const by = new Map(); for (const x of active) by.set(x.district, (by.get(x.district) || 0) + 1);
+      const rows = [...by].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+      const M = TN.DISTRICT_MAP;
+      const cls = (d) => (LEVELS.find((l) => l[2](by.get(d) || 0)) || [asked.has(d) ? 'c-ask' : 'c-zero'])[0];
+      const say = (d) => `${d}: ${by.get(d) || 0} active ${by.get(d) === 1 ? 'branch' : 'branches'}${asked.has(d) ? ', applications waiting' : ''}`;
+      const todo = [['New applications', count(['submitted', 'review']), 'new', 'c-red'], ['Waiting for details', count(['needs_info']), 'new', 'c-amber'], ['Approved, not switched on', count(['approved']), 'new', 'c-blue'], ['Active without a manager', active.filter((x) => !x.manager_id || x.manager_status !== 'active').length, 'active', 'c-red'], ['Suspended', count(['suspended']), 'hold', 'c-amber']].filter((x) => x[1]);
+      const stat = (ic, tone, n, l) => `<div class="exec-mstat"><span class="exec-kpi-ic ${tone}">${icon(ic, 'sm')}</span><div><b>${n}</b><small>${l}</small></div></div>`;
+      box.innerHTML = `<div class="exec-grid"><section class="exec-card"><div class="exec-card-head"><h3>Dealer coverage</h3><div class="seg" role="group" aria-label="Show as"><button type="button" data-as="map">Map</button><button type="button" data-as="list">List</button></div></div>
+          <div class="exec-map-body"><div id="dpShow"></div><div class="exec-map-stats">${stat('store', 't-blue', new Set(active.map((x) => x.dealer_id)).size, 'Active dealers')}${stat('grid', 't-teal', active.length, 'Active branches')}${stat('pin', 't-amber', `${by.size} / 25`, 'Districts')}</div></div>
+          <div class="exec-legend">${LEVELS.map(([c, l]) => `<span><i class="${c}"></i>${l}</span>`).join('')}<span><i class="c-ask"></i>Only applications</span><span><i class="c-zero"></i>None</span></div></section>
+        <div class="exec-col"><section class="exec-card"><div class="exec-card-head"><h3>Needs attention</h3></div>${todo.length ? `<div class="exec-att">${todo.map(([l, n, tab, c]) => `<a href="#dealers" data-tab="${tab}">${icon('store', 'sm')}<span class="lbl">${l}</span><span class="cnt ${c}">${n}</span></a>`).join('')}</div>` : `<div class="ov-empty" style="padding:20px 10px">${icon('check', 'lg')}<b>All caught up</b>No shop is waiting.</div>`}</section>
+          <section class="exec-card"><div class="exec-card-head"><h3>Newest shops</h3><a href="#dealers" data-tab="active" class="link-arrow">View all ${icon('arrowRight', 'sm')}</a></div>${shops.length ? `<div class="exec-att">${shops.slice(0, 5).map((x) => `<a href="#dealers" data-id="${x.id}">${icon('store', 'sm')}<span class="lbl">${esc(x.shop)}<small>${esc(x.city)}, ${esc(x.district)}</small></span>${pill(x.state)}</a>`).join('')}</div>` : `<div class="ov-empty">${icon('store', 'lg')}<b>No dealer shops yet</b>Shops join at ${esc(location.host)}/register</div>`}</section></div></div>`;
+      const as = (k) => {
+        TN.store.set('dealerAs', k);
+        $$('[data-as]', box).forEach((b) => { b.classList.toggle('on', b.dataset.as === k); b.setAttribute('aria-pressed', String(b.dataset.as === k)); });
+        $('#dpShow').innerHTML = k === 'map' ? `<svg class="exec-map-svg" viewBox="${M.box}" role="img" aria-label="Dealer shops in the districts of Sri Lanka">${Object.entries(M.paths).map(([d, p]) => `<path d="${p}" class="${cls(d)}" data-d="${esc(d)}"><title>${esc(say(d))}</title></path>`).join('')}</svg>`
+          : rows.length ? `<div class="dl-bars">${rows.map(([d, n]) => `<button type="button" data-d="${esc(d)}"><span>${esc(d)}</span><i style="--w:${Math.round((n / rows[0][1]) * 100)}%"></i><b>${n}</b></button>`).join('')}</div>` : '<p class="muted">No active shops yet.</p>';
+      };
+      box.onclick = (e) => {
+        const a = e.target.closest('[data-as], [data-d], [data-tab], [data-id]');
+        if (!a) return;
+        if (a.dataset.as) return as(a.dataset.as);
+        e.preventDefault();
+        open(a.dataset.d ? { tab: by.has(a.dataset.d) ? 'active' : 'new', district: a.dataset.d } : a.dataset.id ? { id: Number(a.dataset.id) } : { tab: a.dataset.tab });
+      };
+      as(TN.store.get('dealerAs', 'map') === 'list' ? 'list' : 'map');
+    }
+    return { view, open, panel };
+  };
+})();

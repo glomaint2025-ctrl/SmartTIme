@@ -39,6 +39,7 @@
     shell.setBadge('agents', w.agents);
     shell.setBadge('renewals', w.renewals);
     shell.setBadge('leads', w.leads);
+    shell.setBadge('dealers', w.dealers);
     shell.setBadge('messages', w.unread);
     shell.setBadge('errors', w.errors);
     const many = (n, one, more) => `${n} ${n === 1 ? one : more}`;
@@ -48,6 +49,7 @@
     if (w.renewals) todo.push({ icon: 'refresh', tone: 'warn', label: `${many(w.renewals, 'plan', 'plans')} to be paid again`, sub: 'The next payment is due', href: '#renewals' });
     if (w.agents) todo.push({ icon: 'users', tone: 'brand', label: `${many(w.agents, 'agent', 'agents')} to approve`, sub: 'New sign-ups waiting', href: '#applicants' });
     if (w.calls) todo.push({ icon: 'phone', tone: 'warn', label: `Call ${many(w.calls, 'applicant', 'applicants')}`, sub: 'The day of the next call is here', href: '#applicants' });
+    if (w.dealers) todo.push({ icon: 'store', tone: 'brand', label: `${many(w.dealers, 'dealer shop', 'dealer shops')} to check`, sub: 'New, or without an active manager', href: '#dealers' });
     if (w.leads) todo.push({ icon: 'briefcase', tone: 'warn', label: `${many(w.leads, 'customer lead', 'customer leads')} to check`, sub: 'The days are over, or an agent asks', href: '#leads' });
     if (w.checks) todo.push({ icon: 'briefcase', tone: 'warn', label: `Decide who gets the commission of ${many(w.checks, 'order', 'orders')}`, sub: 'Lead of another agent, or an own order', href: '#payouts', go: () => { payTab = 'check'; if (location.hash === '#payouts') shell.refresh(); else location.hash = 'payouts'; } });
     if (w.no_cost) todo.push({ icon: 'alert', tone: 'warn', label: `Add your cost: commission of ${many(w.no_cost, 'order', 'orders')} waits`, sub: 'It cannot be approved without the cost', href: '#payouts' });
@@ -78,7 +80,7 @@
       { key: 'payouts', label: 'Payouts', icon: 'wallet', title: 'Commission and payouts' },
       { key: 'account', label: 'My account', icon: 'shield' },
     ] : [
-      { key: 'overview', label: 'Overview', icon: 'home', title: 'Network overview' },
+      { key: 'overview', label: 'Overview', icon: 'home' },
       { key: 'districts', label: 'Districts', icon: 'pin', title: 'District network' },
       { label: 'Orders', icon: 'receipt', tabs: [
         { key: 'orders', label: 'Orders', icon: 'receipt' },
@@ -92,6 +94,7 @@
         { key: 'agents', label: 'Agents', icon: 'users' },
         { key: 'applicants', label: 'Applicants', icon: 'clock' },
         { key: 'training', label: 'Training', icon: 'book', title: 'Training and marketing' }] },
+      { key: 'dealers', label: 'Dealer shops', icon: 'store' },
       { key: 'messages', label: 'Messages', icon: 'chat' },
       { label: 'Money', icon: 'wallet', tabs: [
         { key: 'payouts', label: 'Payouts', icon: 'wallet', title: 'Commission and payouts' },
@@ -104,7 +107,7 @@
         { key: 'errors', label: 'Errors', icon: 'alert' },
         ...(isTest ? [{ key: 'test', label: 'Test data', icon: 'refresh' }] : [])] },
     ],
-    onRoute: (key, view) => ({ account, overview, approvals: orders, orders, renewals, products, agents, messages: messagesView, payouts, categories, settings: settingsView, security: (el) => security.view(el), districts: (el) => districts.view(el), applicants: (el) => applicants.view(el), leads: (el) => leads.view(el), reports: (el) => reports.view(el), discounts: (el) => discounts.view(el), backup: (el) => backup.view(el), errors: (el) => errors.view(el), test: (el) => testData.view(el), training: (el) => training.view(el), connections: (el) => connections.view(el) }[key](view)),
+    onRoute: (key, view) => ({ account, overview, approvals: orders, orders, renewals, products, agents, messages: messagesView, payouts, categories, settings: settingsView, security: (el) => security.view(el), districts: (el) => districts.view(el), applicants: (el) => applicants.view(el), dealers: (el) => dealers.view(el), leads: (el) => leads.view(el), reports: (el) => reports.view(el), discounts: (el) => discounts.view(el), backup: (el) => backup.view(el), errors: (el) => errors.view(el), test: (el) => testData.view(el), training: (el) => training.view(el), connections: (el) => connections.view(el) }[key](view)),
   });
 
   async function refreshBadges(range) {
@@ -122,6 +125,8 @@
   const districts = TN.districts({ shell, dateSpan: (...a) => dateSpan(...a), datePresets: () => DATE_PRESETS, openAgent: (code) => goSearch('agents', code), approve: (...a) => approveAgent(...a) });
   // The Applicants page (steps, notes and next calls) is in admin-applicants.js.
   const applicants = TN.applicants({ shell, approve: (...a) => approveAgent(...a), reject: (...a) => rejectAgent(...a) });
+  // The Dealer shops page is in admin-dealers.js.
+  const dealers = TN.dealers({ shell });
   // The Leads page (customers agents are talking to, and meetings) is in leads.js.
   const leads = TN.leads.office({ shell });
   // The Reports page is in admin-reports.js.
@@ -324,6 +329,8 @@
   }
   const RANGES = [['7', 'Last 7 days'], ['30', 'Last 30 days'], ['90', 'Last 90 days'], ['month', 'This month'], ['all', 'All time']];
 
+  const OV_TABS = [['team', 'Team'], ['districts', 'Districts'], ['sales', 'Sales'], ['dealers', 'Dealer shops']];
+
   async function overview(view) {
     shell.actions(`<button class="btn sm brand" data-new-product>${icon('plus', 'sm')}<span class="desktop-only">Add product</span></button>`);
     const range = TN.store.get('ovRange', 'month');
@@ -410,7 +417,17 @@
         ${execKpi('#orders', 'chart', 't-blue', 'Confirmed sales', money(d.kpis.revenue.value))}
         ${execKpi('#payouts', 'wallet', 't-amber', 'Commissions payable', money(o.commission_owed))}
       </div>
-      <div class="exec-grid">
+      <div class="sec-tabs exec-tabs" role="tablist" aria-label="Overview">${OV_TABS.map(([k, l]) => `<button type="button" role="tab" id="ovTab-${k}" data-tab="${k}" aria-controls="ovPanel">${l}</button>`).join('')}</div>
+      <div id="ovPanel" role="tabpanel"></div>`;
+    const card = (title, side, body) => `<section class="exec-card"><div class="exec-card-head"><h3>${title}</h3>${side}</div>${body}</section>`;
+    const more = (href, label) => `<a href="${href}" class="link-arrow">${label} ${icon('arrowRight', 'sm')}</a>`;
+    const attention = card('Needs attention', `<span class="small muted">${att.length ? `${att.length} item${att.length === 1 ? '' : 's'}` : 'All clear'}</span>`, attHtml);
+    const recent = card('Recent orders', more('#orders', 'View all'), recentHtml);
+    const top = [...dByName.values()].filter((x) => x.active).sort((a, b) => b.active - a.active || a.name.localeCompare(b.name)).slice(0, 5);
+    const topHtml = top.length ? `<div class="exec-att">${top.map((x) => `<a href="#districts">${icon('pin', 'sm')}<span class="lbl">${esc(x.name)}<small>${esc((x.manager || []).map((m) => m.name).join(', ')) || 'No manager lives here'}</small></span><span class="cnt c-blue">${x.active}</span></a>`).join('')}</div>`
+      : `<div class="ov-empty">${icon('pin', 'lg')}<b>No active people yet</b></div>`;
+    const PANELS = {
+      districts: () => `<div class="exec-grid">
         <section class="exec-card">
           <div class="exec-card-head"><h3>District coverage</h3><a href="#districts" class="link-arrow">Full map ${icon('arrowRight', 'sm')}</a></div>
           <div class="exec-map-body">
@@ -429,29 +446,44 @@
             <span><i style="background:#cbd5e1"></i>No agents</span>
           </div>
         </section>
-        <div class="exec-col">
-          <section class="exec-card">
-            <div class="exec-card-head"><h3>Sales overview</h3><span class="exec-pill-total">${money(d.kpis.revenue.value)}</span></div>
-            ${barsHtml}
-          </section>
-          <section class="exec-card">
-            <div class="exec-card-head"><h3>Needs attention</h3><span class="small muted">${att.length ? `${att.length} item${att.length === 1 ? '' : 's'}` : 'All clear'}</span></div>
-            ${attHtml}
-          </section>
-        </div>
-      </div>
-      <section class="exec-card" style="margin-bottom:16px">
-        <div class="exec-card-head"><h3>Recent orders</h3><a href="#orders" class="link-arrow">View all ${icon('arrowRight', 'sm')}</a></div>
-        ${recentHtml}
-      </section>
-      <div class="exec-grid">
-        <section class="exec-card"><div class="exec-card-head"><h3>Top products</h3><a href="#products" class="link-arrow">View all ${icon('arrowRight', 'sm')}</a></div>${topProductsHtml}</section>
-        <section class="exec-card"><div class="exec-card-head"><h3>Team performance</h3><a href="#agents" class="link-arrow">All agents ${icon('arrowRight', 'sm')}</a></div>${teamHtml}</section>
-      </div>`;
+        <div class="exec-col">${card('Top districts', '<span class="small muted">Active people</span>', topHtml)}${attention}</div>
+      </div>${recent}`,
+      team: () => `<div class="exec-grid wide-l">${card('Team performance', more('#agents', 'All agents'), teamHtml)}<div class="exec-col">${attention}</div></div>`,
+      dealers: () => '<div class="skel" style="height:420px;border-radius:16px"></div>',
+      sales: () => `<div class="exec-grid"><div class="exec-col">${card('Sales in the last 6 months', `<span class="exec-pill-total">${esc(d.label[0].toUpperCase() + d.label.slice(1))}: ${money(d.kpis.revenue.value)}</span>`, barsHtml)}${attention}</div>
+        <div class="exec-col">${card('Top products', more('#products', 'View all'), topProductsHtml)}</div></div>${recent}`,
+    };
+    const tabs = $$('.exec-tabs button', view);
+    const openTab = (key) => {
+      TN.store.set('ovTab', key);
+      tabs.forEach((b) => { const on = b.dataset.tab === key; b.setAttribute('aria-selected', String(on)); b.tabIndex = on ? 0 : -1; });
+      const panel = $('#ovPanel');
+      panel.setAttribute('aria-labelledby', `ovTab-${key}`);
+      panel.onclick = null;
+      panel.innerHTML = PANELS[key]();
+      if (key === 'dealers') {
+        const box = document.createElement('div');
+        panel.replaceChildren(box);
+        box.innerHTML = PANELS.dealers();
+        dealers.panel(box).catch((ex) => { box.innerHTML = `<p class="form-error">${esc(ex.message)}</p>`; });
+        return;
+      }
+      panel.querySelectorAll('[data-go-order]').forEach((r) => r.addEventListener('click', () => goSearch('orders', r.dataset.goOrder)));
+      panel.querySelectorAll('[data-go-agent]').forEach((r) => r.addEventListener('click', () => goSearch('agents', r.dataset.goAgent)));
+      panel.querySelectorAll('[data-go-dist]').forEach((p) => p.addEventListener('click', () => { location.hash = 'districts'; }));
+    };
+    tabs.forEach((b, i) => {
+      b.addEventListener('click', () => openTab(b.dataset.tab));
+      b.addEventListener('keydown', (e) => {
+        const step = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
+        if (!step) return;
+        e.preventDefault();
+        const to = tabs[(i + step + tabs.length) % tabs.length];
+        openTab(to.dataset.tab); to.focus();
+      });
+    });
+    openTab(PANELS[TN.store.get('ovTab', '')] ? TN.store.get('ovTab', '') : 'districts');
     $('#ovRange').addEventListener('change', (e) => { TN.store.set('ovRange', e.target.value); overview(view); });
-    view.querySelectorAll('[data-go-order]').forEach((r) => r.addEventListener('click', () => goSearch('orders', r.dataset.goOrder)));
-    view.querySelectorAll('[data-go-agent]').forEach((r) => r.addEventListener('click', () => goSearch('agents', r.dataset.goAgent)));
-    view.querySelectorAll('[data-go-dist]').forEach((p) => p.addEventListener('click', () => { location.hash = 'districts'; }));
   }
 
   // ============================================================ ORDERS
