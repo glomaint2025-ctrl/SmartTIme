@@ -101,9 +101,8 @@
   const picture = (src) => new Promise((ok) => { const i = new Image(); i.onload = () => ok(i); i.onerror = () => ok(null); i.src = src; });
   const FONT = '"Noto Sans Sinhala", "Noto Sans Tamil", Arial, sans-serif';
 
-  // A5, 148 x 210 mm at 300 dots an inch: the store on top, the products of this shop, and the QR with the name of the shop.
-  async function a5(shop) {
-    const W = 1748; const H = 2480; const P = 130;
+  // A page to draw on, W x H dots, with boxes and text in the letters of the store.
+  async function sheet(W, H) {
     const cv = Object.assign(document.createElement('canvas'), { width: W, height: H }); const g = cv.getContext('2d');
     const box = (c, x, y, w, h, r = 0) => { g.fillStyle = c; g.beginPath(); g.roundRect(x, y, w, h, r); g.fill(); };
     // Text that is too wide gets smaller, and after that is cut.
@@ -113,7 +112,37 @@
       let out = t; while (out.length > 3 && g.measureText(out).width > max) out = `${out.slice(0, -4)}...`;
       g.fillText(out, x, y);
     };
-    await Promise.all([700, 600].map((w) => document.fonts.load(`${w} 60px Montserrat`).catch(() => {})));
+    // Longer text on more lines. Gives back where the next line starts.
+    const lines = (t, x, y, size, color, max, weight = 500, step = 1.5) => {
+      g.fillStyle = color; g.font = `${weight} ${size}px Montserrat, ${FONT}`;
+      for (const part of String(t).split('\n')) {
+        let row = '';
+        for (const w of part.split(' ')) { if (row && g.measureText(`${row} ${w}`).width > max) { g.fillText(row, x, y); y += size * step; row = w; } else row = row ? `${row} ${w}` : w; }
+        g.fillText(row, x, y); y += size * step;
+      }
+      return y;
+    };
+    await Promise.all([700, 600, 500].map((w) => document.fonts.load(`${w} 60px Montserrat`).catch(() => {})));
+    return { cv, g, box, text, lines };
+  }
+
+  // The name of a shop is never cut. A long one gets smaller, and a very long one goes on two lines of "two" times the size (0 = always one line).
+  function shopName(g, t, x, y, size, max, two = 0.45) {
+    const wide = (row) => { g.font = `700 ${size}px Montserrat, ${FONT}`; return g.measureText(row).width; };
+    let rows = [t];
+    if (two && wide(t) > max * 1.6 && t.includes(' ')) {
+      const words = t.split(' '); let best = Infinity;
+      for (let i = 1; i < words.length; i++) { const pair = [words.slice(0, i).join(' '), words.slice(i).join(' ')]; const w = Math.max(...pair.map(wide)); if (w < best) { best = w; rows = pair; } }
+      size *= two;
+    }
+    size = Math.floor(size * Math.min(1, max / Math.max(...rows.map(wide)))); wide('');
+    rows.forEach((row, i) => g.fillText(row, x, y - (rows.length - 1 - i) * size * 1.12));
+  }
+
+  // A5, 148 x 210 mm at 300 dots an inch: the store on top, the products of this shop, and the QR with the name of the shop.
+  async function a5(shop) {
+    const W = 1748; const H = 2480; const P = 130;
+    const { cv, g, box, text } = await sheet(W, H);
     const mark = await picture('/img/smarttime-mark-light.svg');
     const foot = 1700;
     box('#fff', 0, 0, W, H); box(INK, 0, 0, W, 430); box('#e6b04b', 0, 430, W, 14);
@@ -134,7 +163,7 @@
     const w = W - 2 * P - q - 80;
     text('AUTHORIZED DEALER', P, foot + 130, 46, '#e6b04b', w);
     text('Scan to visit', P, foot + 260, 88, '#fff', w); text('SmartTime', P, foot + 365, 88, '#fff', w);
-    text(shop.shop, P, foot + 500, 58, '#fff', w); text(shop.city, P, foot + 570, 44, '#c8d3e2', w, 600);
+    g.fillStyle = '#fff'; shopName(g, shop.shop, P, foot + 500, 58, w, 0.62); text(shop.city, P, foot + 570, 44, '#c8d3e2', w, 600);
     text(`Shop ID  ${shop.code}`, P, foot + 660, 46, '#e6b04b', w);
     return cv;
   }
@@ -154,6 +183,8 @@
     add(`xref\n0 6\n0000000000 65535 f \n${at.map((a) => `${String(a).padStart(10, '0')} 00000 n \n`).join('')}trailer<</Size 6/Root 1 0 R>>\nstartxref\n${start}\n%%EOF`);
     return new Blob(parts, { type: 'application/pdf' });
   }
+
+  TN.paper = { sheet, drawQr, picture, pdf, save, a5, shopName, INK, GOLD: '#e6b04b' }; // for kit-prints.js
 
   // shop: { shop, city, code, link, products: [names] }
   TN.shopQr = (shop) => {

@@ -15,6 +15,8 @@
 
   const historyHtml = (rows) => `<ol class="ap-hist">${rows.map((r) => `<li><div>${r.kind === 'note' ? 'Note' : `${r.kind === 'state' ? '' : `${esc(r.kind)}: `}${r.old_value ? `${esc(r.old_value)} to ` : ''}<b>${esc(r.new_value)}</b>`}</div>${r.note ? `<p>${esc(r.note)}</p>` : ''}<small>${esc(r.who)}, ${TN.fmtDate(r.created_at, true)}</small></li>`).join('')}</ol>`;
 
+  TN.dealerHistory = historyHtml; // also for the packages
+
   TN.dealers = function ({ shell }) {
     let next = null;
     const open = (x) => { next = x; if (location.hash === '#dealers') dispatchEvent(new HashChangeEvent('hashchange')); else location.hash = 'dealers'; };

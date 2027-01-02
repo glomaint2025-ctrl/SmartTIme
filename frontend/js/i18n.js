@@ -122,7 +122,7 @@
 
   function doText(node) {
     const now = find(node.data);
-    if (!now) return;
+    if (!now || now === flat(node.data)) return; // writing the same text again would wake the watcher below for ever
     const box = node.parentNode;
     // A choice without its own value sends its text to the server, so keep the English one as the value.
     if (box && box.nodeName === 'OPTION' && !box.hasAttribute('value')) box.setAttribute('value', flat(node.data));
@@ -132,7 +132,7 @@
     for (const a of ATTRS) {
       const v = el.getAttribute(a);
       const now = v && find(v);
-      if (now) el.setAttribute(a, now);
+      if (now && now !== v) el.setAttribute(a, now);
     }
   }
   // A sentence with elements in it: the translation says where each element goes.

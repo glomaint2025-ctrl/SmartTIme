@@ -1683,7 +1683,7 @@ route('GET', '/api/admin/notifications', { role: 'admin' }, async ({ user }) => 
   ].sort((a, b) => String(b.t).localeCompare(String(a.t))).slice(0, 40);
   const commissions = (await db.prepare(toApproveSql(await getSettings())).get()).n;
   const no_cost = (await db.prepare(heldSql(await getSettings())).get()).n;
-  return { wait: { ...wait, leads: await leads.toCheck(), demos: await demos.toCheck(), shop_sales: await shopSales.count(), asks: await shopTeam.count(), dealers: await dealers.toCheck(), checks: await checks.count(), backup: await backupState(), errors: (await db.prepare(`SELECT COUNT(*) AS n FROM problems WHERE ${problems.OPEN}`).get()).n, unread, commissions, no_cost, low_keys: keysRunningOut(plans, counts).slice(0, 8) }, feed };
+  return { wait: { ...wait, leads: await leads.toCheck(), demos: await demos.toCheck(), shop_sales: await shopSales.count(), asks: await shopTeam.count(), kits: await kits.count(), dealers: await dealers.toCheck(), checks: await checks.count(), backup: await backupState(), errors: (await db.prepare(`SELECT COUNT(*) AS n FROM problems WHERE ${problems.OPEN}`).get()).n, unread, commissions, no_cost, low_keys: keysRunningOut(plans, counts).slice(0, 8) }, feed };
 });
 
 route('GET', '/api/admin/overview', { role: 'admin' }, async ({ query }) => {
@@ -1813,7 +1813,7 @@ route('GET', '/api/admin/reports', { role: 'admin' }, async ({ query }) => {
   await tx(() => startPlans());
   await syncLedger();
   const ts = await teamSettings();
-  return { ...await reports.build({ from, to, today: localNow().slice(0, 10), money: MONEY, cost: COST, cap: { leaders: ts.l1, partners: ts.l1 * ts.l2 } }), ...await shopSales.report({ from, to }) };
+  return { ...await reports.build({ from, to, today: localNow().slice(0, 10), money: MONEY, cost: COST, cap: { leaders: ts.l1, partners: ts.l1 * ts.l2 } }), ...await shopSales.report({ from, to }), ...await kits.report({ from, to }) };
 });
 
 // ---------------------------------------------------------------- admin: products
@@ -3536,6 +3536,8 @@ const dealers = require('./src/dealers')({ route, HttpError, bad, str, int, clea
   parseCookies, cookieSecure: COOKIE_SECURE, hashPassword, endSessions, newPasswordLink, canSell: (id) => shopSales.canSell(id), scope: (u, job) => shopTeam.scope(u, job), isStaff: (id) => shopTeam.isStaff(id) });
 // The staff of a shop, and the wallet of its owner.
 const shopTeam = makeShopTeam({ route, HttpError, bad, str, int, localNow, clientIp, countTry: sec.countTry, cleanEmail: (v) => cleanEmail(v), mail, storeName, hashPassword, endSessions, newPasswordLink, getSettings, syncLedger, saveBank, mask: sec.mask, ledgerRows: LEDGER_ROWS, rupees: (n) => rupees(n), alertAdmins });
+// The one-time branding and training package of a shop.
+const kits = require('./src/kits')({ route, HttpError, bad, str, int, localNow, clientIp, countTry: sec.countTry, saveFile: saveImageOrPdf, mail, storeName, getSettings, rupees: (n) => rupees(n), ownerOnly: shopTeam.ownerOnly });
 // Orders that come through a shop, and the shop's part of the commission.
 const shopSales = require('./src/shop-sales')({ route, HttpError, bad, str, num, getSettings, splitCommission, agentRow, syncLedger, policyNow, alertAdmins, scope: shopTeam.scope, ownerOnly: shopTeam.ownerOnly, isDay: (v) => isDay(v) });
 
@@ -4659,7 +4661,7 @@ const MIME = {
 };
 const PAGES = { '/': 'index.html', '/products': 'shop/index.html', '/shop': 'shop/index.html', '/product': 'product.html', '/checkout': 'checkout.html', '/order': 'order.html',
   '/track': 'track.html', '/login': 'login.html', '/register': 'register.html', '/agent': 'agent.html', '/admin': 'admin.html',
-  '/reset': 'reset.html', '/integration': 'integration.html', '/dealers': 'dealers.html', '/dealer': 'dealer.html', '/terms': 'legal.html', '/privacy': 'legal.html' };
+  '/reset': 'reset.html', '/integration': 'integration.html', '/dealers': 'dealers.html', '/dealer': 'dealer.html', '/verify': 'verify.html', '/terms': 'legal.html', '/privacy': 'legal.html' };
 
 // Content fingerprint for a file, remembered until the file changes (size or time). Big files (videos) use size + time.
 const etags = new Map();

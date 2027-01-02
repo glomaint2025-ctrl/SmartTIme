@@ -656,6 +656,85 @@ CREATE TABLE IF NOT EXISTS payout_asks (
 CREATE UNIQUE INDEX IF NOT EXISTS idx_payout_asks_one ON payout_asks (user_id) WHERE state = 'open';
 ALTER TABLE dealer_staff ENABLE ROW LEVEL SECURITY;
 ALTER TABLE payout_asks ENABLE ROW LEVEL SECURITY`;
+// The one-time branding and training package of a dealer shop (backend/src/kits.js). It is not an order: nothing here makes commission, a renewal or a sale.
+// kit_payments keeps every amount that came in or went back. One bank reference counts once. dealer_certs: one valid certificate for each branch.
+const ADD_KITS = `CREATE TABLE IF NOT EXISTS kit_orders (
+  id SERIAL PRIMARY KEY,
+  branch_id INTEGER NOT NULL REFERENCES dealer_branches(id),
+  sku TEXT NOT NULL,
+  price INTEGER NOT NULL CHECK (price > 0),
+  terms_version INTEGER NOT NULL,
+  terms TEXT NOT NULL,
+  agreed_by TEXT NOT NULL,
+  agreed_at TEXT NOT NULL,
+  request_key TEXT NOT NULL UNIQUE,
+  state TEXT NOT NULL DEFAULT 'open' CHECK (state IN ('open','cancelled','refunded')),
+  slip TEXT NOT NULL DEFAULT '',
+  slip_at TEXT NOT NULL DEFAULT '',
+  slip_note TEXT NOT NULL DEFAULT '',
+  paid_at TEXT NOT NULL DEFAULT '',
+  issue TEXT NOT NULL DEFAULT '',
+  issue_at TEXT NOT NULL DEFAULT '',
+  issue_reply TEXT NOT NULL DEFAULT '',
+  issue_open INTEGER NOT NULL DEFAULT 0,
+  reason TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT (${T})
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_kit_one ON kit_orders (branch_id) WHERE state = 'open';
+CREATE TABLE IF NOT EXISTS kit_payments (
+  id SERIAL PRIMARY KEY,
+  kit_id INTEGER NOT NULL REFERENCES kit_orders(id),
+  kind TEXT NOT NULL CHECK (kind IN ('in','refund')),
+  amount INTEGER NOT NULL CHECK (amount > 0),
+  ref TEXT NOT NULL,
+  ref_key TEXT NOT NULL,
+  slip TEXT NOT NULL DEFAULT '',
+  note TEXT NOT NULL DEFAULT '',
+  who TEXT NOT NULL,
+  undone_at TEXT NOT NULL DEFAULT '',
+  undone_why TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT (${T})
+);
+CREATE INDEX IF NOT EXISTS idx_kit_payments ON kit_payments (kit_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_kit_ref ON kit_payments (ref_key) WHERE kind = 'in' AND undone_at = '';
+CREATE TABLE IF NOT EXISTS kit_proofs (
+  kit_id INTEGER NOT NULL REFERENCES kit_orders(id),
+  version INTEGER NOT NULL,
+  art TEXT NOT NULL,
+  note TEXT NOT NULL DEFAULT '',
+  state TEXT NOT NULL DEFAULT 'sent' CHECK (state IN ('sent','approved','changes','old')),
+  reply TEXT NOT NULL DEFAULT '',
+  who TEXT NOT NULL,
+  closed_at TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT (${T}),
+  PRIMARY KEY (kit_id, version)
+);
+CREATE TABLE IF NOT EXISTS kit_items (
+  kit_id INTEGER NOT NULL REFERENCES kit_orders(id),
+  item TEXT NOT NULL CHECK (item IN ('board','certificate','stand','training')),
+  state TEXT NOT NULL DEFAULT 'pending',
+  at TEXT NOT NULL DEFAULT '',
+  track TEXT NOT NULL DEFAULT '',
+  note TEXT NOT NULL DEFAULT '',
+  who TEXT NOT NULL DEFAULT '',
+  updated_at TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (kit_id, item)
+);
+CREATE TABLE IF NOT EXISTS dealer_certs (
+  id SERIAL PRIMARY KEY,
+  serial TEXT NOT NULL UNIQUE,
+  branch_id INTEGER NOT NULL REFERENCES dealer_branches(id),
+  kit_id INTEGER NOT NULL REFERENCES kit_orders(id),
+  shop TEXT NOT NULL,
+  city TEXT NOT NULL,
+  state TEXT NOT NULL DEFAULT 'valid' CHECK (state IN ('valid','revoked')),
+  reason TEXT NOT NULL DEFAULT '',
+  who TEXT NOT NULL,
+  revoked_at TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT (${T})
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_cert_one ON dealer_certs (branch_id) WHERE state = 'valid';
+${['kit_orders', 'kit_payments', 'kit_proofs', 'kit_items', 'dealer_certs'].map((t) => `ALTER TABLE ${t} ENABLE ROW LEVEL SECURITY`).join(';\n')}`;
 // Customer leads (backend/src/leads.js): a business somebody talks to about one product. status is open, review (looks like another one), won or lost.
 // biz_key and phone_key are the name and the number in one form. Only one open lead for the same business, number and product.
 const ADD_LEADS = `CREATE TABLE IF NOT EXISTS leads (
@@ -1022,6 +1101,7 @@ ${ADD_SHOP_LINKS};
 ${ADD_DEMOS};
 ${ADD_SHOP_SALES};
 ${ADD_SHOP_TEAM};
+${ADD_KITS};
 ${ADD_SECURITY}`;
 const TABLES = ['users', 'sessions', 'categories', 'products', 'plans', 'agent_overrides', 'orders', 'order_items', 'license_keys', 'payouts', 'settings', 'order_commissions', 'files', 'password_tokens', 'conversations', 'messages', 'message_reads', 'tries', 'audit_log', 'phone_codes', 'refunds', 'ledger', 'subs', 'materials', 'material_done'];
 // Every table of the shop, in the order they are made. Read from the schema itself, so a backup can't forget a new one.
@@ -1170,6 +1250,7 @@ function init() {
         try { await query('SELECT 1 FROM demo_events LIMIT 1'); } catch (e) { if (e.code !== '42P01') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_DEMOS}`); }
         try { await query('SELECT 1 FROM shop_sales LIMIT 1'); } catch (e) { if (e.code !== '42P01') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_SHOP_SALES}`); }
         try { await query('SELECT 1 FROM payout_asks LIMIT 1'); } catch (e) { if (e.code !== '42P01') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_SHOP_TEAM}`); }
+        try { await query('SELECT 1 FROM dealer_certs LIMIT 1'); } catch (e) { if (e.code !== '42P01') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_KITS}`); }
       }
     }
     if (!ready) {

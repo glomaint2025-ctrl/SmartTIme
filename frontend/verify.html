@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Check a dealer certificate | %STORE%</title>
+  <meta name="robots" content="noindex">
+  <link rel="icon" href="/img/smarttime-icon.png?v=2" type="image/png">
+  <link rel="apple-touch-icon" href="/img/smarttime-icon.png?v=2">
+  <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700;800&family=Montserrat:wght@500;600;700&family=Bricolage+Grotesque:opsz,wght@12..96,600..800&display=swap" rel="stylesheet">
+  <script src="/js/watch.js"></script>
+  <link rel="stylesheet" href="/css/style.css">
+  <script src="/js/i18n.js"></script>
+  <script>try{var t=JSON.parse(localStorage.getItem('theme'));document.documentElement.setAttribute('data-theme',t||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'))}catch(e){}try{var pl=JSON.parse(localStorage.getItem('palette'));if(pl)document.documentElement.setAttribute('data-palette',pl)}catch(e){}</script>
+</head>
+<body class="store-page lb-page dealers-page">
+<main class="lb"><div class="fd vf">
+  <h1>Check a dealer certificate</h1>
+  <p class="lb-sub">See if a certificate is real, and if the shop is an authorized dealer now.</p>
+  <form class="vf-form" id="form"><label class="field"><span>Certificate number</span><input class="input" id="c" maxlength="40" autocomplete="off" autocapitalize="characters" placeholder="STC-004-ABC234" required></label><button class="btn primary">Check</button></form>
+  <div id="out" role="status"></div>
+</div></main>
+<script src="/js/common.js"></script>
+<script src="/js/verify.js"></script>
+</body>
+</html>

@@ -40,6 +40,7 @@
     shell.setBadge('renewals', w.renewals);
     shell.setBadge('leads', w.leads + w.demos);
     shell.setBadge('dealers', w.dealers);
+    shell.setBadge('packages', w.kits);
     shell.setBadge('messages', w.unread);
     shell.setBadge('errors', w.errors);
     const many = (n, one, more) => `${n} ${n === 1 ? one : more}`;
@@ -50,6 +51,7 @@
     if (w.agents) todo.push({ icon: 'users', tone: 'brand', label: `${many(w.agents, 'agent', 'agents')} to approve`, sub: 'New sign-ups waiting', href: '#applicants' });
     if (w.calls) todo.push({ icon: 'phone', tone: 'warn', label: `Call ${many(w.calls, 'applicant', 'applicants')}`, sub: 'The day of the next call is here', href: '#applicants' });
     if (w.dealers) todo.push({ icon: 'store', tone: 'brand', label: `${many(w.dealers, 'dealer shop', 'dealer shops')} to check`, sub: 'New, or without an active manager', href: '#dealers' });
+    if (w.kits) todo.push({ icon: 'box', tone: 'warn', label: `${many(w.kits, 'dealer package', 'dealer packages')} to do`, sub: 'A payment, artwork, printing or a question', href: '#packages' });
     if (w.leads) todo.push({ icon: 'briefcase', tone: 'warn', label: `${many(w.leads, 'customer lead', 'customer leads')} to check`, sub: 'The days are over, or an agent asks', href: '#leads' });
     if (w.demos) todo.push({ icon: 'store', tone: 'warn', label: `${many(w.demos, 'demo', 'demos')} to check`, sub: 'The shop did not answer, said no, or is not active', href: '#leads' });
     if (w.checks) todo.push({ icon: 'briefcase', tone: 'warn', label: `Decide who gets the commission of ${many(w.checks, 'order', 'orders')}`, sub: 'Lead of another agent, or an own order', href: '#payouts', go: () => { payTab = 'check'; if (location.hash === '#payouts') shell.refresh(); else location.hash = 'payouts'; } });
@@ -81,10 +83,12 @@
     bell: finance ? null : bellItems,
     nav: finance ? [
       { key: 'payouts', label: 'Payouts', icon: 'wallet', title: 'Commission and payouts' },
+      { key: 'packages', label: 'Packages', icon: 'box', title: 'Dealer packages' },
       { key: 'account', label: 'My account', icon: 'shield' },
     ] : [
       { key: 'overview', label: 'Overview', icon: 'home' },
       { key: 'districts', label: 'Districts', icon: 'pin', title: 'District network' },
+      { key: 'messages', label: 'Messages', icon: 'chat' },
       { label: 'Orders', icon: 'receipt', tabs: [
         { key: 'orders', label: 'Orders', icon: 'receipt' },
         { key: 'leads', label: 'Customers', icon: 'briefcase', title: 'Customers' },
@@ -97,8 +101,9 @@
         { key: 'agents', label: 'Agents', icon: 'users' },
         { key: 'applicants', label: 'Applicants', icon: 'clock' },
         { key: 'training', label: 'Training', icon: 'book', title: 'Training and marketing' }] },
-      { key: 'dealers', label: 'Dealer shops', icon: 'store' },
-      { key: 'messages', label: 'Messages', icon: 'chat' },
+      { label: 'Dealer shops', icon: 'store', tabs: [
+        { key: 'dealers', label: 'Dealer shops', icon: 'store' },
+        { key: 'packages', label: 'Packages', icon: 'box', title: 'Dealer packages' }] },
       { label: 'Money', icon: 'wallet', tabs: [
         { key: 'payouts', label: 'Payouts', icon: 'wallet', title: 'Commission and payouts' },
         { key: 'reports', label: 'Reports', icon: 'chart' }] },
@@ -110,7 +115,7 @@
         { key: 'errors', label: 'Errors', icon: 'alert' },
         ...(isTest ? [{ key: 'test', label: 'Test data', icon: 'refresh' }] : [])] },
     ],
-    onRoute: (key, view) => ({ account, overview, approvals: orders, orders, renewals, products, agents, messages: messagesView, payouts, categories, settings: settingsView, security: (el) => security.view(el), districts: (el) => districts.view(el), applicants: (el) => applicants.view(el), dealers: (el) => dealers.view(el), leads: (el) => leads.view(el), reports: (el) => reports.view(el), discounts: (el) => discounts.view(el), backup: (el) => backup.view(el), errors: (el) => errors.view(el), test: (el) => testData.view(el), training: (el) => training.view(el), connections: (el) => connections.view(el) }[key](view)),
+    onRoute: (key, view) => ({ account, overview, approvals: orders, orders, renewals, products, agents, messages: messagesView, payouts, categories, settings: settingsView, security: (el) => security.view(el), districts: (el) => districts.view(el), applicants: (el) => applicants.view(el), dealers: (el) => dealers.view(el), packages: (el) => packages.view(el), leads: (el) => leads.view(el), reports: (el) => reports.view(el), discounts: (el) => discounts.view(el), backup: (el) => backup.view(el), errors: (el) => errors.view(el), test: (el) => testData.view(el), training: (el) => training.view(el), connections: (el) => connections.view(el) }[key](view)),
   });
 
   async function refreshBadges(range) {
@@ -130,6 +135,7 @@
   const applicants = TN.applicants({ shell, approve: (...a) => approveAgent(...a), reject: (...a) => rejectAgent(...a) });
   // The Dealer shops page is in admin-dealers.js.
   const dealers = TN.dealers({ shell });
+  const packages = TN.packages({ shell, finance }); // admin-packages.js
   // The Leads page (customers agents are talking to, and meetings) is in leads.js.
   const leads = TN.leads.office({ shell });
   // The Reports page is in admin-reports.js.
@@ -3298,7 +3304,7 @@
             <li>Redeploy (Deployments &rarr; &hellip; &rarr; Redeploy). This card then shows <b>On</b>. To turn it off, delete the two keys and redeploy.</li>
           </ol></details>`}</div>
       <div class="card" id="admins"><div class="card-title"><h3>Office accounts</h3><button type="button" class="btn sm brand" id="addAdmin">${icon('plus', 'sm')}Add account</button></div>
-        <p class="small muted" style="margin:0 0 10px">People who can sign in to this admin panel, each with their own email and password. An admin can do everything. A finance account only pays the agents.</p>
+        <p class="small muted" style="margin:0 0 10px">People who can sign in to this admin panel, each with their own email and password. An admin can do everything. A finance account only pays the agents and checks the payments for dealer packages.</p>
         <div id="adminList"><div class="skel" style="height:60px"></div></div></div>
       <form class="card" id="qf" hidden><div class="card-title"><h3>Checkout questions</h3><button type="button" class="btn sm ghost" id="qAdd">${icon('plus', 'sm')}Add question</button></div>
         <p class="small muted" style="margin:0 0 14px">Customers tap an answer or type their own. You see the answers in the order.</p>
@@ -3392,7 +3398,7 @@
           ${field('Full name', `<input class="input" name="name" value="${esc(x ? x.name : '')}" required>`)}
           ${field('Email', `<input class="input" name="email" type="email" value="${esc(x ? x.email : '')}" autocomplete="off" required>`, '(used to sign in)')}
           ${me ? '' : `<div class="field"><span>What this person can do</span>
-            <label class="pick"><input type="radio" name="role" value="finance" ${x && x.role === 'finance' ? 'checked' : ''}><span><b>Finance</b><small>Only pays the agents: payouts, bank details and the ledger. Cannot approve commission, or see customers, orders or settings.</small></span></label>
+            <label class="pick"><input type="radio" name="role" value="finance" ${x && x.role === 'finance' ? 'checked' : ''}><span><b>Finance</b><small>Only the money: payouts, bank details, the ledger and payments for dealer packages. Cannot approve commission, or see customers, orders or settings.</small></span></label>
             <label class="pick"><input type="radio" name="role" value="admin" ${x && x.role === 'admin' ? 'checked' : ''}><span><b>Admin</b><small>Everything in this panel</small></span></label></div>`}
           ${me ? '<p class="small muted" style="margin:0">Change your own password in "Your password" on the Settings page.</p>'
             : x ? `${field('Set new password', '<input class="input" id="apw" type="text" minlength="8" autocomplete="new-password" placeholder="Leave empty to keep current">')}

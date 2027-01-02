@@ -267,12 +267,15 @@
     };
   }
 
-  const PAGES = { overview, orders, demos, wallet, reports, staff, qr, prices, account };
+  // The package is in the menu only when it can be ordered, or when this owner has one.
+  const kit = owner ? await api('/api/dealer/kits').catch(() => null) : null;
+  const pack = TN.dealerPackage({ dialog, field, badge: (n) => shell.setBadge('package', n) });
+  const PAGES = { overview, orders, demos, wallet, reports, staff, qr, prices, account, package: pack };
   const shell = TN.shell({
     user, settings, roleLabel: owner ? 'Dealer shop' : 'Shop staff', subtitle: 'Dealer shop',
     nav: [{ key: 'overview', label: 'Overview', icon: 'home', title: `Hi, ${user.name.split(' ')[0]}` }, ...(does('orders') ? [{ key: 'orders', label: 'Orders', icon: 'receipt' }] : []), ...(does('demos') ? [{ key: 'demos', label: 'Demos', icon: 'calendar' }] : []),
       ...(owner ? [{ label: 'Money', icon: 'wallet', tabs: [{ key: 'wallet', label: 'Wallet', icon: 'wallet' }, { key: 'reports', label: 'Reports', icon: 'chart' }] }] : []),
-      { key: 'qr', label: 'My QR', icon: 'grid', title: 'My QR and link' }, { key: 'prices', label: 'Prices', icon: 'tag' }, ...(owner ? [{ key: 'staff', label: 'Staff', icon: 'users' }] : []), { key: 'account', label: 'Account', icon: 'user' }],
+      { key: 'qr', label: 'My QR', icon: 'grid', title: 'My QR and link' }, { key: 'prices', label: 'Prices', icon: 'tag' }, ...(kit && (kit.plan || kit.kits.length) ? [{ key: 'package', label: 'Package', icon: 'box' }] : []), ...(owner ? [{ key: 'staff', label: 'Staff', icon: 'users' }] : []), { key: 'account', label: 'Account', icon: 'user' }],
     onRoute: async (key, view) => { view.onchange = null; try { await PAGES[key](view); } catch (ex) { view.innerHTML = `<p class="form-error">${esc(ex.message)}</p>`; } },
   });
 })();
