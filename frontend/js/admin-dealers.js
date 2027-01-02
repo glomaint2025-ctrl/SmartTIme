@@ -111,6 +111,7 @@
           <dl class="ap-facts">${fact('Owner', `${esc(x.owner_name)}${x.owner_agent ? `, agent ${esc(x.owner_code)}` : ''}`)}${fact('Email', esc(x.owner_email))}${fact('Type of shop', esc(x.kind))}${fact('Registration number', esc(x.reg_no) || 'Not given')}
             ${fact('Address', esc(x.address))}${fact('Shop phone', esc(x.phone))}${fact('Opening hours', esc(x.hours))}${fact('Brought by', x.agent ? `${esc(x.agent)} (${esc(x.agent_code)})` : '')}${fact('Applied', TN.fmtDate(x.created_at, true))}${fact('Active since', x.active_at ? TN.fmtDate(x.active_at) : '')}
             ${fact('Papers and photos', x.docs.map((u, i) => `<a href="${esc(u)}" target="_blank" rel="noopener">File ${i + 1}${TN.isPdf(u) ? ' (PDF)' : ''}</a>`).join(', ') || 'None')}</dl>
+          ${over ? '' : `<button type="button" class="btn sm ghost" data-facts>${icon('edit', 'sm')}Change the details</button>`}
           ${over && !x.has_id ? '' : `<div class="id-row"><span><b>NIC of the owner</b><small>${x.has_id ? `Ends with ${esc(x.nic_end)}. ${x.id_ok ? 'Checked' : 'Not checked yet'}` : 'We do not have it yet'}</small></span>
             ${x.has_id ? `<button type="button" class="btn sm ghost" data-id-show>${icon('eye', 'sm')}Open</button>` : ''}${over || (x.id_ok && x.state === 'active') ? '' : `<button type="button" class="btn sm ghost" data-id-add>${x.has_id ? 'Change' : 'Add it'}</button>`}</div>`}
           ${over ? '' : `<form id="dlForm"><fieldset class="dl-checks"><legend>Checklist</legend>${CHECKS.filter(([k]) => k !== 'not_double' || x.doubles.length || x.not_double).map(([k, l, h]) => `<label class="check-row"><input type="checkbox" name="${k}"${x[k] ? ' checked' : ''}${k === 'id_ok' && !x.has_id ? ' disabled' : ''}><span><b>${l}</b>${h ? `<small>${h}</small>` : ''}</span></label>`).join('')}</fieldset>
@@ -134,6 +135,16 @@
         staff(x, () => me === turn);
         try { const rows = await api(`/api/admin/dealers/${x.id}/history`); if (me === turn && $('#dlHist')) $('#dlHist').innerHTML = historyHtml(rows); }
         catch (ex) { if (me === turn && $('#dlHist')) $('#dlHist').innerHTML = `<p class="form-error">${esc(ex.message)}</p>`; }
+      }
+      // What the owner left empty on the short form.
+      function facts(x) {
+        const m = TN.modal({ title: 'Details of the shop', body: `<form id="dlFa" class="form-grid">${field('Type of shop', `<select class="select" name="kind">${data.kinds.map((k) => `<option${k === x.kind ? ' selected' : ''}>${esc(k)}</option>`).join('')}</select>`)}${field('Shop phone', `<input class="input" name="phone" type="tel" maxlength="20" value="${esc(x.phone)}" required>`)}${field('Opening hours', `<input class="input" name="hours" maxlength="120" value="${esc(x.hours)}" placeholder="Mon to Sat, 9.00 to 18.00">`)}${field('Business registration number', `<input class="input" name="reg_no" maxlength="40" value="${esc(x.reg_no)}">`)}<div class="form-error" hidden></div></form>`,
+          foot: '<button type="button" class="btn ghost" data-close>Cancel</button><button type="submit" form="dlFa" class="btn primary" id="dlFaOk">Save</button>' });
+        $('#dlFa', m.el).addEventListener('submit', async (e) => {
+          e.preventDefault();
+          const btn = $('#dlFaOk', m.el); const err = $('.form-error', m.el); err.hidden = true; TN.setBusy(btn, true, 'Saving');
+          try { await api(`/api/admin/dealers/${x.id}/details`, { method: 'PUT', body: Object.fromEntries(new FormData(e.target)) }); m.close(); toast('Saved'); await load(); } catch (ex) { err.textContent = ex.message; err.hidden = false; TN.setBusy(btn, false); }
+        });
       }
       // The identity card. Opening it is written in the History page.
       async function idShow(x) {
@@ -241,6 +252,7 @@
         else if (b.dataset.newcode !== undefined) step('code');
         else if (b.dataset.login !== undefined) login();
         else if (b.dataset.helper) helper(Number(b.dataset.helper));
+        else if (b.dataset.facts !== undefined) facts(cur());
         else if (b.dataset.idShow !== undefined) idShow(cur());
         else if (b.dataset.idAdd !== undefined) idAdd(cur());
         else if (b.dataset.qr) {

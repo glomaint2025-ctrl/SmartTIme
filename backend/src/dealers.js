@@ -46,14 +46,17 @@ module.exports = ({ route, HttpError, bad, str, int, cleanDistrict, cleanEmail, 
 
   const shopLink = (c) => `${mail.siteUrl()}/?shop=${encodeURIComponent(c)}`;
 
-  // The details of a place, from the public form or the office.
-  async function place(body) {
+  // The details of a place, from the public form or the office. The public form is short: without a shop phone we use the phone of the owner,
+  // and without products the shop starts with what it had (have.services) or all of them. The office chooses them in the checklist.
+  async function place(body, have = null) {
     const district = cleanDistrict(body.district);
     if (!district) throw bad('Please choose the district of the shop');
-    const phone = str(body.shop_phone, { min: 9, max: 20, name: 'Shop phone number' });
+    const phone = str(body.shop_phone || (have && have.phone), { min: 9, max: 20, name: 'Shop phone number' });
     if (normPhone(phone).length < 9) throw bad('Please enter a valid phone number for the shop');
     const known = new Set((await services()).map((x) => x.id));
-    const picked = [...new Set((Array.isArray(body.services) ? body.services : []).map(Number))];
+    let picked = [...new Set((Array.isArray(body.services) ? body.services : []).map(Number))];
+    if (!picked.length && have) picked = (have.services || []).filter((x) => known.has(x));
+    if (!picked.length && have) picked = [...known];
     if (!picked.length) throw bad('Choose at least one product you want to sell');
     if (picked.some((x) => !known.has(x))) throw bad('Please choose the products from the list');
     let spot = '';
@@ -65,7 +68,7 @@ module.exports = ({ route, HttpError, bad, str, int, cleanDistrict, cleanEmail, 
     return { district, city: str(body.city, { min: 2, max: 60, name: 'City or town' }), address: str(body.address, { min: 5, max: 200, name: 'Address' }), phone, hours: str(body.hours, { max: 120, name: 'Opening hours' }), services: JSON.stringify(picked), spot };
   }
   const shopOf = (body) => {
-    const kind = String(body.kind || '');
+    const kind = String(body.kind || 'Other');
     if (!KINDS.includes(kind)) throw bad('Please choose the type of shop');
     return { shop: str(body.shop, { min: 2, max: 80, name: 'Shop name' }), kind, reg_no: str(body.reg_no, { max: 40, name: 'Business registration number' }) };
   };
@@ -130,7 +133,7 @@ module.exports = ({ route, HttpError, bad, str, int, cleanDistrict, cleanEmail, 
     if (!mobile) throw bad('Please enter a valid mobile number');
     phone = `0${mobile}`;
     const s = shopOf(body);
-    const p = await place(body);
+    const p = await place(body, { phone });
     const id1 = card(body);
     // An agent can bring their own shop, or the shop of somebody else. Nobody earns anything for bringing a shop.
     const agent = user && user.role === 'agent' && user.status === 'active' ? user : null;
@@ -168,10 +171,10 @@ module.exports = ({ route, HttpError, bad, str, int, cleanDistrict, cleanEmail, 
   route('POST', '/api/dealer-applications/fix', { bodyLimit: 7 * 1024 * 1024 }, async ({ body, log }) => {
     const h = hash(str(body.fix, { min: 20, max: 100, name: 'Link' }));
     const gone = () => new HttpError(404, 'This link does not work any more. Please contact the store.');
-    const now = await db.prepare("SELECT (SELECT COUNT(*) FROM id_photos p WHERE p.dealer_id = b.dealer_id)::int AS photos FROM dealer_branches b WHERE b.fix_hash = ? AND b.state = 'needs_info'").get(h);
+    const now = await db.prepare("SELECT (SELECT COUNT(*) FROM id_photos p WHERE p.dealer_id = b.dealer_id)::int AS photos, b.services, d.owner_phone FROM dealer_branches b JOIN dealers d ON d.id = b.dealer_id WHERE b.fix_hash = ? AND b.state = 'needs_info'").get(h);
     if (!now) throw gone();
     const s = shopOf(body);
-    const p = await place(body);
+    const p = await place(body, { phone: now.owner_phone, services: list(now.services) });
     const c = card(body, now.photos === 2);
     const docs = await files(body);
     const b = await tx(async () => {
@@ -304,6 +307,30 @@ module.exports = ({ route, HttpError, bad, str, int, cleanDistrict, cleanEmail, 
       // An active shop must stay complete.
       const after = await one(id);
       if (b.state === 'active' && after.missing.length > b.missing.length) throw bad(`An active shop needs this: ${after.missing.join(', ')}. Suspend it first.`);
+      return { b, changes };
+    });
+    for (const [label, old, now] of done.changes) await log({ kind: 'users', what: `${done.b.shop}, ${done.b.city}: ${label}`, old, now });
+    return { ok: true };
+  });
+
+  // The form is short, so the office writes down the rest when it talks to the owner.
+  route('PUT', '/api/admin/dealers/:id/details', { role: 'admin' }, async ({ params, body, user, log }) => {
+    const id = Number(params.id);
+    const kind = String(body.kind || '');
+    if (!KINDS.includes(kind)) throw bad('Please choose the type of shop');
+    const phone = str(body.phone, { min: 9, max: 20, name: 'Shop phone number' });
+    if (normPhone(phone).length < 9) throw bad('Please enter a valid phone number for the shop');
+    const want = { kind, phone, hours: str(body.hours, { max: 120, name: 'Opening hours' }), reg_no: str(body.reg_no, { max: 40, name: 'Business registration number' }) };
+    const LABEL = { kind: 'Type of shop', phone: 'Shop phone', hours: 'Opening hours', reg_no: 'Registration number' };
+    const done = await tx(async () => {
+      await db.prepare('SELECT id FROM dealer_branches WHERE id = ? FOR UPDATE').get(id);
+      const b = await one(id);
+      if (OVER.includes(b.state)) throw bad(`This shop is ${STATES[b.state].toLowerCase()}`);
+      const changes = Object.keys(want).filter((k) => want[k] !== b[k]).map((k) => [LABEL[k], b[k] || 'Empty', want[k] || 'Empty']);
+      if (!changes.length) throw bad('Nothing is changed yet');
+      await db.prepare('UPDATE dealers SET kind = ?, reg_no = ? WHERE id = ?').run(want.kind, want.reg_no, b.dealer_id);
+      await db.prepare('UPDATE dealer_branches SET phone = ?, hours = ? WHERE id = ?').run(want.phone, want.hours, id);
+      for (const [label, old, now] of changes) await note(id, user.name, label, { old, now });
       return { b, changes };
     });
     for (const [label, old, now] of done.changes) await log({ kind: 'users', what: `${done.b.shop}, ${done.b.city}: ${label}`, old, now });
