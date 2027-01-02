@@ -4,6 +4,7 @@
 // Nothing here changes a commission, and a lead is never deleted: it ends as won (with its order) or lost (with a reason).
 const { db, tx, getSettings } = require('./db');
 const demos = require('./demos');
+const walkins = require('./walkins');
 
 const KINDS = ['call', 'whatsapp', 'demo', 'quotation', 'note'];
 const WHY = { first: 'I talked to them first', asked: 'The customer asked for me', other: 'Another reason' };
@@ -121,11 +122,12 @@ module.exports = ({ route, HttpError, bad, str, int, cleanDistrict, localNow, co
       // Only the name or only the number is the same: the office looks at it first.
       const like = rows.find((l) => l.owner_id !== user.id);
       const now = localNow();
-      const until = like ? '' : stamp(now, await days());
+      const wait = like || await walkins.kept(product.id, phone, now, user.id); // a dealer shop may have this customer too
+      const until = wait ? '' : stamp(now, await days());
       const id = Number((await db.prepare(`INSERT INTO leads (owner_id, product_id, product_name, business, person, phone, district, needs, first_day, status, protected_until, next_at, like_id, biz_key, phone_key, created_at, updated_at)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(user.id, product.id, product.name, business, person, phone, district, needs, first, like ? 'review' : 'open', until, next, like ? like.id : null, bizKey(business), phoneKey(phone), now, now)).lastInsertRowid);
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(user.id, product.id, product.name, business, person, phone, district, needs, first, wait ? 'review' : 'open', until, next, like ? like.id : null, bizKey(business), phoneKey(phone), now, now)).lastInsertRowid);
       await event(id, user, 'new', { now: until });
-      return { id, status: like ? 'review' : 'open', protected_until: until };
+      return { id, status: wait ? 'review' : 'open', protected_until: until };
     });
     if (out.id) await log({ kind: 'orders', what: `Added the customer ${business} for ${product.name}`, now: out.status === 'review' ? 'To check' : `Until ${out.protected_until.slice(0, 10)}` });
     return out;
@@ -248,7 +250,7 @@ module.exports = ({ route, HttpError, bad, str, int, cleanDistrict, localNow, co
         .all(l.phone_key, l.biz_key, l.product_id, l.id, l.phone_key, l.biz_key),
       db.prepare(`SELECT DISTINCT o.id, o.order_no, o.status, o.created_at, s.name seller, COALESCE(o.agent_id, 0) <> ? AS other FROM orders o JOIN order_items i ON i.order_id = o.id LEFT JOIN users s ON s.id = o.agent_id
         WHERE i.product_id = ? AND o.sub_id IS NULL AND right(regexp_replace(o.phone, '[^0-9]', '', 'g'), 9) = ? ORDER BY o.id DESC LIMIT 10`).all(l.owner_id, l.product_id, l.phone_key)]);
-    return { ...row(l, now), demos: await demos.ofLead(l.id), owner: l.owner, owner_code: l.owner_code, owner_level: l.owner_level, owner_status: l.owner_status, check: whyCheck(l, now, asks.some((a) => a.status === 'open')), events, meetings: meetings.map(meetRow),
+    return { ...row(l, now), demos: await demos.ofLead(l.id), shops: LIVEROW(l) ? await walkins.like(l.product_id, l.phone_key) : [], owner: l.owner, owner_code: l.owner_code, owner_level: l.owner_level, owner_status: l.owner_status, check: whyCheck(l, now, asks.some((a) => a.status === 'open')), events, meetings: meetings.map(meetRow),
       asks: asks.map((a) => ({ ...a, why: WHY[a.reason] || '' })), like: like.map((x) => ({ ...x, same_phone: !!x.same_phone, same_name: !!x.same_name })), orders: orders.map((o) => ({ ...o, other: !!o.other })) };
   });
   // What the office decides: accept (after a check), extend, transfer, keep (a request is answered with no) or lost. Always with a reason.

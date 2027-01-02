@@ -34,7 +34,7 @@ module.exports = ({ route, HttpError, bad, str, int, cleanDistrict, cleanEmail, 
   const note = (id, who, kind, o = {}) => db.prepare('INSERT INTO dealer_notes (branch_id, kind, old_value, new_value, note, who) VALUES (?,?,?,?,?,?)').run(id, kind, o.old || '', o.now || '', o.note || '', who);
   const services = () => db.prepare('SELECT id, name FROM products WHERE active = 1 ORDER BY name').all();
   const ROW = `SELECT b.*, d.name AS shop, d.kind, d.reg_no, d.owner_name, d.owner_phone, d.owner_email, d.owner_id,
-      o.name AS owner_login, o.role AS owner_role, o.agent_code AS owner_code, (SELECT COUNT(*) FROM dealer_visits v WHERE v.branch_id = b.id) AS visits, a.name AS agent, a.agent_code AS agent_code, m.name AS manager, m.agent_code AS manager_code, m.status AS manager_status, l.name AS leader, l.agent_code AS leader_code, l.status AS leader_status,
+      o.name AS owner_login, o.role AS owner_role, o.agent_code AS owner_code, (SELECT COUNT(*) FROM dealer_visits v WHERE v.branch_id = b.id) AS visits, (SELECT COUNT(*) FROM wa_clicks v WHERE v.branch_id = b.id) AS whatsapp, a.name AS agent, a.agent_code AS agent_code, m.name AS manager, m.agent_code AS manager_code, m.status AS manager_status, l.name AS leader, l.agent_code AS leader_code, l.status AS leader_status,
       i.nic, i.nic_key, COALESCE(i.ok, 0) AS id_ok, (SELECT COUNT(*) FROM id_photos p WHERE p.dealer_id = b.dealer_id)::int AS id_photos
     FROM dealer_branches b JOIN dealers d ON d.id = b.dealer_id LEFT JOIN users o ON o.id = d.owner_id LEFT JOIN users a ON a.id = b.agent_id
     LEFT JOIN users m ON m.id = b.manager_id LEFT JOIN users l ON l.id = b.leader_id LEFT JOIN dealer_ids i ON i.dealer_id = b.dealer_id`;
@@ -467,8 +467,10 @@ module.exports = ({ route, HttpError, bad, str, int, cleanDistrict, cleanEmail, 
     const s = await scope(user);
     const rows = await db.prepare(`SELECT b.id, b.dealer_id, b.state, b.reason, b.district, b.city, b.address, b.phone, b.hours, b.services, b.public_code, b.active_at, b.created_at, d.name AS shop, m.name AS manager, m.phone AS manager_phone,
         (SELECT COUNT(*) FROM dealer_visits v WHERE v.branch_id = b.id) AS visits, (SELECT COUNT(*) FROM dealer_visits v WHERE v.branch_id = b.id AND v.created_at >= ${sqlTime.daysAgo(6)}) AS visits_week,
-        (SELECT COUNT(*) FROM demos v WHERE v.branch_id = b.id AND v.state = 'new') AS demos_new, (SELECT COUNT(*) FROM demos v WHERE v.branch_id = b.id AND v.state = 'booked') AS demos_booked
-      FROM dealers d JOIN dealer_branches b ON b.dealer_id = d.id LEFT JOIN users m ON m.id = b.manager_id AND m.status = 'active' WHERE ${s.where} ORDER BY b.id`).all(s.arg);
+        (SELECT COUNT(*) FROM demos v WHERE v.branch_id = b.id AND v.state = 'new') AS demos_new, (SELECT COUNT(*) FROM demos v WHERE v.branch_id = b.id AND v.state = 'booked') AS demos_booked,
+        (SELECT COUNT(*) FROM wa_clicks v WHERE v.branch_id = b.id) AS whatsapp, (SELECT COUNT(*) FROM shop_customers v WHERE v.branch_id = b.id AND v.state IN ('open', 'review')) AS customers,
+        (SELECT COUNT(*) FROM shop_customers v WHERE v.branch_id = b.id AND v.state IN ('open', 'review') AND v.next_at <> '' AND v.next_at <= ?) AS customers_due
+      FROM dealers d JOIN dealer_branches b ON b.dealer_id = d.id LEFT JOIN users m ON m.id = b.manager_id AND m.status = 'active' WHERE ${s.where} ORDER BY b.id`).all(localNow().slice(0, 10), s.arg);
     // The code is shown only while it works, so nobody prints a QR that does not open.
     return { shops: rows.map(({ public_code, services: sells, ...b }) => ({ ...b, services: list(sells), dealer: b.active_at ? code('DL-', b.dealer_id) : '', branch: b.active_at ? code('BR-', b.id) : '', application: code('DA-', b.id),
       ...(b.state === 'active' ? { code: public_code, link: shopLink(public_code) } : {}) })) };
@@ -480,15 +482,20 @@ module.exports = ({ route, HttpError, bad, str, int, cleanDistrict, cleanEmail, 
   const SHOP_DAYS = 30;
   const cookie = (v, days) => `${COOKIE}=${v}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${days * 86400}${cookieSecure ? '; Secure' : ''}`;
   const tokenOf = (req) => { const t = parseCookies(req)[COOKIE] || ''; return /^[\w-]{32}$/.test(t) ? t : ''; };
-  const SEEN = 'SELECT b.id, d.name AS shop, b.city, b.district FROM dealer_branches b JOIN dealers d ON d.id = b.dealer_id';
+  const SEEN = 'SELECT b.id, b.public_code, d.name AS shop, b.city, b.district FROM dealer_branches b JOIN dealers d ON d.id = b.dealer_id';
   const seen = (b) => ({ shop: b.shop, city: b.city, district: b.district });
   const forget = async (req) => { const t = tokenOf(req); if (t) await db.prepare('DELETE FROM shop_sessions WHERE token_hash = ?').run(hash(t)); return { 'Set-Cookie': cookie('', 0) }; };
+  // The short number a customer's WhatsApp message carries: the code of the shop, and 4 letters of this phone.
+  const refOf = (b, token) => `${b.public_code}-${hash(`ref:${token}`).slice(0, 4).toUpperCase()}`;
   // The active shop this customer came from, or null. The order uses this (shop-sales.js).
   const shopOfVisitor = async (req) => { const t = tokenOf(req); return (t && await db.prepare(`${SEEN} JOIN shop_sessions s ON s.branch_id = b.id WHERE s.token_hash = ? AND s.expires_at > ? AND b.state = 'active'`).get(hash(t), Date.now())) || null; };
 
+  // For a WhatsApp click (walkins.js).
+  const visitorOf = async (req) => { const b = await shopOfVisitor(req); return b && { branch_id: b.id, key: hash(`visit:${tokenOf(req)}`), ref: refOf(b, tokenOf(req)) }; };
+
   route('GET', '/api/shop', async ({ req }) => {
     const b = await shopOfVisitor(req);
-    return b ? { shop: { ...seen(b), sells: await canSell(b.id) } } : { $headers: await forget(req), shop: null };
+    return b ? { shop: { ...seen(b), ref: refOf(b, tokenOf(req)), sells: await canSell(b.id) } } : { $headers: await forget(req), shop: null };
   });
   route('DELETE', '/api/shop', async ({ req }) => ({ $headers: await forget(req), shop: null }));
   route('POST', '/api/shop', async ({ body, req }) => {
@@ -497,12 +504,12 @@ module.exports = ({ route, HttpError, bad, str, int, cleanDistrict, cleanEmail, 
     // A wrong or stopped code also ends the shop from before, so a sale never goes to a shop the customer did not choose.
     if (!b) return { $headers: await forget(req), shop: null, gone: true };
     const before = await shopOfVisitor(req);
-    if (before && before.id !== b.id && body.change !== true) return { ask: true, shop: seen(b), now: seen(before) };
+    if (before && before.id !== b.id && body.change !== true) return { ask: true, shop: seen(b), now: { ...seen(before), ref: refOf(before, tokenOf(req)) } };
     const token = tokenOf(req) || crypto.randomBytes(24).toString('base64url');
     await db.prepare('DELETE FROM shop_sessions WHERE expires_at < ?').run(Date.now());
     await db.prepare('INSERT INTO shop_sessions (token_hash, branch_id, expires_at) VALUES (?,?,?) ON CONFLICT (token_hash) DO UPDATE SET branch_id = EXCLUDED.branch_id, expires_at = EXCLUDED.expires_at').run(hash(token), b.id, Date.now() + SHOP_DAYS * 86400000);
     await db.prepare('INSERT INTO dealer_visits (branch_id, visitor) VALUES (?,?) ON CONFLICT (branch_id, visitor) DO NOTHING').run(b.id, hash(`visit:${token}`));
-    return { $headers: { 'Set-Cookie': cookie(token, SHOP_DAYS) }, shop: seen(b) };
+    return { $headers: { 'Set-Cookie': cookie(token, SHOP_DAYS) }, shop: { ...seen(b), ref: refOf(b, token) } };
   });
 
   // Find a dealer: only active shops, and only what is on their sign anyway.
@@ -514,5 +521,5 @@ module.exports = ({ route, HttpError, bad, str, int, cleanDistrict, cleanEmail, 
 
   // For the bell: new ones, the ones being checked, and active shops whose manager is gone.
   const toCheck = async () => (await db.prepare(`SELECT COUNT(*) AS n FROM dealer_branches b LEFT JOIN users m ON m.id = b.manager_id WHERE b.state IN ('submitted', 'review') OR (b.state = 'active' AND (m.id IS NULL OR m.status <> 'active'))`).get()).n;
-  return { toCheck, owns, shopOfVisitor };
+  return { toCheck, owns, shopOfVisitor, visitorOf };
 };

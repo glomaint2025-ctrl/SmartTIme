@@ -1,4 +1,4 @@
-/* Admin -> Training: lessons and marketing files for the agents.
+/* Admin -> Training: lessons for the agents and the dealer shops, and marketing files for the agents.
    admin.js calls TN.training({ shell }) once and gets { view }. The agents see them on their own Training page (agent.js). */
 (function () {
   'use strict';
@@ -6,6 +6,7 @@
   const MB = 1024 * 1024;
   const PDF_MAX = 4 * MB; // the same as on the server
   const VIDEO_MAX = 50 * MB; // direct to Supabase Storage (bypasses Vercel 4.5 MB limit)
+  const WHO = [['', 'Agents and shops'], ['agent', 'Only agents'], ['dealer', 'Only dealer shops']];
   const NAME = { training: 'lesson', marketing: 'marketing file' };
 
   async function sendPdf(file) {
@@ -81,7 +82,8 @@
             ${lesson ? field('Lesson number', `<input class="input" name="sort" type="number" min="0" max="999" value="${v.sort}">`)
               : field('Product', `<select class="select" name="product_id">${opts([['', 'No product'], ...products.map((p) => [p.id, p.name])], v.product_id)}</select>`)}
           </div>
-          <label class="check"><input type="checkbox" name="active" ${v.active ? 'checked' : ''}> Show it to the agents</label>
+          ${lesson ? field('Who sees it', `<select class="select" name="for_who">${opts(WHO, v.for_who)}</select>`) : ''}
+          <label class="check"><input type="checkbox" name="active" ${v.active ? 'checked' : ''}> ${lesson ? 'Show it' : 'Show it to the agents'}</label>
           ${lesson ? `<div><label class="check"><input type="checkbox" name="home" ${v.home === 1 || v.on_home ? 'checked' : ''}> Everyone can watch it on the home page</label>
             <small class="muted">For a lesson with a video. Your other lessons show there with a lock, by name only. Until you choose one, the first lesson with a video is there.</small></div>` : ''}
           <div class="form-error" data-err hidden></div></form>`,
@@ -120,7 +122,7 @@
           const payload = {
             section, name: f.name.value, body: f.body.value || (video && !kept.image && !kept.file && !linkVal ? 'Video lesson' : ''),
             image: kept.image, file: kept.file, link: linkVal, lang: f.lang.value,
-            product_id: lesson ? null : f.product_id.value, sort: lesson ? f.sort.value : 0, active: f.active.checked, home: chose ? f.home.checked : undefined,
+            product_id: lesson ? null : f.product_id.value, sort: lesson ? f.sort.value : 0, active: f.active.checked, for_who: lesson ? f.for_who.value : undefined, home: chose ? f.home.checked : undefined,
           };
           const saved = await api(x ? `/api/admin/materials/${x.id}` : '/api/admin/materials', { method: x ? 'PUT' : 'POST', body: payload });
           const matId = x ? x.id : saved.id;
@@ -173,8 +175,8 @@
           ${rows.length ? `<div class="card mt-list">${rows.map((m) => `<div class="mt-row ${m.active ? '' : 'off'}">
             ${TN.materialPic(m)}
             <div class="grow"><b>${lesson && m.sort ? `${m.sort}. ` : ''}${esc(m.name)}</b>
-              <small>${[m.product, LANG[m.lang], m.body && 'Text', m.image && 'Photo', m.file && 'PDF', m.link && (TN.isVideo(m.link) ? 'Video' : 'Link')].filter(Boolean).map(esc).join(' &middot; ')}</small>
-              ${lesson && m.active ? `<small>${m.done} of ${agents} agents finished it</small>` : ''}${notHome(m) ? `<small class="mt-warn">${icon('alert', 'sm')}${notHome(m)}</small>` : m.on_home ? `<small class="mt-warn ok">${icon('check', 'sm')}On the home page</small>` : ''}</div>
+              <small>${[m.product, lesson && m.for_who && WHO.find((w) => w[0] === m.for_who)[1], LANG[m.lang], m.body && 'Text', m.image && 'Photo', m.file && 'PDF', m.link && (TN.isVideo(m.link) ? 'Video' : 'Link')].filter(Boolean).map(esc).join(' &middot; ')}</small>
+              ${lesson && m.active ? `<small>${m.for_who === 'dealer' ? '' : `${m.done} of ${agents} agents finished it`}${m.for_who ? '' : '. '}${m.for_who === 'agent' ? '' : `${m.done_shops} ${m.done_shops === 1 ? 'person' : 'people'} of dealer shops finished it`}</small>` : ''}${notHome(m) ? `<small class="mt-warn">${icon('alert', 'sm')}${notHome(m)}</small>` : m.on_home ? `<small class="mt-warn ok">${icon('check', 'sm')}On the home page</small>` : ''}</div>
             ${m.active ? '' : '<span class="badge warn">Hidden</span>'}
             <span data-up="${m.id}">${ringHtml(uploads.get(m.id))}</span>
             <div class="row" style="gap:6px"><button class="btn sm ghost" data-edit="${m.id}">${icon('edit', 'sm')}Change</button>

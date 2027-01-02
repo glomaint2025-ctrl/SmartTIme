@@ -38,7 +38,7 @@
     shell.setBadge('orders', w.slips + w.deliver);
     shell.setBadge('applicants', w.agents + w.new_shops);
     shell.setBadge('renewals', w.renewals);
-    shell.setBadge('leads', w.leads + w.demos);
+    shell.setBadge('leads', w.leads + w.demos + w.shop_customers);
     shell.setBadge('dealers', w.dealers);
     shell.setBadge('packages', w.kits);
     shell.setBadge('messages', w.unread);
@@ -54,12 +54,13 @@
     if (w.kits) todo.push({ icon: 'box', tone: 'warn', label: `${many(w.kits, 'dealer package', 'dealer packages')} to do`, sub: 'A payment, artwork, printing or a question', href: '#packages' });
     if (w.leads) todo.push({ icon: 'briefcase', tone: 'warn', label: `${many(w.leads, 'customer lead', 'customer leads')} to check`, sub: 'The days are over, or an agent asks', href: '#leads' });
     if (w.demos) todo.push({ icon: 'store', tone: 'warn', label: `${many(w.demos, 'demo', 'demos')} to check`, sub: 'The shop did not answer, said no, or is not active', href: '#leads' });
+    if (w.shop_customers) todo.push({ icon: 'store', tone: 'warn', label: `${many(w.shop_customers, 'shop customer', 'shop customers')} to check`, sub: 'An agent or another shop talks to them too', href: '#leads' });
     if (w.checks) todo.push({ icon: 'briefcase', tone: 'warn', label: `Decide who gets the commission of ${many(w.checks, 'order', 'orders')}`, sub: 'Lead of another agent, or an own order', href: '#payouts', go: () => { payTab = 'check'; if (location.hash === '#payouts') shell.refresh(); else location.hash = 'payouts'; } });
     if (w.shop_sales) todo.push({ icon: 'store', tone: 'warn', label: `Decide the shop commission of ${many(w.shop_sales, 'order', 'orders')}`, sub: 'The order came through a dealer shop', href: '#payouts', go: () => { payTab = 'shop'; if (location.hash === '#payouts') shell.refresh(); else location.hash = 'payouts'; } });
     if (w.asks) todo.push({ icon: 'wallet', tone: 'warn', label: `Pay ${many(w.asks, 'dealer shop', 'dealer shops')}`, sub: 'The owner asked for a payout', href: '#payouts', go: () => { payTab = 'pay'; if (location.hash === '#payouts') shell.refresh(); else location.hash = 'payouts'; } });
     if (w.no_cost) todo.push({ icon: 'alert', tone: 'warn', label: `Add your cost: commission of ${many(w.no_cost, 'order', 'orders')} waits`, sub: 'It cannot be approved without the cost', href: '#payouts' });
     if (w.commissions) todo.push({ icon: 'wallet', tone: 'ok', label: `Approve commission of ${many(w.commissions, 'order', 'orders')}`, sub: 'The time for refunds is over', href: '#payouts' });
-    if (w.unread) todo.push({ icon: 'chat', tone: 'info', label: many(w.unread, 'unread message', 'unread messages'), sub: 'From your agents', href: '#messages' });
+    if (w.unread) todo.push({ icon: 'chat', tone: 'info', label: many(w.unread, 'unread message', 'unread messages'), sub: 'From your agents and shops', href: '#messages' });
     if (w.low_keys.length) todo.push({ icon: 'key', tone: 'bad', label: 'Running low on keys', sub: w.low_keys.slice(0, 3).map((k) => `${k.name} (${k.keys})`).join(', '), href: '#products' });
     if (w.errors) todo.push({ icon: 'alert', tone: 'bad', label: `${many(w.errors, 'error', 'errors')} on the site`, sub: 'Something broke and is not marked as fixed', href: '#errors' });
     if (w.backup) todo.push({ icon: 'shield', tone: w.backup === 'failed' ? 'bad' : 'warn', label: { off: 'Turn on backups', failed: 'The last backup failed', late: 'No new backup in 2 days' }[w.backup], sub: 'A copy of the shop, if something goes wrong', href: '#backup' });
@@ -133,7 +134,7 @@
   // The Applicants page (steps, notes and next calls) is in admin-applicants.js.
   const applicants = TN.applicants({ shell, approve: (...a) => approveAgent(...a), reject: (...a) => rejectAgent(...a), shops: { approve: (...a) => dealers.approve(...a), open: (x) => dealers.open(x) } });
   // The Dealer shops page is in admin-dealers.js.
-  const dealers = TN.dealers({ shell });
+  const dealers = TN.dealers({ shell, chat: (id) => openStoreChat(id) });
   const packages = TN.packages({ shell, finance }); // admin-packages.js
   // The Leads page (customers agents are talking to, and meetings) is in leads.js.
   const leads = TN.leads.office({ shell });
@@ -2437,7 +2438,7 @@
     const nTeam = (kids.get(a.id) || []).length;
     const w = a.stats;
 
-    const head = `<div class="ag-top"><span class="avatar lv-${lvl}">${esc(TN.initials(a.name))}</span>
+    const head = `<div class="ag-top">${a.photo ? `<img class="ag-photo" src="${esc(a.photo)}" alt="">` : `<span class="avatar lv-${lvl}">${esc(TN.initials(a.name))}</span>`}
         <div><h2>${esc(a.name)}</h2><p><span class="lv-text-${lvl}">${kindName(lvl)}</span> <span class="muted">${a.district ? `in ${esc(a.district)}` : 'without a district'}</span></p>${TN.statusPill(a.status)}</div></div>
       <div class="ag-facts"><span class="code-pill">${esc(a.agent_code)}</span>${a.phone ? `<span>${icon('phone', 'sm')}${esc(a.phone)}</span>` : ''}<span>${icon('mail', 'sm')}${esc(a.email)}</span>
         ${a.city ? `<span>${icon('pin', 'sm')}${esc(a.city)}</span>` : ''}<span>${icon('calendar', 'sm')}Joined ${TN.fmtDate(a.created_at)}</span></div>
@@ -2447,6 +2448,7 @@
         <button type="button" class="btn ghost" id="moveA">${icon('users', 'sm')}Change leader</button>
         <button type="button" class="btn ghost" id="payBtn">${icon('wallet', 'sm')}Record payout</button>
         ${a.status !== 'pending' ? `<button type="button" class="btn ghost" id="msgA">${icon('chat', 'sm')}Message</button>` : ''}
+        ${a.photo ? `<button type="button" class="btn ghost" id="picA">${icon('trash', 'sm')}Remove photo</button>` : ''}
         <button type="button" class="btn ghost" id="sendA">${icon('send', 'sm')}Send email or SMS</button></div>
       <dl class="ag-money">${[['Own sales', money(a.sales), `${a.orders} order${a.orders === 1 ? '' : 's'}`], ['Earned', money(w.earned), `${money(w.pending)} pending`],
         [w.balance < 0 ? 'Owes' : 'To pay', money(Math.abs(w.balance)), `${money(w.paid)} paid so far`, w.balance < 0], ...(hasTeam ? [['Team sales', money(totals.sales), `${first} got ${money(w.team_earned)}`]] : [])]
@@ -2632,6 +2634,10 @@
     if ($('#okA', m.el)) $('#okA', m.el).onclick = () => approveAgent(a, all, reopen);
     $('#payBtn', m.el).onclick = () => payoutForm(a.id, () => { m.close(); if (opts.box) onDone(); });
     $('#sendA', m.el).onclick = () => sendForm(a);
+    if ($('#picA', m.el)) $('#picA', m.el).onclick = async () => {
+      if (!(await TN.confirmBox(`Customers of ${a.name} do not see it any more. ${a.name} can add a new one.`, { title: 'Remove this photo?', okText: 'Remove', danger: true }))) return;
+      try { await api(`/api/admin/agents/${a.id}/photo`, { method: 'DELETE' }); a.photo = ''; toast('Photo removed'); $('.ag-photo', m.el).remove(); $('#picA', m.el).remove(); } catch (ex) { toast(ex.message, 'error'); }
+    };
     if ($('#msgA', m.el)) $('#msgA', m.el).onclick = () => { m.close(); openStoreChat(a.id); };
 
     let rows = [];
@@ -3116,9 +3122,9 @@
 
   // ============================================================ MESSAGES
   // Every chat in one place: agents with the store (you answer these) and agents with each other (you can read these).
-  let pendingConv = null; // { id, agentId }: open this store chat when the Messages page loads
+  let pendingConv = null; // { id, a }: open this store chat when the Messages page loads
   async function openStoreChat(agentId) {
-    try { const r = await api('/api/admin/messages/start', { method: 'POST', body: { agent_id: agentId } }); pendingConv = { id: r.id, agentId }; }
+    try { const r = await api('/api/admin/messages/start', { method: 'POST', body: { agent_id: agentId } }); pendingConv = r; }
     catch (ex) { toast(ex.message, 'error'); return; }
     if (location.hash === '#messages') shell.refresh(); else location.hash = 'messages';
   }
@@ -3131,9 +3137,9 @@
     let q = '';
     let lastId = 0;
     view.innerHTML = `<div class="chips" id="mchips" style="margin-bottom:12px"></div>
-      <div class="msg-wrap" id="mw"><aside class="msg-side"><div class="input-group" style="margin-bottom:10px">${icon('search', 'sm')}<input class="input" id="mq" type="search" placeholder="Find an agent" aria-label="Find an agent"></div>
+      <div class="msg-wrap" id="mw"><aside class="msg-side"><div class="input-group" style="margin-bottom:10px">${icon('search', 'sm')}<input class="input" id="mq" type="search" placeholder="Find an agent or a shop" aria-label="Find an agent or a shop"></div>
         <div id="mlist"></div></aside><section class="msg-main" id="mmain"></section></div>`;
-    const who = (c) => (c.kind === 'store' ? `${esc(c.a.name)}` : `${esc(c.a.name)} &harr; ${esc(c.b.name)}`);
+    const who = (c) => (c.kind === 'store' ? `${esc(c.a.name)}${c.a.shop ? ` (${esc(c.a.shop)})` : ''}` : `${esc(c.a.name)} &harr; ${esc(c.b.name)}`);
     const avatar = (c) => (c.kind === 'store' ? `<span class="avatar msg-av lv-${c.a.level}">${esc(TN.initials(c.a.name))}</span>`
       : `<span class="msg-av2"><span class="avatar lv-${c.a.level}">${esc(TN.initials(c.a.name))}</span><span class="avatar lv-${c.b.level}">${esc(TN.initials(c.b.name))}</span></span>`);
     const renderList = () => {
@@ -3142,7 +3148,7 @@
       $('#mchips').innerHTML = [['', 'All'], ['unread', 'Waiting for you'], ['store', 'With the store'], ['team', 'Between agents']]
         .map(([k, l]) => `<button class="chip ${tab === k ? 'active' : ''}" data-tab="${k}">${l} <span class="count">${counts[k]}</span></button>`).join('');
       const rows = convs.filter((c) => (!tab || (tab === 'unread' ? c.unread : c.kind === tab))
-        && (!s || `${c.a.name} ${c.a.code} ${c.b ? `${c.b.name} ${c.b.code}` : ''}`.toLowerCase().includes(s)));
+        && (!s || `${c.a.name} ${c.a.code} ${c.a.shop || ''} ${c.b ? `${c.b.name} ${c.b.code}` : ''}`.toLowerCase().includes(s)));
       $('#mlist').innerHTML = rows.length ? rows.map((c) => `<button type="button" class="msg-row ${c.id === cur ? 'on' : ''}" data-conv="${c.id}">${avatar(c)}
           <span class="msg-row-t"><b>${who(c)}</b><small>${c.last ? `${c.last.from_admin ? 'You: ' : ''}${esc(c.last.body)}` : ''}</small></span>
           <span class="msg-row-e">${c.last ? `<small>${TN.timeAgo(c.last.at)}</small>` : ''}${c.unread ? `<span class="badge brand">${c.unread}</span>` : c.kind === 'team' ? '<span class="badge">read only</span>' : ''}</span></button>`).join('')
@@ -3162,8 +3168,8 @@
       lastId = newest;
       const draft = $('#mtext') ? $('#mtext').value : '';
       const head = c ? (c.kind === 'store'
-        ? `${avatar(c)}<div style="flex:1;min-width:0"><b>${esc(c.a.name)}</b><div class="small muted">${LEVEL_NAME[c.a.level] || 'Agent'} &middot; ${esc(c.a.code)}${c.a.district ? ` &middot; ${esc(c.a.district)}` : ''}</div></div>
-           <button type="button" class="btn sm ghost" data-profile="${c.a.id}">${icon('user', 'sm')}<span class="desktop-only">Profile</span></button>`
+        ? `${avatar(c)}<div style="flex:1;min-width:0"><b>${esc(c.a.name)}</b><div class="small muted">${c.a.shop ? `Dealer shop &middot; ${esc(c.a.shop)}` : `${LEVEL_NAME[c.a.level] || 'Agent'} &middot; ${esc(c.a.code)}`}${c.a.district ? ` &middot; ${esc(c.a.district)}` : ''}</div></div>
+           ${c.a.shop ? '' : `<button type="button" class="btn sm ghost" data-profile="${c.a.id}">${icon('user', 'sm')}<span class="desktop-only">Profile</span></button>`}`
         : `${avatar(c)}<div style="flex:1;min-width:0"><b>${esc(c.a.name)} &harr; ${esc(c.b.name)}</b><div class="small muted">${LEVEL_NAME[c.a.level]} and ${LEVEL_NAME[c.b.level]} &middot; chat between agents</div></div>`) : '';
       // Store chats: the store's messages (any admin) on the right. Agent-to-agent chats: the leader on the right,
       // with both names shown.
@@ -3176,7 +3182,7 @@
           : `<div class="msg-empty small">${icon('chat')}<span>No messages yet. Write the first one.</span></div>`}</div>
         ${t.can_reply ? `<form class="msg-send" id="msend"><textarea class="input" id="mtext" rows="1" maxlength="2000" placeholder="Reply as the store" aria-label="Message"></textarea>
           <button class="btn primary icon-btn" id="mgo" aria-label="Send">${icon('send', 'sm')}</button></form>
-          <p class="msg-note">The agent sees this as from the store. Other admins see it too.</p>`
+          <p class="msg-note">They see this as from the store. Other admins see it too.</p>`
           : `<p class="msg-note readonly">${icon('eye', 'sm')}You can read this chat between two agents. To talk to one of them, open their store chat ("New message").</p>`}`;
       if ($('#mtext')) $('#mtext').value = draft;
       const b = $('#mbody'); b.scrollTop = b.scrollHeight;
@@ -3210,8 +3216,7 @@
     };
     // A chat just started from "New message" or an agent's profile has no messages yet, so it isn't in the list: add it.
     if (pend && !convs.some((c) => c.id === pend.id)) {
-      const ag = (await api('/api/admin/agents')).find((x) => x.id === pend.agentId);
-      if (ag) convs.unshift({ id: pend.id, kind: 'store', a: { id: ag.id, name: ag.name, level: ag.level, code: ag.agent_code, district: ag.district }, b: null, last: null, unread: 0, count: 0 });
+      convs.unshift({ id: pend.id, kind: 'store', a: pend.a, b: null, last: null, unread: 0, count: 0 });
     }
     renderList();
     if (cur && convs.some((c) => c.id === cur)) open(cur); else renderEmpty();

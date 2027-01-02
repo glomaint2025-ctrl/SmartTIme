@@ -335,11 +335,27 @@
   const shopLine = (s) => (s ? `<div class="agent-strip shop-strip"><div class="wrap">${icon('store', 'sm')}<span>Your shop: <b>${esc(s.shop)}</b>, ${esc(s.city)}</span><span class="badge ok">Approved dealer</span><span class="spacer"></span><button type="button" data-clear-shop>Remove</button></div></div>` : '');
   const shopGone = () => `<div class="agent-strip shop-strip gone" role="status"><div class="wrap">${icon('info', 'sm')}<span>This shop code does not work now. You can still see all products.</span><span class="spacer"></span><a href="/dealers">Find a dealer shop</a></div></div>`;
   function showShop(s, gone = false) {
-    if (s) store.set('shop', { shop: s.shop, city: s.city, at: Date.now() }); else store.del('shop');
+    if (s) store.set('shop', { shop: s.shop, city: s.city, ref: s.ref || '', at: Date.now() }); else store.del('shop');
     const box = $('#shopLine');
     if (box) box.innerHTML = gone ? shopGone() : shopLine(s);
     document.dispatchEvent(new Event('tn:shop')); // the checkout asks for an agent only when no shop sells
   }
+  // A WhatsApp button of the store, used by somebody who came with the link of a shop: the message says which shop, with a short number, and the tap is counted once.
+  // product = its id, or 0 for the button at the bottom of the page.
+  function shopWa(url, product) {
+    const s = shopHint();
+    if (!s || !s.ref || !/^https:\/\/wa\.me\/\d/.test(url)) return url;
+    fetch('/api/shop/whatsapp', { method: 'POST', keepalive: true, credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ product_id: product || 0 }) }).catch(() => {});
+    const u = new URL(url);
+    u.searchParams.set('text', `${u.searchParams.get('text') || 'Hi'}\n(Shop: ${s.shop}, ${s.ref})`);
+    return u.href.replace(/\+/g, '%20');
+  }
+  document.addEventListener('click', (e) => {
+    const a = e.target.closest && e.target.closest('a[data-wa]');
+    if (!a) return;
+    if (!a.dataset.url) a.dataset.url = a.href;
+    a.href = shopWa(a.dataset.url, Number(a.dataset.wa));
+  }, true);
   async function checkShop() {
     const u = new URL(location.href);
     const code = u.searchParams.get('shop');
@@ -609,7 +625,7 @@
     if (!phones.length && !s.whatsapp && !address) return '';
     return `<div class="f-contact" id="contact"><h4>Contact us</h4>${s.company ? `<p>${esc(s.company)}</p>` : ''}
         ${phones.map((p) => `<a href="tel:${esc(p.replace(/[^\d+]/g, ''))}">${icon('phoneCall', 'sm')}<span>${esc(p)}</span></a>`).join('')}
-        ${s.whatsapp ? `<a href="https://wa.me/${esc(s.whatsapp)}" target="_blank" rel="noopener">${icon('whatsapp', 'sm')}<span>WhatsApp us</span></a>` : ''}
+        ${s.whatsapp ? `<a data-wa="0" href="https://wa.me/${esc(s.whatsapp)}" target="_blank" rel="noopener">${icon('whatsapp', 'sm')}<span>WhatsApp us</span></a>` : ''}
         ${address ? `<a href="https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(address)}" target="_blank" rel="noopener">${icon('pin', 'sm')}<span>${esc(address)}</span></a>` : ''}</div>`;
   }
   function storeFooter(s) {
@@ -796,6 +812,34 @@
     return resizeImage(file);
   }
 
+  // The middle of a photo as a small square, for the picture of a person.
+  async function squarePhoto(file, size) {
+    const img = new Image(); img.src = await resizeImage(file, 1600, 'image/jpeg'); await img.decode();
+    const side = Math.min(img.width, img.height); const c = document.createElement('canvas'); c.width = c.height = Math.min(size, side);
+    // A tall photo of a person has the face in the upper part.
+    c.getContext('2d').drawImage(img, (img.width - side) / 2, (img.height - side) / (img.height > img.width ? 4 : 2), side, side, 0, 0, c.width, c.height);
+    return c.toDataURL('image/jpeg', 0.86);
+  }
+
+  // A training lesson: its card, and its window. url marks it as finished, for this person; then() draws the page again.
+  const LESSON_LANG = { en: 'English', si: 'සිංහල', ta: 'தமிழ்' };
+  const lessonCard = (m, i) => `<button type="button" class="card mt-card" data-lesson="${m.id}">${materialPic(m)}
+      <span class="mt-in"><small><span>Lesson ${m.sort || i + 1}</span> ${m.lang ? `<span class="badge">${LESSON_LANG[m.lang]}</span>` : ''}</small><b>${esc(m.name)}</b>
+      ${m.done ? `<span class="badge ok">${icon('check', 'sm')}Finished</span>` : '<span class="badge">Not finished</span>'}</span></button>`;
+  function openLesson(m, url, then) {
+    const box = modal({ title: m.name, wide: true,
+      body: `<div class="mt-lesson">${isVideo(m.link) ? `<div class="vid-prev">${videoEmbed(m.link, m.name)}</div>` : ''}
+          ${m.image ? `<img src="${esc(m.image)}" alt="">` : ''}${m.body ? `<pre class="mt-text full">${esc(m.body)}</pre>` : ''}
+          <div class="row wrap-row">${m.file ? `<a class="btn sm ghost" href="${esc(m.file)}" target="_blank" rel="noopener">${icon('receipt', 'sm')}PDF</a>` : ''}
+          ${m.link ? `<a class="btn sm ghost" href="${esc(m.link)}" target="_blank" rel="noopener">${icon(isVideo(m.link) ? 'play' : 'link', 'sm')}${isVideo(m.link) ? 'Video' : 'Open link'}</a>` : ''}</div></div>`,
+      foot: `<button class="btn ghost" data-close>Close</button><button class="btn ${m.done ? 'ghost' : 'primary'}" data-done>${icon('check', 'sm')}${m.done ? 'Mark as not finished' : 'I finished this lesson'}</button>` });
+    $('[data-done]', box.el).onclick = async (e) => {
+      const b = e.currentTarget;
+      setBusy(b, true);
+      try { await api(url, { method: 'POST', body: { done: !m.done } }); m.done = !m.done; box.close(); then(); } catch (ex) { toast(ex.message, 'error'); setBusy(b, false); }
+    };
+  }
+
   // Orders placed on this device, so customers can find their order page again.
   function myOrders() { return store.get('myOrders', []).filter((o) => o && o.no && o.t); }
   function rememberOrder(no, t, total) {
@@ -821,7 +865,7 @@
     icon, esc, $, $$, money, num, initials, fmtDate, timeAgo, store, debounce, api, toast, modal, confirmBox, setBusy, copyText,
     applyTheme, dashModal, applyPalette, getRef, captureRef, clearRef, refQuery, Buying, buyNow, loadSettings, payDays, payLater, payBadge, loadMe, loadProducts, loadCategories, inMyLanguage, media, productCards,
     skeletonCards, discountPct, stockNote, productUrl, mountStore, robot, agreeBox, orderLines, orderTotals, barChart, lastNDays,
-    statusPill, STATUS_LABEL, DISTRICTS, townOf, chatHtml, videoEmbed, maxQty, LEVEL_NAME, TYPE_LABEL, TYPE_ICON, rememberOrder, myOrders, resizeImage, readUpload, isPdf, isVideo, materialPic,
+    statusPill, STATUS_LABEL, DISTRICTS, townOf, chatHtml, videoEmbed, maxQty, LEVEL_NAME, TYPE_LABEL, TYPE_ICON, rememberOrder, myOrders, resizeImage, squarePhoto, lessonCard, openLesson, shopWa, readUpload, isPdf, isVideo, materialPic,
     perMonth, planMonths, isLength, canBuy, ASK_PRICE, setupNote,
     settings: null, user: null, productMap: null, planMap: null,
     setCurrency(c) { CURRENCY = c || 'Rs.'; },

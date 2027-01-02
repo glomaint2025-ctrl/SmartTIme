@@ -122,7 +122,7 @@
         </div>
         <p class="pay-later" id="payLater">${TN.payLater()}</p>
         ${isAgent ? '' : facts}
-        ${askUrl ? `<a class="pdp-ask" target="_blank" rel="noopener" href="${askUrl}">${icon('whatsapp', 'sm')}Ask a question on WhatsApp</a>` : ''}
+        ${askUrl ? `<a class="pdp-ask" data-wa="${p.id}" target="_blank" rel="noopener" href="${askUrl}">${icon('whatsapp', 'sm')}Ask a question on WhatsApp</a>` : ''}
       </div>
       ${isAgent ? `<section class="pdp-agent" aria-labelledby="agentShareH">
         <h2 id="agentShareH">Share with your customer</h2>
@@ -208,7 +208,7 @@
 
   $('#buyBtn').onclick = $('#stickyAdd').onclick = () => {
     if (plan.billing !== 'ask') TN.buyNow(plan.id, qty);
-    else if (settings.whatsapp) window.open(priceUrl, '_blank', 'noopener');
+    else if (settings.whatsapp) window.open(TN.shopWa(priceUrl, p.id), '_blank', 'noopener');
     else location.href = priceUrl;
   };
   $('#shareBtn').onclick = async () => {

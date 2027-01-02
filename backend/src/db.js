@@ -691,6 +691,57 @@ CREATE TABLE IF NOT EXISTS payout_asks (
 CREATE UNIQUE INDEX IF NOT EXISTS idx_payout_asks_one ON payout_asks (user_id) WHERE state = 'open';
 ALTER TABLE dealer_staff ENABLE ROW LEVEL SECURITY;
 ALTER TABLE payout_asks ENABLE ROW LEVEL SECURITY`;
+// Customers who walk into a dealer shop, with what the shop did, and the WhatsApp clicks of customers who came with the link of a shop (backend/src/walkins.js).
+// materials.for_who: '' = a lesson for agents and shops, 'agent' or 'dealer' = only for them.
+const ADD_PHOTO = "ALTER TABLE users ADD COLUMN IF NOT EXISTS photo TEXT NOT NULL DEFAULT ''"; // the picture of an agent, for their customer page
+const ADD_WALKINS = `CREATE TABLE IF NOT EXISTS shop_customers (
+  id SERIAL PRIMARY KEY,
+  branch_id INTEGER NOT NULL REFERENCES dealer_branches(id) ON DELETE CASCADE,
+  product_id INTEGER REFERENCES products(id) ON DELETE SET NULL,
+  product_name TEXT NOT NULL,
+  business TEXT NOT NULL,
+  person TEXT NOT NULL,
+  phone TEXT NOT NULL,
+  phone_key TEXT NOT NULL,
+  biz_key TEXT NOT NULL,
+  district TEXT NOT NULL DEFAULT '',
+  needs TEXT NOT NULL DEFAULT '',
+  state TEXT NOT NULL,
+  kept_until TEXT NOT NULL DEFAULT '',
+  next_at TEXT NOT NULL DEFAULT '',
+  order_id INTEGER REFERENCES orders(id) ON DELETE SET NULL,
+  reason TEXT NOT NULL DEFAULT '',
+  consent_at TEXT NOT NULL,
+  request_key TEXT NOT NULL UNIQUE,
+  user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  who TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT (${T}),
+  updated_at TEXT NOT NULL DEFAULT (${T}),
+  closed_at TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_shop_customers_branch ON shop_customers (branch_id);
+CREATE INDEX IF NOT EXISTS idx_shop_customers_phone ON shop_customers (product_id, phone_key);
+CREATE TABLE IF NOT EXISTS shop_customer_events (
+  id SERIAL PRIMARY KEY,
+  customer_id INTEGER NOT NULL REFERENCES shop_customers(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL,
+  note TEXT NOT NULL DEFAULT '',
+  who TEXT NOT NULL DEFAULT '',
+  office INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (${T})
+);
+CREATE INDEX IF NOT EXISTS idx_shop_customer_events ON shop_customer_events (customer_id);
+ALTER TABLE materials ADD COLUMN IF NOT EXISTS for_who TEXT NOT NULL DEFAULT '';
+CREATE TABLE IF NOT EXISTS wa_clicks (
+  id SERIAL PRIMARY KEY,
+  branch_id INTEGER NOT NULL REFERENCES dealer_branches(id) ON DELETE CASCADE,
+  product_id INTEGER NOT NULL DEFAULT 0,
+  visitor TEXT NOT NULL,
+  ref TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (${T}),
+  UNIQUE (branch_id, visitor, product_id)
+);
+${['shop_customers', 'shop_customer_events', 'wa_clicks'].map((t) => `ALTER TABLE ${t} ENABLE ROW LEVEL SECURITY`).join(';\n')}`;
 // The one-time branding and training package of a dealer shop (backend/src/kits.js). It is not an order: nothing here makes commission, a renewal or a sale.
 // kit_payments keeps every amount that came in or went back. One bank reference counts once. dealer_certs: one valid certificate for each branch.
 const ADD_KITS = `CREATE TABLE IF NOT EXISTS kit_orders (
@@ -1139,6 +1190,8 @@ ${ADD_SHOP_TEAM};
 ${ADD_KITS};
 ${ADD_IDS};
 ${ADD_AGENT_IDS};
+${ADD_WALKINS};
+${ADD_PHOTO};
 ${ADD_SECURITY}`;
 const TABLES = ['users', 'sessions', 'categories', 'products', 'plans', 'agent_overrides', 'orders', 'order_items', 'license_keys', 'payouts', 'settings', 'order_commissions', 'files', 'password_tokens', 'conversations', 'messages', 'message_reads', 'tries', 'audit_log', 'phone_codes', 'refunds', 'ledger', 'subs', 'materials', 'material_done'];
 // Every table of the shop, in the order they are made. Read from the schema itself, so a backup can't forget a new one.
@@ -1290,6 +1343,8 @@ function init() {
         try { await query('SELECT 1 FROM dealer_certs LIMIT 1'); } catch (e) { if (e.code !== '42P01') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_KITS}`); }
         try { await query('SELECT 1 FROM id_photos LIMIT 1'); } catch (e) { if (e.code !== '42P01') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_IDS}`); }
         try { await query('SELECT 1 FROM agent_id_photos LIMIT 1'); } catch (e) { if (e.code !== '42P01') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_AGENT_IDS}`); }
+        try { await query('SELECT 1 FROM wa_clicks LIMIT 1'); } catch (e) { if (e.code !== '42P01') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_WALKINS}`); }
+        try { await query('SELECT photo FROM users LIMIT 1'); } catch (e) { if (e.code !== '42703') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_PHOTO}`); }
       }
     }
     if (!ready) {

@@ -156,7 +156,7 @@ function publicUser(u) {
   return {
     id: u.id, role: u.role, name: u.name, email: u.email, phone: u.phone, city: u.city,
     status: u.status, agent_code: u.agent_code, bank_details: u.bank_details, created_at: u.created_at,
-    parent_id: u.parent_id || null, level: u.level || 1, district: u.district || '',
+    parent_id: u.parent_id || null, level: u.level || 1, district: u.district || '', photo: u.photo || '',
     must_change_password: !!u.must_change_password,
   };
 }
@@ -541,7 +541,7 @@ route('GET', '/api/products/:id', async ({ params, query, user }) => {
 route('GET', '/api/ref/:code', async ({ params }) => {
   const a = await getAgentByCode(params.code);
   if (!a) throw new HttpError(404, 'Agent code not found');
-  return { name: a.name, code: a.agent_code, district: a.district || '' };
+  return { name: a.name, code: a.agent_code, district: a.district || '', photo: a.photo || '' };
 });
 
 // The people at the office a customer can choose at the checkout: names only, never their email.
@@ -1493,7 +1493,7 @@ route('GET', '/api/agent/notifications', { role: 'agent' }, async ({ user }) => 
     // Sign-ins from a new device, and 5 or more wrong passwords.
     all(`SELECT code, n, place, at t FROM audit_log WHERE at >= ${since} AND ((user_id = ? AND code = 'signin' AND what LIKE '%new device%') OR (code = ? AND level = 'bad'))
        ORDER BY id DESC LIMIT 20`, user.id, `wrong:${user.id}`),
-    all(`SELECT section, name, shown_at t FROM materials WHERE active = 1 AND shown_at >= ${since} ORDER BY shown_at DESC LIMIT 10`),
+    all(`SELECT section, name, shown_at t FROM materials WHERE active = 1 AND for_who <> 'dealer' AND shown_at >= ${since} ORDER BY shown_at DESC LIMIT 10`),
   ]);
   const ids = chats.map((c) => c.id);
   const [unread, messages, store] = await Promise.all([unreadFor(user.id, ids),
@@ -1583,6 +1583,31 @@ route('DELETE', '/api/agent/team/:id', { role: 'agent' }, async ({ params, user,
 route('PUT', '/api/agent/profile', { role: 'agent' }, async () => {
   throw new HttpError(403, 'Only the store can change your details. Send them a message to ask for a change.');
 });
+// The picture of an agent, for the page their customers see. The office can take it away.
+async function setPhoto(id, url) {
+  const old = await tx(async () => {
+    const u = await db.prepare("SELECT photo FROM users WHERE id = ? AND role = 'agent' FOR UPDATE").get(id);
+    if (!u) throw new HttpError(404, 'Agent not found');
+    await db.prepare('UPDATE users SET photo = ? WHERE id = ?').run(url, id);
+    return u.photo;
+  });
+  if (old) { try { await removeFile(old); } catch (e) { console.error('Could not delete a file:', e.message); } }
+  return old;
+}
+route('PUT', '/api/agent/photo', { role: 'agent', bodyLimit: 2 * 1024 * 1024 }, async ({ body, user, log }) => {
+  if (!await sec.countTry('agent-photo', `user:${user.id}`, { max: 10 })) throw new HttpError(429, 'Too many at once. Wait 15 minutes and try again.');
+  const photo = await saveImage(body.data, 1024 * 1024, 'agent-');
+  await setPhoto(user.id, photo);
+  await log({ kind: 'users', what: 'Changed their own photo' });
+  return { photo };
+});
+route('DELETE', '/api/agent/photo', { role: 'agent' }, async ({ user, log }) => { if (await setPhoto(user.id, '')) await log({ kind: 'users', what: 'Removed their own photo' }); return { ok: true }; });
+route('DELETE', '/api/admin/agents/:id/photo', { role: 'admin' }, async ({ params, log }) => {
+  const id = Number(params.id) || 0;
+  if (await setPhoto(id, '')) await log({ kind: 'users', what: `Removed the photo of ${await nameOf('users', id)}` });
+  return { ok: true };
+});
+
 // Agents (and owners of dealer shops, shop-team.js) can save their own payout bank details (confirming the account number twice).
 // bank_checked is always cleared so the office still verifies it before paying.
 async function saveBank({ body, user, req, log }) {
@@ -1671,7 +1696,7 @@ route('GET', '/api/admin/notifications', { role: 'admin' }, async ({ user }) => 
       WHERE u.role='agent' AND u.created_at >= ${since} ORDER BY u.id DESC LIMIT 40`),
     // One line for each chat: the newest message an agent sent to the store.
     all(`SELECT DISTINCT ON (m.conversation_id) u.name, m.created_at t FROM messages m JOIN conversations c ON c.id = m.conversation_id AND c.kind = 'store'
-      JOIN users u ON u.id = m.sender_id AND u.role = 'agent' WHERE m.created_at >= ${since} ORDER BY m.conversation_id, m.id DESC`),
+      JOIN users u ON u.id = m.sender_id AND u.role IN ('agent', 'dealer') WHERE m.created_at >= ${since} ORDER BY m.conversation_id, m.id DESC`),
     all(`SELECT u.name, p.amount, p.created_at t FROM payouts p JOIN users u ON u.id = p.agent_id WHERE p.undone_at IS NULL AND p.created_at >= ${since} ORDER BY p.id DESC LIMIT 40`),
     all(`SELECT o.order_no, o.customer_name who, r.amount, r.created_at t FROM refunds r JOIN orders o ON o.id = r.order_id WHERE r.created_at >= ${since} ORDER BY r.id DESC LIMIT 40`),
     all(`SELECT who, what, n, level, code, place, at t FROM audit_log WHERE level <> '' AND at >= ${since} ORDER BY id DESC LIMIT 40`),
@@ -1688,7 +1713,7 @@ route('GET', '/api/admin/notifications', { role: 'admin' }, async ({ user }) => 
   ].sort((a, b) => String(b.t).localeCompare(String(a.t))).slice(0, 40);
   const commissions = (await db.prepare(toApproveSql(await getSettings())).get()).n;
   const no_cost = (await db.prepare(heldSql(await getSettings())).get()).n;
-  return { wait: { ...wait, leads: await leads.toCheck(), demos: await demos.toCheck(), shop_sales: await shopSales.count(), asks: await shopTeam.count(), kits: await kits.count(), dealers: await dealers.toCheck(), new_shops: (await db.prepare("SELECT COUNT(*) AS n FROM dealer_branches WHERE state IN ('submitted', 'review')").get()).n, checks: await checks.count(), backup: await backupState(), errors: (await db.prepare(`SELECT COUNT(*) AS n FROM problems WHERE ${problems.OPEN}`).get()).n, unread, commissions, no_cost, low_keys: keysRunningOut(plans, counts).slice(0, 8) }, feed };
+  return { wait: { ...wait, leads: await leads.toCheck(), demos: await demos.toCheck(), shop_customers: await walkins.toCheck(), shop_sales: await shopSales.count(), asks: await shopTeam.count(), kits: await kits.count(), dealers: await dealers.toCheck(), new_shops: (await db.prepare("SELECT COUNT(*) AS n FROM dealer_branches WHERE state IN ('submitted', 'review')").get()).n, checks: await checks.count(), backup: await backupState(), errors: (await db.prepare(`SELECT COUNT(*) AS n FROM problems WHERE ${problems.OPEN}`).get()).n, unread, commissions, no_cost, low_keys: keysRunningOut(plans, counts).slice(0, 8) }, feed };
 });
 
 route('GET', '/api/admin/overview', { role: 'admin' }, async ({ query }) => {
@@ -2205,10 +2230,12 @@ async function materialInput(b) {
     product_id: b.section === 'marketing' ? int(b.product_id, { min: 1, name: 'Product', allowNull: true }) : null,
     sort: b.section === 'training' ? int(b.sort || 0, { max: 999, name: 'Lesson number' }) : 0,
     active: b.active ? 1 : 0,
+    for_who: b.section === 'training' ? b.for_who : '', // undefined: not sent, stays as it is
     home: b.section !== 'training' ? 0 : b.home === true ? 1 : b.home === false ? -1 : null, // null: not chosen now, stays as it is
   };
   if (!Object.hasOwn(SECTION_NAME, x.section)) throw bad('Choose training or marketing');
   if (!['', 'en', 'si', 'ta'].includes(x.lang)) throw bad('Choose a language');
+  if (x.for_who !== undefined && !['', 'agent', 'dealer'].includes(x.for_who)) throw bad('Choose who sees it');
   if (x.image && !ourFile(x.image, 'png|jpg|webp')) throw bad('Please upload the photo again');
   if (x.file && !ourFile(x.file, 'pdf')) throw bad('Please upload the PDF again');
   if (x.link && !/^(https:\/\/[^\s"'<>]+|(\/uploads|\/api\/files)\/[\w.-]+\.(mp4|webm))$/i.test(x.link)) throw bad('The link must start with https:// or be an uploaded MP4/WebM video');
@@ -2227,7 +2254,8 @@ async function dropFiles(urls) {
 
 route('GET', '/api/admin/materials', { role: 'admin' }, async () => {
   const [list, agents] = await Promise.all([
-    db.prepare(`SELECT m.*, p.name AS product, (SELECT COUNT(*) FROM material_done d JOIN users u ON u.id = d.user_id WHERE d.material_id = m.id AND u.role = 'agent' AND u.status = 'active') AS done
+    db.prepare(`SELECT m.*, p.name AS product, (SELECT COUNT(*) FROM material_done d JOIN users u ON u.id = d.user_id WHERE d.material_id = m.id AND u.role = 'agent' AND u.status = 'active') AS done,
+      (SELECT COUNT(*) FROM material_done d JOIN users u ON u.id = d.user_id WHERE d.material_id = m.id AND u.role = 'dealer' AND u.status = 'active') AS done_shops
       FROM materials m LEFT JOIN products p ON p.id = m.product_id ${MATERIAL_ORDER}`).all(),
     db.prepare("SELECT COUNT(*) n FROM users WHERE role = 'agent' AND status = 'active'").get(),
   ]);
@@ -2237,8 +2265,8 @@ route('GET', '/api/admin/materials', { role: 'admin' }, async () => {
 
 route('POST', '/api/admin/materials', { role: 'admin' }, async ({ body, log }) => {
   const x = await materialInput(body);
-  const id = Number((await db.prepare('INSERT INTO materials (section, name, body, image, file, link, lang, product_id, sort, active, home, shown_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
-    .run(x.section, x.name, x.body, x.image, x.file, x.link, x.lang, x.product_id, x.sort, x.active, x.home || 0, x.active ? localNow() : '')).lastInsertRowid);
+  const id = Number((await db.prepare('INSERT INTO materials (section, name, body, image, file, link, lang, product_id, sort, active, home, for_who, shown_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)')
+    .run(x.section, x.name, x.body, x.image, x.file, x.link, x.lang, x.product_id, x.sort, x.active, x.home || 0, x.for_who || '', x.active ? localNow() : '')).lastInsertRowid);
   await log({ kind: 'training', what: `Added the ${SECTION_NAME[x.section]} ${x.name}`, now: x.active ? 'Shown' : 'Hidden' });
   return { id };
 });
@@ -2249,8 +2277,9 @@ route('PUT', '/api/admin/materials/:id', { role: 'admin' }, async ({ body, param
     const was = await db.prepare('SELECT * FROM materials WHERE id = ?').get(Number(params.id));
     if (!was) throw new HttpError(404, 'This is not here any more');
     if (x.home === null) x.home = was.home;
-    await db.prepare('UPDATE materials SET section=?, name=?, body=?, image=?, file=?, link=?, lang=?, product_id=?, sort=?, active=?, home=?, shown_at=? WHERE id=?')
-      .run(x.section, x.name, x.body, x.image, x.file, x.link, x.lang, x.product_id, x.sort, x.active, x.home, was.shown_at || (x.active ? localNow() : ''), was.id);
+    if (x.for_who === undefined) x.for_who = was.for_who;
+    await db.prepare('UPDATE materials SET section=?, name=?, body=?, image=?, file=?, link=?, lang=?, product_id=?, sort=?, active=?, home=?, for_who=?, shown_at=? WHERE id=?')
+      .run(x.section, x.name, x.body, x.image, x.file, x.link, x.lang, x.product_id, x.sort, x.active, x.home, x.for_who, was.shown_at || (x.active ? localNow() : ''), was.id);
     return was;
   });
   await dropFiles([old.image !== x.image && old.image, old.file !== x.file && old.file]);
@@ -2271,13 +2300,13 @@ const VIDEO_LINKS = [/^https:\/\/(?:www\.|m\.)?(?:youtube\.com\/(?:watch\/?\?(?:
 // The lessons everybody can watch on the home page (a set of ids): the ones with the tick. While there is none, the first lesson with a video,
 // unless the admin took a lesson off. list: in the order of the lessons.
 function homeLessons(list) {
-  const can = list.filter((m) => m.section === 'training' && m.active === 1 && VIDEO_LINKS.some((r) => r.test(m.link)));
+  const can = list.filter((m) => m.section === 'training' && m.active === 1 && m.for_who !== 'dealer' && VIDEO_LINKS.some((r) => r.test(m.link)));
   const ticked = can.filter((m) => m.home === 1);
   return new Set((ticked.length || list.some((m) => m.home === -1) ? ticked : can.slice(0, 1)).map((m) => m.id));
 }
 // Of the other lessons the home page gets the name only, never the video or the text.
 route('GET', '/api/lessons', async () => {
-  const list = await db.prepare("SELECT id, section, name, image, link, lang, active, home FROM materials WHERE section = 'training' ORDER BY sort, id").all();
+  const list = await db.prepare("SELECT id, section, name, image, link, lang, active, home FROM materials WHERE section = 'training' AND for_who <> 'dealer' ORDER BY sort, id").all();
   const home = homeLessons(list);
   if (!home.size) return [];
   return list.filter((m) => m.active === 1).map((m) => (home.has(m.id) ? { id: m.id, name: m.name, lang: m.lang, image: m.image, link: m.link } : { id: m.id, name: m.name, lang: m.lang }));
@@ -2287,15 +2316,24 @@ route('GET', '/api/lessons', async () => {
 route('GET', '/api/agent/materials', { role: 'agent' }, async ({ user }) =>
   db.prepare(`SELECT m.id, m.section, m.name, m.body, m.image, m.file, m.link, m.lang, m.sort, p.id AS product_id, p.name AS product, d.at IS NOT NULL AS done
     FROM materials m LEFT JOIN products p ON p.id = m.product_id AND p.active = 1 LEFT JOIN material_done d ON d.material_id = m.id AND d.user_id = ?
-    WHERE m.active = 1 ${MATERIAL_ORDER}`).all(user.id));
+    WHERE m.active = 1 AND m.for_who <> 'dealer' ${MATERIAL_ORDER}`).all(user.id));
+// The lessons for a dealer shop: its owner and its staff.
+route('GET', '/api/dealer/lessons', { role: 'any' }, async ({ user }) => {
+  await shopTeam.scope(user);
+  return db.prepare(`SELECT m.id, m.section, m.name, m.body, m.image, m.file, m.link, m.lang, m.sort, d.at IS NOT NULL AS done FROM materials m LEFT JOIN material_done d ON d.material_id = m.id AND d.user_id = ?
+    WHERE m.active = 1 AND m.section = 'training' AND m.for_who <> 'agent' ${MATERIAL_ORDER}`).all(user.id);
+});
 
-route('POST', '/api/agent/materials/:id/done', { role: 'agent' }, async ({ params, body, user }) => {
-  const id = Number(params.id);
-  if (!(await db.prepare("SELECT 1 FROM materials WHERE id = ? AND active = 1 AND section = 'training'").get(id))) throw new HttpError(404, 'This lesson is not here any more');
+const lessonDone = (not) => async ({ params, body, user }) => {
+  if (not === 'agent') await shopTeam.scope(user);
+  const id = Number(params.id) || 0;
+  if (!(await db.prepare("SELECT 1 FROM materials WHERE id = ? AND active = 1 AND section = 'training' AND for_who <> ?").get(id, not))) throw new HttpError(404, 'This lesson is not here any more');
   if (body.done) await db.prepare('INSERT INTO material_done (material_id, user_id) VALUES (?, ?) ON CONFLICT DO NOTHING').run(id, user.id);
   else await db.prepare('DELETE FROM material_done WHERE material_id = ? AND user_id = ?').run(id, user.id);
   return { ok: true };
-});
+};
+route('POST', '/api/agent/materials/:id/done', { role: 'agent' }, lessonDone('dealer'));
+route('POST', '/api/dealer/lessons/:id/done', { role: 'any' }, lessonDone('agent'));
 
 // ---------------------------------------------------------------- admin: categories
 const ICONS = ['palette', 'sparkle', 'film', 'briefcase', 'globe', 'grid', 'code', 'key', 'book', 'music', 'camera', 'laptop', 'phone', 'gamepad', 'box', 'robot', 'cart', 'chart', 'megaphone'];
@@ -3546,6 +3584,10 @@ const kits = require('./src/kits')({ route, HttpError, bad, str, int, localNow, 
 // Orders that come through a shop, and the shop's part of the commission.
 const shopSales = require('./src/shop-sales')({ route, HttpError, bad, str, num, getSettings, splitCommission, agentRow, syncLedger, policyNow, alertAdmins, scope: shopTeam.scope, ownerOnly: shopTeam.ownerOnly, isDay: (v) => isDay(v) });
 
+// Customers who walk into a shop, and WhatsApp clicks.
+const walkins = require('./src/walkins');
+walkins({ route, HttpError, bad, str, int, cleanDistrict, localNow, countTry: sec.countTry, clientIp, scope: shopTeam.scope, visitor: (req) => dealers.visitorOf(req) });
+
 const demos = require('./src/demos')({ route, HttpError, bad, str, int, localNow, countTry: sec.countTry, clientIp, notRobot, mail, storeName, scope: shopTeam.scope });
 
 // ---------------------------------------------------------------- admin: applicants
@@ -3991,6 +4033,7 @@ route('DELETE', '/api/admin/agents/:id', { role: 'admin' }, async ({ params, log
   if (await teamCount(id)) throw bad('This agent has a team. Suspend the agent instead.');
   if (await db.prepare('SELECT 1 FROM leads WHERE owner_id = ? LIMIT 1').get(id)) throw bad('This agent has customers in the leads list. Suspend the agent instead so the history stays.');
   const name = await nameOf('users', id);
+  await setPhoto(id, '').catch((e) => { if (e.status !== 404) throw e; });
   const gone = await db.prepare("DELETE FROM users WHERE id=? AND role='agent'").run(id);
   if (gone.changes) await log({ kind: 'users', what: `Deleted the agent ${name}`, now: 'Deleted', level: 'warn' });
   return { ok: true };
@@ -4236,9 +4279,11 @@ route('POST', '/api/admin/agents/:id/settle', { role: 'admin', finance: true }, 
 });
 
 // ---------------------------------------------------------------- messages
-// Agents talk to the store (any admin answers) and to people in their own team line: their leader, their Business Development Manager,
+// Agents and dealer shops talk to the store (any admin answers). Agents also talk to people in their own team line: their leader, their Business Development Manager,
 // and the people under them. Admins can read every conversation and answer the store ones.
 const MSG_MAX = 2000;
+// Who can write: an agent, and everybody of a dealer shop (they have only the store in their list).
+const chatter = (user) => { if (!['agent', 'dealer'].includes(user.role)) throw new HttpError(403, 'You do not have access to this'); return user; };
 const msgBody = (v) => {
   const s = String(v == null ? '' : v).replace(/\r\n/g, '\n').trim();
   if (!s) throw bad('Type a message');
@@ -4300,7 +4345,7 @@ async function emailNewMessage(conv, sender, body, toUsers) {
     const n = (await unreadFor(u.id, [conv.id])).get(conv.id) || 0;
     if (n !== 1) continue;
     const from = sender.role === 'admin' ? store : sender.name;
-    const link = `${mail.siteUrl()}/${u.role === 'admin' ? 'admin' : 'agent'}#messages`;
+    const link = `${mail.siteUrl()}/${u.role === 'admin' ? 'admin#messages' : u.role === 'dealer' ? 'dealer#support' : 'agent#messages'}`;
     const short = body.length > 300 ? `${body.slice(0, 300)}...` : body;
     await mail.sendMail({ to: u.email, fromName: store, subject: `New message from ${from} | ${store}`,
       text: `${from} wrote:\n\n${short}\n\nReply here: ${link}`,
@@ -4326,8 +4371,8 @@ async function maybeAutoReply(conv) {
 }
 
 // ---- agent side
-route('GET', '/api/messages/contacts', { role: 'agent' }, async ({ user }) => {
-  const contacts = await msgContacts(user);
+route('GET', '/api/messages/contacts', { role: 'any' }, async ({ user }) => {
+  const contacts = await msgContacts(chatter(user));
   const convs = [];
   for (const c of contacts) {
     const [a, b] = pairOf(c.kind, user.id, c.user && c.user.id);
@@ -4346,12 +4391,12 @@ route('GET', '/api/messages/contacts', { role: 'agent' }, async ({ user }) => {
   });
 });
 async function agentConv(user, key, create) {
-  const c = (await msgContacts(user)).find((x) => x.key === String(key));
+  const c = (await msgContacts(chatter(user))).find((x) => x.key === String(key));
   if (!c) throw new HttpError(404, 'You can message the store, your leader, your Business Development Manager and your own team');
   const [a, b] = pairOf(c.kind, user.id, c.user && c.user.id);
   return { c, conv: create ? await getOrMakeConv(c.kind, a, b) : await findConv(c.kind, a, b) };
 }
-route('GET', '/api/messages/with/:key', { role: 'agent' }, async ({ user, params }) => {
+route('GET', '/api/messages/with/:key', { role: 'any' }, async ({ user, params }) => {
   const { c, conv } = await agentConv(user, params.key, false);
   if (conv && c.kind === 'store') await maybeAutoReply(conv);
   if (conv) await markRead(user.id, conv.id);
@@ -4361,7 +4406,7 @@ route('GET', '/api/messages/with/:key', { role: 'agent' }, async ({ user, params
     messages: msgs.map((m) => ({ id: m.id, body: m.body, at: m.created_at, mine: m.sender_id === user.id,
       from: m.sender_id === user.id ? 'You' : m.sender_id === null ? `${store} (Auto-reply)` : m.sender_role === 'admin' ? `${store} (${(m.sender_name || 'Admin').split(' ')[0]})` : (m.sender_name || 'Someone') })) };
 });
-route('POST', '/api/messages/with/:key', { role: 'agent' }, async ({ user, params, body }) => {
+route('POST', '/api/messages/with/:key', { role: 'any' }, async ({ user, params, body }) => {
   const text = msgBody(body.body);
   const { c, conv } = await agentConv(user, params.key, true);
   const info = await db.prepare('INSERT INTO messages (conversation_id, sender_id, body) VALUES (?,?,?)').run(conv.id, user.id, text);
@@ -4381,8 +4426,10 @@ route('GET', '/api/messages/unread', { role: 'any' }, async ({ user }) => {
 });
 
 // ---- admin side: every conversation
+// The dealer shop of somebody who signs in as one: as its owner, or as its staff.
+const SHOP_OF = `COALESCE((SELECT d.name FROM dealers d WHERE d.owner_id = a.id ORDER BY d.id LIMIT 1), (SELECT d.name FROM dealer_staff s JOIN dealer_branches b ON b.id = s.branch_id JOIN dealers d ON d.id = b.dealer_id WHERE s.user_id = a.id))`;
 route('GET', '/api/admin/messages', { role: 'admin' }, async ({ user }) => {
-  const convs = await db.prepare(`SELECT c.*, a.name a_name, a.level a_level, a.agent_code a_code, a.district a_district,
+  const convs = await db.prepare(`SELECT c.*, a.name a_name, a.level a_level, a.agent_code a_code, a.district a_district, a.role a_role, ${SHOP_OF} a_shop,
       b.name b_name, b.level b_level, b.agent_code b_code, (SELECT COUNT(*) FROM messages m WHERE m.conversation_id = c.id) n
      FROM conversations c JOIN users a ON a.id = c.a_id LEFT JOIN users b ON b.id = c.b_id ORDER BY c.last_at DESC LIMIT 500`).all();
   const ids = convs.map((c) => c.id);
@@ -4391,17 +4438,17 @@ route('GET', '/api/admin/messages', { role: 'admin' }, async ({ user }) => {
   return convs.filter((c) => c.n > 0).map((c) => {
     const lm = last.get(c.id);
     return { id: c.id, kind: c.kind, last_at: c.last_at, count: c.n, unread: c.kind === 'store' ? unread.get(c.id) || 0 : 0, unread_team: c.kind === 'team' ? unread.get(c.id) || 0 : 0,
-      a: { id: c.a_id, name: c.a_name, level: c.a_level, code: c.a_code, district: c.a_district || '' },
+      a: { id: c.a_id, name: c.a_name, level: c.a_level, code: c.a_code || '', district: c.a_district || '', ...(c.a_role === 'dealer' ? { shop: c.a_shop || 'Dealer shop' } : {}) },
       b: c.b_id ? { id: c.b_id, name: c.b_name, level: c.b_level, code: c.b_code } : null,
       last: lm ? { body: lm.body.slice(0, 120), at: lm.created_at, from_admin: lm.sender_id && !(lm.sender_id === c.a_id || lm.sender_id === c.b_id) } : null };
   });
 });
 // Start (or open) the store chat with an agent.
 route('POST', '/api/admin/messages/start', { role: 'admin' }, async ({ body }) => {
-  const a = await db.prepare("SELECT * FROM users WHERE id = ? AND role = 'agent'").get(int(body.agent_id, { min: 1, name: 'Agent' }));
+  const a = await db.prepare(`SELECT a.*, ${SHOP_OF} AS shop FROM users a WHERE a.id = ? AND a.role IN ('agent', 'dealer')`).get(int(body.agent_id, { min: 1, name: 'Agent' }));
   if (!a) throw new HttpError(404, 'Agent not found');
   if (a.status === 'pending') throw bad('Approve this agent first');
-  return { id: (await getOrMakeConv('store', a.id, null)).id };
+  return { id: (await getOrMakeConv('store', a.id, null)).id, a: { id: a.id, name: a.name, level: a.level, code: a.agent_code || '', district: a.district || '', ...(a.role === 'dealer' ? { shop: a.shop || 'Dealer shop' } : {}) } };
 });
 route('GET', '/api/admin/messages/:id', { role: 'admin' }, async ({ user, params }) => {
   const c = await db.prepare('SELECT * FROM conversations WHERE id = ?').get(Number(params.id));

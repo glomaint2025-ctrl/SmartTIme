@@ -13,7 +13,7 @@
   const pill = (s) => `<span class="badge ${STATE[s][1]}">${STATE[s][0]}</span>`;
   let shops = []; let pick = null;
   const active = () => shops.filter((x) => x.state === 'active');
-  const load = async () => { shops = (await api('/api/dealer/home')).shops; shell.setBadge('demos', shops.reduce((t, x) => t + x.demos_new, 0)); if (!active().some((x) => x.id === pick)) pick = (active()[0] || {}).id || null; };
+  const load = async () => { shops = (await api('/api/dealer/home')).shops; shell.setBadge('demos', shops.reduce((t, x) => t + x.demos_new, 0)); if (does('customers')) shell.setBadge('customers', shops.reduce((t, x) => t + x.customers_due, 0)); if (!active().some((x) => x.id === pick)) pick = (active()[0] || {}).id || null; };
   // The normal prices, without the agent of a link that was opened on this phone before.
   const products = async () => (await api('/api/products')).products;
   const tel = (p) => esc(String(p || '').replace(/[^\d+]/g, ''));
@@ -22,15 +22,12 @@
   async function overview(view) {
     await load();
     const on = active(); const sum = (k) => shops.reduce((t, x) => t + x[k], 0);
-    const boss = [...new Map(shops.filter((x) => x.manager).map((x) => [x.manager, x])).values()];
-    const fresh = sum('demos_new');
-    view.innerHTML = `${fresh && does('demos') ? `<a class="ld-say ds-new" href="#demos">${icon('calendar', 'sm')}<span>${fresh === 1 ? '1 new demo request' : `${fresh} new demo requests`}</span></a>` : ''}${shops.some((x) => x.dealer) ? `<div class="stats ds-stats">${TN.statCard({ label: 'Active branches', value: on.length, ic: 'store', tone: 'blue' })}${TN.statCard({ label: 'Phones that opened your link', value: sum('visits'), ic: 'phone', tone: 'green' })}${TN.statCard({ label: 'In the last 7 days', value: sum('visits_week'), ic: 'chart', tone: 'amber' })}${TN.statCard({ label: 'Demos booked', value: sum('demos_booked'), ic: 'calendar', tone: 'blue' })}</div>` : ''}
+    const fresh = sum('demos_new'); const due = does('customers') ? sum('customers_due') : 0;
+    view.innerHTML = `${due ? `<a class="ld-say ds-new" href="#customers">${icon('users', 'sm')}<span>${due === 1 ? 'Talk to 1 customer today' : `Talk to ${due} customers today`}</span></a>` : ''}${fresh && does('demos') ? `<a class="ld-say ds-new" href="#demos">${icon('calendar', 'sm')}<span>${fresh === 1 ? '1 new demo request' : `${fresh} new demo requests`}</span></a>` : ''}${shops.some((x) => x.dealer) ? `<div class="stats ds-stats">${TN.statCard({ label: 'Active branches', value: on.length, ic: 'store', tone: 'blue' })}${TN.statCard({ label: 'Phones that opened your link', value: sum('visits'), ic: 'phone', tone: 'green' })}${TN.statCard({ label: 'In the last 7 days', value: sum('visits_week'), ic: 'chart', tone: 'amber' })}${TN.statCard({ label: 'Asked on WhatsApp', value: sum('whatsapp'), ic: 'whatsapp', tone: 'green' })}${TN.statCard({ label: 'Open customers', value: sum('customers'), ic: 'users', tone: 'amber' })}${TN.statCard({ label: 'Demos booked', value: sum('demos_booked'), ic: 'calendar', tone: 'blue' })}</div>` : ''}
       <div class="ds-list">${shops.map((x) => `<section class="card ds-shop"><div class="ds-top"><div><h2>${esc(x.shop)}</h2><p class="muted">${TN.townOf(x.city, x.district)}</p></div>${pill(x.state)}</div>${nums(x)}
           ${x.state !== 'active' ? `<p>${WHY[x.state]}</p>${x.reason ? `<div class="notice">${icon('info', 'sm')}<div>${esc(x.reason)}</div></div>` : ''}` : `<p class="muted small">${esc(x.address)}</p>${shops.length > 1 ? `<p class="small"><b>${x.visits}</b> <span>phones opened your link</span></p>` : ''}
           <div class="row wrap-row"><button type="button" class="btn primary" data-qr="${x.id}">${icon('grid', 'sm')}<span>Show my QR</span></button><button type="button" class="btn ghost" data-copy="${esc(x.link)}">${icon('link', 'sm')}<span>Copy link</span></button></div>`}</section>`).join('')
-        || `<div class="card empty"><b>No shop yet</b><a class="btn primary" href="/register?shop=1">Become a dealer shop</a></div>`}</div>
-      <section class="card ds-help"><h3>Need help?</h3><div class="row wrap-row">${boss.filter((x) => x.manager_phone).map((x) => `<a class="btn ghost" href="tel:${tel(x.manager_phone)}">${icon('phoneCall', 'sm')}<span>Call your manager, ${esc(x.manager)}</span></a>`).join('')}
-        ${settings.contact_phone || settings.hotline ? `<a class="btn ghost" href="tel:${tel(settings.contact_phone || settings.hotline)}">${icon('phoneCall', 'sm')}<span>Call the office</span></a>` : ''}${settings.whatsapp ? `<a class="btn ghost" target="_blank" rel="noopener" href="https://wa.me/${esc(settings.whatsapp)}">${icon('whatsapp', 'sm')}<span>WhatsApp us</span></a>` : ''}</div></section>`;
+        || `<div class="card empty"><b>No shop yet</b><a class="btn primary" href="/register?shop=1">Become a dealer shop</a></div>`}</div>`;
     view.onclick = (e) => {
       const b = e.target.closest('[data-qr], [data-copy]');
       if (!b) return;
@@ -223,7 +220,7 @@
       const t = r.total; const stat = (label, value, ic, tone) => TN.statCard({ label, value, ic, tone });
       const type = (x) => (x.kind === 'direct' ? 'Direct' : 'Assisted');
       $('#rpOut').innerHTML = `<div class="stats ds-stats">${stat('Direct sales', money(t.direct), 'store', 'blue')}${stat('Assisted sales', money(t.assisted), 'users', 'blue')}${stat('Refunds', money(t.refund), 'refresh', 'amber')}${stat('Net sales', money(t.net), 'chart', 'green')}</div>
-        <div class="stats ds-stats">${stat('Your commission', money(t.commission), 'wallet', 'green')}${stat('On hold', money(t.hold), 'clock', 'amber')}${stat('Phones that opened your link', r.visits, 'phone', 'blue')}${stat('Demo requests', r.demos, 'calendar', 'blue')}${stat('Demos done', r.demos_done, 'check', 'green')}</div>
+        <div class="stats ds-stats">${stat('Your commission', money(t.commission), 'wallet', 'green')}${stat('On hold', money(t.hold), 'clock', 'amber')}${stat('Phones that opened your link', r.visits, 'phone', 'blue')}${stat('Asked on WhatsApp', r.whatsapp, 'whatsapp', 'green')}${stat('Customers added', r.customers, 'users', 'amber')}${stat('Demo requests', r.demos, 'calendar', 'blue')}${stat('Demos done', r.demos_done, 'check', 'green')}</div>
         ${r.rows.length ? `<div class="ds-bar"><span><b>${t.orders}</b> <span>paid orders</span></span><button type="button" class="btn ghost" id="rpCsv">${icon('download', 'sm')}<span>Download CSV</span></button></div>
           <div class="table-wrap d-only"><table class="t"><thead><tr><th>Order</th><th>Branch</th><th>Type</th><th class="num">Sales</th><th class="num">Refunds</th><th class="num">Your commission</th><th></th></tr></thead><tbody>${r.rows.map((x) => `<tr><td><b>${esc(x.order_no)}</b><div class="small muted"><span>${date(x.day)}</span></div><div class="small muted">${esc(x.product)}</div></td><td>${esc(x.city)}</td><td>${type(x)}</td><td class="num">${money(x.gross)}</td><td class="num">${x.refund ? money(x.refund) : '-'}</td><td class="num">${['none', 'alone'].includes(x.money) ? '-' : money(x.amount)}</td><td><span class="badge ${MONEY[x.money][1]}">${MONEY[x.money][0]}</span></td></tr>`).join('')}</tbody></table></div>
           <div class="m-list m-only">${r.rows.map((x) => `<div class="m-item"><div class="grow"><b>${esc(x.order_no)}</b><div class="small muted">${esc(x.product)}</div><small><span>${date(x.day)}</span> · <span>${type(x)}</span> · <span>${esc(x.city)}</span></small>${x.refund ? `<div class="small"><span>Refunds</span> ${money(x.refund)}</div>` : ''}</div><div class="end"><b class="tnum">${money(x.gross)}</b><div class="small" style="margin-top:6px">${['none', 'alone'].includes(x.money) ? '' : money(x.amount)}</div><span class="badge ${MONEY[x.money][1]}">${MONEY[x.money][0]}</span></div></div>`).join('')}</div>`
@@ -239,15 +236,15 @@
   // ---------- staff (only the owner) ----------
   async function staff(view) {
     const [data] = await Promise.all([api('/api/dealer/staff'), load()]);
-    const on = active(); const JOB = { demos: 'Demos', orders: 'Orders' };
+    const on = active(); const JOB = { customers: 'Customers', demos: 'Demos', orders: 'Orders' };
     view.innerHTML = `<div class="ds-bar"><p class="muted">Your staff see only the work you choose. They never see commission, the wallet or your bank account.</p>${on.length ? `<button type="button" class="btn primary" data-add>${icon('plus', 'sm')}<span>Add a person</span></button>` : ''}</div>
       ${data.staff.length ? `<div class="ds-list">${data.staff.map((p) => `<section class="card ds-order" data-id="${p.id}"><div class="ds-top"><div><h2>${esc(p.name)}</h2><p class="muted">${esc(p.email)}</p></div><span class="badge ${p.active ? 'ok' : ''}">${p.active ? 'Active' : 'Stopped'}</span></div>
           <dl><div><dt>Branch</dt><dd>${esc(p.city)}</dd></div><div><dt>Can see</dt><dd>${p.jobs.map((j) => `<span>${JOB[j]}</span>`).join(', ')}</dd></div>${p.phone ? `<div><dt>Phone</dt><dd><a href="tel:${tel(p.phone)}">${esc(p.phone)}</a></dd></div>` : ''}</dl>
           ${p.office ? '<p class="small">Our office stopped this person. Please call us.</p>' : `<div class="row wrap-row">${p.active ? '<button type="button" class="btn sm ghost" data-edit>Change</button><button type="button" class="btn sm ghost" data-link>Send the link again</button><button type="button" class="btn sm ghost" data-stop>Stop</button>' : '<button type="button" class="btn sm ghost" data-start>Start again</button>'}</div>`}</section>`).join('')}</div>`
         : `<div class="empty card"><div class="ei">${icon('users', 'lg')}</div><b>Nobody yet</b><span>${on.length ? 'Add a person who helps you in the shop. They get an own sign-in.' : 'You can add people when your shop is active.'}</span></div>`}`;
     const boxes = (p) => `${on.length > 1 || (p && !on.some((x) => x.id === p.branch_id)) ? field('Branch', `<select class="select" name="branch_id" required>${on.map((x) => `<option value="${x.id}"${p && p.branch_id === x.id ? ' selected' : ''}>${esc(x.shop)}, ${esc(x.city)}</option>`).join('')}</select>`) : ''}
-      <fieldset class="ds-jobs"><legend>What can they see?</legend><label class="check"><input type="checkbox" name="demos"${!p || p.jobs.includes('demos') ? ' checked' : ''}><span>Demos: accept them and write the result</span></label><label class="check"><input type="checkbox" name="orders"${p && p.jobs.includes('orders') ? ' checked' : ''}><span>Orders: the list, without commission</span></label></fieldset>`;
-    const jobs = (f) => ['demos', 'orders'].filter((j) => f[j].checked);
+      <fieldset class="ds-jobs"><legend>What can they see?</legend><label class="check"><input type="checkbox" name="customers"${!p || p.jobs.includes('customers') ? ' checked' : ''}><span>Customers: write them down and talk to them</span></label><label class="check"><input type="checkbox" name="demos"${!p || p.jobs.includes('demos') ? ' checked' : ''}><span>Demos: accept them and write the result</span></label><label class="check"><input type="checkbox" name="orders"${p && p.jobs.includes('orders') ? ' checked' : ''}><span>Orders: the list, without commission</span></label></fieldset>`;
+    const jobs = (f) => ['customers', 'demos', 'orders'].filter((j) => f[j].checked);
     const sent = (r) => { if (r.emailed) return void toast('The link is sent'); TN.modal({ title: 'The email did not go out', body: `<p>Send this link to the person yourself. It works once, for 48 hours.</p><input class="input" readonly value="${esc(r.link)}" aria-label="Link" onfocus="this.select()">`, foot: '<button type="button" class="btn primary" data-close>Close</button>' }); };
     view.onclick = async (e) => {
       const b = e.target.closest('button'); if (!b) return;
@@ -270,12 +267,14 @@
   // The package is in the menu only when it can be ordered, or when this owner has one.
   const kit = owner ? await api('/api/dealer/kits').catch(() => null) : null;
   const pack = TN.dealerPackage({ dialog, field, badge: (n) => shell.setBadge('package', n) });
-  const PAGES = { overview, orders, demos, wallet, reports, staff, qr, prices, account, package: pack };
+  const more = TN.dealerMore({ dialog, field, settings, badge: (k, n) => shell.setBadge(k, n), home: async (all) => { const [list] = await Promise.all([all ? products() : [], load()]); return { shops, products: list }; } });
+  const PAGES = { overview, orders, customers: more.customers, training: more.training, support: more.support, demos, wallet, reports, staff, qr, prices, account, package: pack };
   const shell = TN.shell({
     user, settings, roleLabel: owner ? 'Dealer shop' : 'Shop staff', subtitle: 'Dealer shop',
-    nav: [{ key: 'overview', label: 'Overview', icon: 'home', title: `Hi, ${user.name.split(' ')[0]}` }, ...(does('orders') ? [{ key: 'orders', label: 'Orders', icon: 'receipt' }] : []), ...(does('demos') ? [{ key: 'demos', label: 'Demos', icon: 'calendar' }] : []),
+    nav: [{ key: 'overview', label: 'Overview', icon: 'home', title: `Hi, ${user.name.split(' ')[0]}` }, ...(does('orders') ? [{ key: 'orders', label: 'Orders', icon: 'receipt' }] : []), ...(does('customers') ? [{ key: 'customers', label: 'Customers', icon: 'user' }] : []), ...(does('demos') ? [{ key: 'demos', label: 'Demos', icon: 'calendar' }] : []),
       ...(owner ? [{ label: 'Money', icon: 'wallet', tabs: [{ key: 'wallet', label: 'Wallet', icon: 'wallet' }, { key: 'reports', label: 'Reports', icon: 'chart' }] }] : []),
-      { key: 'qr', label: 'My QR', icon: 'grid', title: 'My QR and link' }, { key: 'prices', label: 'Prices', icon: 'tag' }, ...(kit && (kit.plan || kit.kits.length) ? [{ key: 'package', label: 'Package', icon: 'box' }] : []), ...(owner ? [{ key: 'staff', label: 'Staff', icon: 'users' }] : []), { key: 'account', label: 'Account', icon: 'user' }],
+      { key: 'qr', label: 'My QR', icon: 'grid', title: 'My QR and link' }, { key: 'prices', label: 'Prices', icon: 'tag' }, ...(kit && (kit.plan || kit.kits.length) ? [{ key: 'package', label: 'Package', icon: 'box' }] : []), ...(owner ? [{ key: 'staff', label: 'Staff', icon: 'users' }] : []), { label: 'Help', icon: 'chat', tabs: [{ key: 'support', label: 'Support', icon: 'chat' }, { key: 'training', label: 'Training', icon: 'book' }] }, { key: 'account', label: 'Account', icon: 'user' }],
     onRoute: async (key, view) => { view.onchange = null; try { await PAGES[key](view); } catch (ex) { view.innerHTML = `<p class="form-error">${esc(ex.message)}</p>`; } },
   });
+  more.watch();
 })();

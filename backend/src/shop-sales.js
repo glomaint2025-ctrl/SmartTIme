@@ -228,8 +228,9 @@ module.exports = ({ route, HttpError, bad, str, num, getSettings, splitCommissio
     const count = async (table, on, extra = '', args = []) => (await db.prepare(`SELECT COUNT(*) n FROM ${table} v JOIN dealer_branches b ON b.id = v.branch_id JOIN dealers d ON d.id = b.dealer_id WHERE d.owner_id = ? ${branchId ? 'AND b.id = ?' : ''} ${span.from ? `AND ${on} >= ?` : ''} ${span.to ? `AND ${on} <= ?` : ''} ${extra}`)
       .get(user.id, ...(branchId ? [branchId] : []), ...(span.from ? [span.from] : []), ...(span.to ? [span.to] : []), ...args)).n;
     const own = productId ? [' AND v.product_id = ?', [productId]] : ['', []];
-    const [visits, demos, shown] = await Promise.all([count('dealer_visits', 'substr(v.created_at, 1, 10)'), count('demos', 'substr(v.created_at, 1, 10)', ...own), count('demos', 'substr(v.at, 1, 10)', `AND v.state = 'done'${own[0]}`, own[1])]);
-    return { ...span, total: sumUp(rows), visits, demos, demos_done: shown, rows: rows.map(({ agent_code, branch_id, ...x }) => x) }; // eslint-disable-line no-unused-vars
+    const [whatsapp, customers, visits, demos, shown] = await Promise.all([count('wa_clicks', 'substr(v.created_at, 1, 10)', ...own), count('shop_customers', 'substr(v.created_at, 1, 10)', ...own),
+      count('dealer_visits', 'substr(v.created_at, 1, 10)'), count('demos', 'substr(v.created_at, 1, 10)', ...own), count('demos', 'substr(v.at, 1, 10)', `AND v.state = 'done'${own[0]}`, own[1])]);
+    return { ...span, total: sumUp(rows), visits, whatsapp, customers, demos, demos_done: shown, rows: rows.map(({ agent_code, branch_id, ...x }) => x) }; // eslint-disable-line no-unused-vars
   });
 
   // For the lists of the office: the shop of each order.

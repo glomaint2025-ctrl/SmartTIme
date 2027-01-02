@@ -1,5 +1,5 @@
 /* Admin -> Dealer shops: applications, the checklist of each shop, and the shops that are switched on.
-   admin.js calls TN.dealers({ shell }) once and gets { view, open, panel }. open({ tab, district, id }) chooses what the page shows next.
+   admin.js calls TN.dealers({ shell, chat }) once and gets { view, open, panel }. open({ tab, district, id }) chooses what the page shows next.
    panel() is the Dealer shops tab of the Overview. */
 (function () {
   'use strict';
@@ -17,7 +17,7 @@
 
   TN.dealerHistory = historyHtml; // also for the packages
 
-  TN.dealers = function ({ shell }) {
+  TN.dealers = function ({ shell, chat }) {
     let next = null;
     const open = (x) => { next = x; if (location.hash === '#dealers') dispatchEvent(new HashChangeEvent('hashchange')); else location.hash = 'dealers'; };
 
@@ -94,7 +94,8 @@
           <div class="dl-filters"><select class="select" data-f="district" aria-label="District"></select><select class="select" data-f="product" aria-label="Product"></select><select class="select" data-f="manager" aria-label="Manager"></select></div></div><div id="dlList"></div></div>`;
       const root = $('#dl');
       const match = (x) => (!st.district || x.district === st.district) && (!st.product || x.services.includes(Number(st.product))) && (!st.manager || (st.manager === 'none' ? !x.manager_id || x.manager_status !== 'active' : x.manager_id === Number(st.manager)))
-        && (!st.q || `${x.shop} ${x.owner_name} ${x.owner_phone} ${x.phone} ${x.city} ${x.district} ${x.dealer} ${x.branch} ${x.application} ${x.shop_code}`.toLowerCase().includes(st.q));
+        // A WhatsApp message of a customer has the code of the shop and 4 letters: ST004-7F3A.
+        && (!st.q || `${x.shop} ${x.owner_name} ${x.owner_phone} ${x.phone} ${x.city} ${x.district} ${x.dealer} ${x.branch} ${x.application} ${x.shop_code}`.toLowerCase().includes(st.q.replace(/^(st\w+)-[0-9a-f]{4}$/, '$1')));
       const choose = (k, all, rows) => { $(`[data-f="${k}"]`, root).innerHTML = [['', all], ...rows].map(([v, l]) => `<option value="${esc(v)}"${String(st[k]) === String(v) ? ' selected' : ''}>${esc(l)}</option>`).join(''); };
       const people = (level) => { const x = cur(); const rows = level === 1 ? data.managers : data.leaders.filter((l) => l.parent_id === Number($('#dlMan').value)); const id = level === 1 ? x.manager_id : x.leader_id;
         // Somebody who is not active any more is still shown as the one who was chosen.
@@ -123,8 +124,8 @@
 
       // The QR of the shop, and the sign-in of its owner.
       const door = (x) => `<div class="dl-door"><div class="dl-qr">${x.state === 'active' ? `<div class="dl-qr-pic">${TN.qrSvg(x.link, `QR code of ${x.shop}`)}</div>` : ''}<div><b>${x.state === 'active' ? 'Shop QR' : 'The QR does not work while the shop is suspended'}</b>
-          <small>${x.visits} ${x.visits === 1 ? 'phone' : 'phones'} opened this link</small><div class="pl-actions">${x.state === 'active' ? '<button type="button" class="btn sm ghost" data-qr="png">PNG</button><button type="button" class="btn sm ghost" data-qr="svg">SVG</button><button type="button" class="btn sm ghost" data-qr="a5">A5 page</button><button type="button" class="btn sm ghost" data-qr="link">Copy link</button>' : ''}<button type="button" class="btn sm ghost" data-newcode>New code</button></div></div></div>
-        <div><b>Owner sign-in</b><small>${x.owner_id ? `${esc(x.owner_login)} signs in ${x.owner_role === 'agent' ? 'with their agent account' : `with ${esc(x.owner_email)}`}` : 'The owner has no sign-in yet'}</small>${x.owner_role === 'agent' ? '' : `<div class="pl-actions"><button type="button" class="btn sm ${x.owner_id ? 'ghost' : 'brand'}" data-login>${x.owner_id ? 'Send the link again' : 'Make a sign-in'}</button></div>`}</div></div>`;
+          <small>${x.visits} ${x.visits === 1 ? 'phone' : 'phones'} opened this link. ${x.whatsapp} asked on WhatsApp.</small><div class="pl-actions">${x.state === 'active' ? '<button type="button" class="btn sm ghost" data-qr="png">PNG</button><button type="button" class="btn sm ghost" data-qr="svg">SVG</button><button type="button" class="btn sm ghost" data-qr="a5">A5 page</button><button type="button" class="btn sm ghost" data-qr="link">Copy link</button>' : ''}<button type="button" class="btn sm ghost" data-newcode>New code</button></div></div></div>
+        <div><b>Owner sign-in</b><small>${x.owner_id ? `${esc(x.owner_login)} signs in ${x.owner_role === 'agent' ? 'with their agent account' : `with ${esc(x.owner_email)}`}` : 'The owner has no sign-in yet'}</small>${x.owner_role === 'agent' ? '' : `<div class="pl-actions"><button type="button" class="btn sm ${x.owner_id ? 'ghost' : 'brand'}" data-login>${x.owner_id ? 'Send the link again' : 'Make a sign-in'}</button>${x.owner_id ? `<button type="button" class="btn sm ghost" data-chat="${x.owner_id}">Message</button>` : ''}</div>`}</div></div>`;
       function login() {
         const x = cur();
         const m = TN.modal({ title: 'Owner sign-in', body: `<form id="dlLog" class="form-grid"><p style="margin:0">${esc(x.owner_name)} gets an email with a link to choose a password.</p>${field('Email of the owner', `<input class="input" name="email" type="email" maxlength="120" value="${esc(x.owner_email)}" required>`)}<div id="dlTaken" hidden></div><div class="form-error" hidden></div></form>`,
@@ -299,6 +300,7 @@
         else if (b.dataset.open) { e.preventDefault(); show(Number(b.dataset.open)); } else if (b.dataset.branch !== undefined) addBranch();
         else if (b.dataset.newcode !== undefined) step('code');
         else if (b.dataset.login !== undefined) login();
+        else if (b.dataset.chat) chat(Number(b.dataset.chat));
         else if (b.dataset.helper) helper(Number(b.dataset.helper));
         else if (b.dataset.facts !== undefined) facts(cur());
         else if (b.dataset.idShow !== undefined) idShow(cur());

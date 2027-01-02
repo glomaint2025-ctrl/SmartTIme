@@ -259,7 +259,7 @@
   function office({ shell }) {
     const CHECK = { like: 'Looks like another one', late: 'The days are over', owner: 'The agent is not active', asked: 'Another agent asks for it' };
     async function view(page) {
-      const fetchAll = async () => { const [x, d] = await Promise.all([api('/api/admin/leads'), api('/api/admin/demos')]); return { ...x, demos: d.demos }; };
+      const fetchAll = async () => { const [x, d, c] = await Promise.all([api('/api/admin/leads'), api('/api/admin/demos'), api('/api/admin/shop-customers')]); return { ...x, demos: d.demos, shops: c.customers }; };
       let data = await fetchAll();
       const DEMO_CHECK = { shop: 'The shop is not active', late: 'No answer for 2 days', free: 'Nobody talks to this customer' };
       const demoHtml = (q) => {
@@ -268,6 +268,31 @@
           <td>${d.agent ? esc(d.agent) : 'The customer'}<div class="small muted">${TN.fmtDate(d.created_at)}</div></td><td>${d.at ? time(d.at) : d.wish ? `<span class="muted">Wants ${time(d.wish)}</span>` : ''}</td>
           <td><span class="badge ${DEMO[d.state][1]}">${DEMO[d.state][0]}</span>${d.check ? `<div class="small ap-due">${DEMO_CHECK[d.check]}</div>` : ''}${d.same ? `<div class="small ap-due">Also a customer of ${esc(d.same.agent)}</div>` : ''}</td><td><button type="button" class="btn sm ghost" data-demo-id="${d.id}">Open</button></td></tr>`).join('')}</tbody></table></div>` : undefined;
       };
+      // Customers who walked into a dealer shop.
+      const SHOP = { open: ['Open', 'brand'], review: ['To check', 'warn'], won: ['Sold', 'ok'], lost: ['Not sold', ''] };
+      const shopHtml = (q) => {
+        const rows = data.shops.filter((c) => !q || `${c.business} ${c.person} ${c.phone} ${c.product} ${c.shop} ${c.city} ${c.order_no}`.toLowerCase().includes(q));
+        return rows.length ? `<div class="table-wrap"><table class="t" style="min-width:640px"><thead><tr><th>Customer</th><th>Shop</th><th>Added</th><th>Status</th><th></th></tr></thead><tbody>${rows.map((c) => `<tr><td><b>${esc(c.business)}</b><div class="small muted">${esc(c.product)}</div></td><td>${esc(c.shop)}<div class="small muted">${esc(c.city)}</div></td><td>${TN.fmtDate(c.created_at)}</td>
+          <td><span class="badge ${SHOP[c.state][1]}">${SHOP[c.state][0]}</span>${c.agents.length ? `<div class="small ap-due">Also a customer of ${esc(c.agents[0].name)}</div>` : c.shops.length ? `<div class="small ap-due">Also a customer of ${esc(c.shops[0].shop)}</div>` : ''}</td><td><button type="button" class="btn sm ghost" data-shopc="${c.id}">Open</button></td></tr>`).join('')}</tbody></table></div>` : undefined;
+      };
+      function openShopCustomer(c) {
+        const SAY = { call: 'Call', whatsapp: 'WhatsApp', visit: 'Came to the shop', note: 'Note', new: 'Added', accept: 'The shop keeps the customer', won: 'Sold', lost: 'Not sold' };
+        const open = c.state === 'open' || c.state === 'review';
+        const m = TN.modal({ title: c.business, body: `<div class="ap-reach" style="margin-top:0"><a class="btn ghost" href="tel:${esc(c.phone.replace(/[^\d+]/g, ''))}">${icon('phone', 'sm')}<span>Customer ${esc(c.phone)}</span></a><a class="btn ghost" href="tel:${esc(c.shop_phone.replace(/[^\d+]/g, ''))}">${icon('store', 'sm')}<span>Shop ${esc(c.shop_phone)}</span></a></div>
+            ${c.agents.map((a) => `<p class="ld-say warn">${icon('alert', 'sm')}<span>${esc(a.name)} (${esc(a.code)}) talks to ${a.same_phone ? 'this number' : `${esc(a.business)}, ${esc(a.phone)}`} about ${esc(c.product)} since ${TN.fmtDate(a.created_at)}. The shop does not see this.</span></p>`).join('')}${c.shops.map((s) => `<p class="ld-say warn">${icon('alert', 'sm')}<span>${esc(s.shop)}, ${esc(s.city)} has this customer since ${TN.fmtDate(s.created_at)}.</span></p>`).join('')}
+            ${c.state === 'review' && !c.agents.length && !c.shops.length ? `<p class="ld-say">${icon('info', 'sm')}<span>Nobody else talks to this customer now. You can give the customer to the shop.</span></p>` : ''}
+            <dl class="ap-facts">${fact('Shop', `${esc(c.shop)}, ${esc(c.city)}`)}${fact('Product', esc(c.product))}${fact('Contact person', esc(c.person))}${fact('District', esc(c.district))}${fact('What they need', esc(c.needs))}${fact('Kept until', c.kept_until && TN.fmtDate(c.kept_until, true))}${fact('Next follow-up', c.next_at && day(c.next_at))}${fact('Order', esc(c.order_no))}${fact('Why not sold', esc(c.reason))}${fact('Customer agreed', TN.fmtDate(c.consent_at, true))}</dl>
+            <h3 class="ap-h">History</h3><ol class="ap-hist">${c.events.map((e) => `<li><div><b>${SAY[e.kind] || esc(e.kind)}</b></div>${e.note ? `<p>${esc(e.note)}</p>` : ''}<small>${e.who ? `${esc(e.who)}, ` : ''}${TN.fmtDate(e.created_at, true)}</small></li>`).join('')}</ol>`,
+          foot: open ? `<button type="button" class="btn ghost" data-a="lost">Close this customer</button><button type="button" class="btn primary" data-a="accept">${c.state === 'review' ? 'The shop keeps the customer' : 'Give more days'}</button>` : '<button type="button" class="btn primary" data-close>Close</button>' });
+        m.el.addEventListener('click', (e) => {
+          const act = (e.target.closest('[data-a]') || { dataset: {} }).dataset.a;
+          if (!act) return;
+          m.close();
+          setTimeout(() => ask({ title: act === 'lost' ? 'Close this customer' : c.state === 'review' ? 'The shop keeps the customer' : 'Give more days', ok: act === 'lost' ? 'Close' : 'Save', danger: act === 'lost',
+            body: `<p style="margin:0">${act === 'lost' ? `${esc(c.shop)} sees that the customer is closed, with your reason.` : `${esc(c.shop)} has ${esc(c.business)} for ${data.days} days from now.`}</p>${field('Reason', '<input class="input" name="reason" maxlength="300" required>', act === 'lost' ? '(the shop sees it)' : '(kept in the history)')}`,
+            save: async (f) => { await api(`/api/admin/shop-customers/${c.id}`, { method: 'POST', body: { action: act, reason: f.reason.value } }); toast('Saved'); await load(); } }), 250);
+        });
+      }
       function openDemo(d) {
         const S = { ...Object.fromEntries(Object.entries(DEMO).map(([k, v]) => [k, v[0]])), new: 'Asked', handled: 'Finished by the office' };
         const can = d.open || d.check === 'free';
@@ -302,11 +327,11 @@
           <td><span class="badge ${MEET[m.status][1]}">${MEET[m.status][0]}</span></td><td class="small">${esc(m.result)}</td></tr>`).join('')}</tbody></table></div>` : undefined;
       };
       const b = board(page, {
-        first: data.leads.some(IN.check) ? 'check' : data.demos.some((d) => d.check) ? 'demos' : 'open',
+        first: data.leads.some(IN.check) ? 'check' : data.demos.some((d) => d.check) ? 'demos' : data.shops.some((c) => c.state === 'review') ? 'shops' : 'open',
         find: 'Business, phone, agent',
-        tabs: () => [...[['check', 'To check'], ['open', 'Active'], ['won', 'Sold'], ['lost', 'Not sold']].map(([k, l]) => [k, l, data.leads.filter(IN[k]).length]), ['meet', 'Meetings', data.meetings.length], ['demos', 'Demos', data.demos.length]],
-        rowsOf: (tab, q) => (tab === 'meet' ? { html: meetHtml(q), rows: [] } : tab === 'demos' ? { html: demoHtml(q), rows: [] } : { rows: data.leads.filter((x) => IN[tab](x) && has(x, q)) }),
-        empty: (tab) => `<div class="empty card"><div class="ei">${icon(tab === 'check' ? 'check' : 'briefcase', 'lg')}</div><b>${tab === 'check' ? 'Nothing to check' : tab === 'meet' ? 'No meetings' : tab === 'demos' ? 'No demos' : 'No customers here'}</b>${tab === 'check' ? 'Customers whose days are over and requests of agents come here.' : tab === 'demos' ? 'Agents and customers ask the dealer shops for them.' : 'Agents add them on their own page.'}</div>`,
+        tabs: () => [...[['check', 'To check'], ['open', 'Active'], ['won', 'Sold'], ['lost', 'Not sold']].map(([k, l]) => [k, l, data.leads.filter(IN[k]).length]), ['meet', 'Meetings', data.meetings.length], ['demos', 'Demos', data.demos.length], ['shops', 'Shop customers', data.shops.length]],
+        rowsOf: (tab, q) => (tab === 'meet' ? { html: meetHtml(q), rows: [] } : tab === 'demos' ? { html: demoHtml(q), rows: [] } : tab === 'shops' ? { html: shopHtml(q), rows: [] } : { rows: data.leads.filter((x) => IN[tab](x) && has(x, q)) }),
+        empty: (tab) => `<div class="empty card"><div class="ei">${icon(tab === 'check' ? 'check' : 'briefcase', 'lg')}</div><b>${tab === 'check' ? 'Nothing to check' : tab === 'meet' ? 'No meetings' : tab === 'demos' ? 'No demos' : tab === 'shops' ? 'No shop customers' : 'No customers here'}</b>${tab === 'check' ? 'Customers whose days are over and requests of agents come here.' : tab === 'demos' ? 'Agents and customers ask the dealer shops for them.' : tab === 'shops' ? 'Dealer shops write down who comes in.' : 'Agents add them on their own page.'}</div>`,
         rowHtml: (x) => `<span class="pl-row-t"><b>${esc(x.business)}</b><small>${esc(x.product)}, ${esc(x.owner)}</small>${x.check.length ? `<small class="ap-due">${x.check.map((c) => CHECK[c]).join('. ')}</small>` : isLive(x) ? `<small>Until ${day(x.protected_until)}</small>` : ''}</span>${pill(x.state)}`,
         detail: async (id) => {
           const x = one = await api(`/api/admin/leads/${id}`);
@@ -324,6 +349,7 @@
               <button type="button" class="btn ghost" data-do="lost">Close as not sold</button></div>` : ''}
             ${x.like.length ? `<div class="ld-h"><h3>Same name or number</h3></div><div class="ld-meets">${x.like.map((l) => `<div class="ld-meet"><div class="grow"><b>${esc(l.business)}</b> <span class="badge ${STATE[l.status][1]}">${STATE[l.status][0]}</span><div class="small muted">${esc(l.phone)}, ${esc(l.owner)}, ${TN.fmtDate(l.created_at)}</div>
               <div class="small">${l.same_phone && l.same_name ? 'Same name and number' : l.same_phone ? 'Same number' : 'Same name'}</div></div></div>`).join('')}</div>` : ''}
+            ${x.shops.length ? `<div class="ld-h"><h3>At a dealer shop</h3></div><div class="ld-meets">${x.shops.map((c) => `<div class="ld-meet"><div class="grow"><b>${esc(c.shop)}, ${esc(c.city)}</b> <span class="badge ${SHOP[c.state][1]}">${SHOP[c.state][0]}</span><div class="small muted">${esc(c.business)}, added ${TN.fmtDate(c.created_at)}</div></div></div>`).join('')}</div>` : ''}
             ${x.orders.length ? `<div class="ld-h"><h3>Orders of this number</h3></div><div class="ld-meets">${x.orders.map((o) => `<div class="ld-meet"><div class="grow"><b>${esc(o.order_no)}</b> ${TN.statusPill(o.status)}<div class="small ${o.other ? 'ap-due' : 'muted'}">${o.other ? `Sold by ${esc(o.seller || 'nobody')}, not by this agent` : `Sold by ${esc(o.seller)}`}, ${TN.fmtDate(o.created_at)}</div></div></div>`).join('')}</div>` : ''}
             ${x.demos.length ? `<div class="ld-h"><h3>Demos at a shop</h3></div>${demos(x.demos)}` : ''}
             <div class="ld-h"><h3>Meetings</h3></div>${meetings(x.meetings)}<div class="ld-h"><h3>History</h3></div>${history(x.events)}`;
@@ -340,6 +366,8 @@
       b.root.addEventListener('click', (e) => {
         const d = e.target.closest('[data-demo-id]');
         if (d) return openDemo(data.demos.find((x) => x.id === Number(d.dataset.demoId)));
+        const s = e.target.closest('[data-shopc]');
+        if (s) return openShopCustomer(data.shops.find((x) => x.id === Number(s.dataset.shopc)));
         const t = e.target.closest('[data-do]');
         if (!t || !one) return;
         const act = t.dataset.do; const x = one; const [title, ok, body] = DO[act];

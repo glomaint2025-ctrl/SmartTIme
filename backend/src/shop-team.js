@@ -1,6 +1,6 @@
 'use strict';
 // The people and the money of a dealer shop (V5).
-//   dealer_staff  a helper of a shop, with an own sign-in (users.role is 'dealer', like the owner). The owner chooses one branch and the jobs: demos, orders.
+//   dealer_staff  a helper of a shop, with an own sign-in (users.role is 'dealer', like the owner). The owner chooses one branch and the jobs: customers, demos, orders.
 //                 Everything a shop page shows is looked up with the owner, so a helper sees nothing until scope() gives them their branch.
 //                 A helper never sees commission, the wallet or bank details.
 //   payout_asks   the owner asks for a payout. open = the amount is reserved. Then paid (payout_id), declined, cancelled by the owner,
@@ -10,7 +10,7 @@ const { db, tx, sqlTime } = require('./db');
 const ledger = require('./ledger');
 const { NOW } = sqlTime;
 
-const JOBS = ['demos', 'orders'];
+const JOBS = ['customers', 'demos', 'orders'];
 const MAX_STAFF = 20;
 // Who can get money: every agent, and the owners of dealer shops. Never a helper.
 const payee = (u) => `(${u}.role = 'agent' OR (${u}.role = 'dealer' AND NOT EXISTS (SELECT 1 FROM dealer_staff ds WHERE ds.user_id = ${u}.id)))`;
@@ -45,7 +45,7 @@ const make = ({ route, HttpError, bad, str, int, localNow, clientIp, countTry, c
     if (!b) throw bad('Choose one of your active branches');
     return b;
   };
-  const sayJobs = (t) => jobsOf(t).join(' and ');
+  const sayJobs = (t) => jobsOf(t).join(', ');
   async function invite(x, req, owner) {
     if (!await countTry('staff-mail', clientIp(req), { account: String(owner), max: 30, accountMax: 20 })) throw new HttpError(429, 'Too many emails. Please wait 15 minutes and try again.');
     const store = await storeName();

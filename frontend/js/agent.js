@@ -254,28 +254,12 @@
       ${m.link ? `<a class="btn sm ghost" href="${esc(m.link)}" target="_blank" rel="noopener">${icon(TN.isVideo(m.link) ? 'play' : 'link', 'sm')}${TN.isVideo(m.link) ? 'Video' : 'Open link'}</a>` : ''}`;
     const chip = (m) => (m.lang ? `<span class="badge">${LANG[m.lang]}</span>` : '');
 
-    const lessonCard = (m, i) => `<button type="button" class="card mt-card" data-lesson="${m.id}">${TN.materialPic(m)}
-      <span class="mt-in"><small><span>Lesson ${m.sort || i + 1}</span> ${chip(m)}</small><b>${esc(m.name)}</b>
-      ${m.done ? `<span class="badge ok">${icon('check', 'sm')}Finished</span>` : '<span class="badge">Not finished</span>'}</span></button>`;
     const shareCard = (m) => `<article class="card mt-card">${m.image || m.link ? TN.materialPic(m) : ''}
       <div class="mt-in"><small>${m.product ? `<span>${esc(m.product)}</span>` : ''} ${chip(m)}</small><b>${esc(m.name)}</b>
         <pre class="mt-text">${esc(shareText(m))}</pre>
         <div class="row wrap-row"><button type="button" class="btn sm primary" data-share="${m.id}">${icon('share', 'sm')}Share</button>
           <button type="button" class="btn sm ghost" data-copy="${esc(shareText(m))}">${icon('copy', 'sm')}Copy text</button>${links(m)}</div></div></article>`;
 
-    function openLesson(m) {
-      const box = TN.modal({ title: m.name, wide: true,
-        body: `<div class="mt-lesson">${TN.isVideo(m.link) ? `<div class="vid-prev">${TN.videoEmbed(m.link, m.name)}</div>` : ''}
-          ${m.image ? `<img src="${esc(m.image)}" alt="">` : ''}${m.body ? `<pre class="mt-text full">${esc(m.body)}</pre>` : ''}
-          <div class="row wrap-row">${links(m)}</div></div>`,
-        foot: `<button class="btn ghost" data-close>Close</button><button class="btn ${m.done ? 'ghost' : 'primary'}" data-done>${icon('check', 'sm')}${m.done ? 'Mark as not finished' : 'I finished this lesson'}</button>` });
-      $('[data-done]', box.el).onclick = async (e) => {
-        const b = e.currentTarget;
-        TN.setBusy(b, true);
-        try { await api(`/api/agent/materials/${m.id}/done`, { method: 'POST', body: { done: !m.done } }); m.done = !m.done; box.close(); draw(); }
-        catch (ex) { toast(ex.message, 'error'); TN.setBusy(b, false); }
-      };
-    }
     // On phones the photo and the text go together to any app. Elsewhere the text goes to WhatsApp.
     async function share(m, b) {
       const text = shareText(m);
@@ -306,7 +290,7 @@
           ${langs.length ? `<select class="select" id="mtLang" aria-label="Language"><option value="">All languages</option>${langs.map((k) => `<option value="${k}" ${k === langNow ? 'selected' : ''}>${LANG[k]}</option>`).join('')}</select>` : ''}</div>
         ${all.length ? (lesson ? `<div class="mt-prog"><b>${done} of ${all.length} lessons finished</b><div class="progress"><i style="width:${Math.round(done / all.length * 100)}%"></i></div></div>`
             : '<p class="muted mt-note">Your own link is already in every text, so the orders come to you.</p>')
-          + `<div class="mt-grid">${rows.map((m) => (lesson ? lessonCard(m, all.indexOf(m)) : shareCard(m))).join('')}</div>`
+          + `<div class="mt-grid">${rows.map((m) => (lesson ? TN.lessonCard(m, all.indexOf(m)) : shareCard(m))).join('')}</div>`
           : `<div class="empty card">${icon(lesson ? 'book' : 'image', 'lg')}<b>${lesson ? 'No lessons yet' : 'No marketing files yet'}</b><span>We will tell you here when there is something new.</span></div>`}`;
       bindCopy(view);
       if ($('#mtLang')) $('#mtLang').onchange = (e) => { langNow = e.target.value; draw(); };
@@ -316,7 +300,7 @@
       const t = e.target.closest('[data-mt]'); const l = e.target.closest('[data-lesson]'); const s = e.target.closest('[data-share]');
       const by = (id) => list.find((m) => m.id === Number(id));
       if (t) { matTab = t.dataset.mt; draw(); }
-      if (l) openLesson(by(l.dataset.lesson));
+      if (l) TN.openLesson(by(l.dataset.lesson), `/api/agent/materials/${l.dataset.lesson}/done`, draw);
       if (s) share(by(s.dataset.share), s);
     };
   }
@@ -726,6 +710,8 @@
         <div style="margin-top:12px;display:flex;flex-wrap:wrap;gap:8px"><button type="button" class="btn primary" id="pfBank">${icon('bank', 'sm')}${user.bank_details ? 'Update bank details' : 'Add bank details'}</button>
           <button type="button" class="btn ghost" data-chat-ask="${esc(ask)}">${icon('chat', 'sm')}Ask the store to change other details</button></div></div>
       <div class="stack">
+        <div class="card"><h3>Your photo</h3><div class="pf-photo">${user.photo ? `<img src="${esc(user.photo)}" alt="Your photo">` : `<span class="avatar">${esc(TN.initials(user.name))}</span>`}<div><p class="muted small">Customers see it with your name on your link page.</p>
+          <div class="row wrap-row"><label class="btn sm ${user.photo ? 'ghost' : 'primary'}" id="pfPick">${icon('camera', 'sm')}<span>${user.photo ? 'Change photo' : 'Add photo'}</span><input type="file" accept="image/*" class="sr-only" id="pfFile"></label>${user.photo ? '<button type="button" class="btn sm ghost" id="pfOff">Remove</button>' : ''}</div></div></div></div>
         <div class="card"><h3>Agent code</h3><span class="code-pill">${esc(user.agent_code)}</span>
           <p class="muted small" style="margin-top:10px">Member since ${TN.fmtDate(user.created_at)}</p></div>
         <form class="card" id="pw"><h3>Change password</h3><div style="display:grid;gap:12px">
@@ -733,6 +719,16 @@
           <label class="field"><span>New password</span><input class="input" type="password" name="password" autocomplete="new-password" minlength="8" required></label>
           <div><button class="btn ghost">Update password</button></div></div></form>
       </div></div>`;
+    $('#pfFile').onchange = async (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      const b = $('#pfPick'); b.classList.add('busy');
+      try { await api('/api/agent/photo', { method: 'PUT', body: { data: await TN.squarePhoto(file, 480) } }); toast('Photo saved'); await profile(view); } catch (ex) { toast(ex.message, 'error'); b.classList.remove('busy'); e.target.value = ''; }
+    };
+    if ($('#pfOff')) $('#pfOff').onclick = async () => {
+      if (!(await TN.confirmBox('Customers do not see it any more.', { title: 'Remove your photo?', okText: 'Remove', danger: true }))) return;
+      try { await api('/api/agent/photo', { method: 'DELETE' }); toast('Saved'); await profile(view); } catch (ex) { toast(ex.message, 'error'); }
+    };
     if ($('#pfBank')) $('#pfBank').onclick = () => openBankModal(() => profile(view));
     $('#pw').addEventListener('submit', async (e) => {
       e.preventDefault();
