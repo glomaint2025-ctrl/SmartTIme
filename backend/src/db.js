@@ -546,6 +546,24 @@ CREATE INDEX IF NOT EXISTS idx_dealer_notes ON dealer_notes (branch_id, id);
 ALTER TABLE dealers ENABLE ROW LEVEL SECURITY;
 ALTER TABLE dealer_branches ENABLE ROW LEVEL SECURITY;
 ALTER TABLE dealer_notes ENABLE ROW LEVEL SECURITY`;
+// The National Identity Card of the owner of a dealer shop. The photos are private: they are kept here, never with the other uploads, and only an admin gets them.
+// nic_key = the 12-digit form of the number, so an old and a new card of one person are found as the same. ok = the office checked it. Both are deleted when the shop is rejected.
+const ADD_IDS = `CREATE TABLE IF NOT EXISTS dealer_ids (
+  dealer_id INTEGER PRIMARY KEY REFERENCES dealers(id) ON DELETE CASCADE,
+  nic TEXT NOT NULL,
+  nic_key TEXT NOT NULL,
+  ok INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (${T})
+);
+CREATE TABLE IF NOT EXISTS id_photos (
+  dealer_id INTEGER NOT NULL REFERENCES dealers(id) ON DELETE CASCADE,
+  side TEXT NOT NULL CHECK (side IN ('front','back')),
+  data TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (${T}),
+  PRIMARY KEY (dealer_id, side)
+);
+ALTER TABLE dealer_ids ENABLE ROW LEVEL SECURITY;
+ALTER TABLE id_photos ENABLE ROW LEVEL SECURITY`;
 // The link of a shop (/?shop=ST001). dealer_codes = codes that do not work any more; they are never given to another shop.
 // shop_sessions = the shop of one customer's phone (only a hash of its cookie). dealer_visits = one row for each phone that opened the link of a shop.
 // A dealer is a login of its own, so anything made for the office or for agents stays closed to it.
@@ -1102,6 +1120,7 @@ ${ADD_DEMOS};
 ${ADD_SHOP_SALES};
 ${ADD_SHOP_TEAM};
 ${ADD_KITS};
+${ADD_IDS};
 ${ADD_SECURITY}`;
 const TABLES = ['users', 'sessions', 'categories', 'products', 'plans', 'agent_overrides', 'orders', 'order_items', 'license_keys', 'payouts', 'settings', 'order_commissions', 'files', 'password_tokens', 'conversations', 'messages', 'message_reads', 'tries', 'audit_log', 'phone_codes', 'refunds', 'ledger', 'subs', 'materials', 'material_done'];
 // Every table of the shop, in the order they are made. Read from the schema itself, so a backup can't forget a new one.
@@ -1251,6 +1270,7 @@ function init() {
         try { await query('SELECT 1 FROM shop_sales LIMIT 1'); } catch (e) { if (e.code !== '42P01') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_SHOP_SALES}`); }
         try { await query('SELECT 1 FROM payout_asks LIMIT 1'); } catch (e) { if (e.code !== '42P01') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_SHOP_TEAM}`); }
         try { await query('SELECT 1 FROM dealer_certs LIMIT 1'); } catch (e) { if (e.code !== '42P01') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_KITS}`); }
+        try { await query('SELECT 1 FROM id_photos LIMIT 1'); } catch (e) { if (e.code !== '42P01') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_IDS}`); }
       }
     }
     if (!ready) {

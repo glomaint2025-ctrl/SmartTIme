@@ -6,7 +6,7 @@
   const { icon, esc, $, $$, api, toast } = TN;
   const STATE = { submitted: ['New', 'info'], review: ['Checking', 'info'], needs_info: ['Waiting for details', 'warn'], approved: ['Approved', 'brand'], active: ['Active', 'ok'], suspended: ['Suspended', 'bad'], rejected: ['Rejected', ''], closed: ['Closed', ''] };
   const TABS = [['new', 'Applications', ['submitted', 'review', 'needs_info', 'approved']], ['active', 'Active', ['active']], ['hold', 'Suspended', ['suspended']], ['over', 'Closed', ['rejected', 'closed']]];
-  const CHECKS = [['phone_ok', 'Mobile number checked', 'Call the owner'], ['docs_ok', 'Shop documents checked', 'Registration, address and photo'], ['not_double', 'Not a double of another shop', ''], ['trained', 'Training done', 'The owner knows the products']];
+  const CHECKS = [['phone_ok', 'Mobile number checked', 'Call the owner'], ['docs_ok', 'Shop documents checked', 'Registration, address and photo'], ['id_ok', 'Identity card of the owner checked', 'The name, the number and both photos'], ['not_double', 'Not a double of another shop', ''], ['trained', 'Training done', 'The owner knows the products']];
   const pill = (s) => `<span class="badge ${STATE[s][1]}">${STATE[s][0]}</span>`;
   const field = (label, html) => `<label class="field"><span>${label}</span>${html}</label>`;
   const waPhone = (p) => { const d = String(p || '').replace(/\D/g, ''); return d.startsWith('0') ? `94${d.slice(1)}` : d; };
@@ -106,12 +106,14 @@
           <div class="ap-reach"><a class="btn ghost" href="tel:${tel(x.owner_phone)}">${icon('phone', 'sm')}${esc(x.owner_phone)}</a><a class="btn ghost" href="https://wa.me/${esc(waPhone(x.owner_phone))}" target="_blank" rel="noopener">${icon('whatsapp', 'sm')}WhatsApp</a>
             ${x.spot ? `<a class="btn ghost" href="https://www.google.com/maps?q=${esc(x.spot)}" target="_blank" rel="noopener">${icon('pin', 'sm')}Open the map</a>` : ''}</div>
           ${x.reason ? `<p class="ds-warn">${icon('info', 'sm')}<span>${esc(x.reason)}</span></p>` : ''}
-          ${x.doubles.map((d) => `<button type="button" class="ds-warn" data-open="${d.id}">${icon('alert', 'sm')}<span>Looks like <b>${esc(d.shop)}</b> in ${esc(d.city)} (${STATE[d.state][0]}). Open it and compare.</span></button>`).join('')}
+          ${x.doubles.map((d) => `<button type="button" class="ds-warn" data-open="${d.id}">${icon('alert', 'sm')}<span>Looks like <b>${esc(d.shop)}</b> in ${esc(d.city)} (${STATE[d.state][0]}).${d.same_id ? ' The owner has the same NIC number.' : ''} Open it and compare.</span></button>`).join('')}
           ${x.active_at && x.state !== 'closed' ? door(x) : ''}
           <dl class="ap-facts">${fact('Owner', `${esc(x.owner_name)}${x.owner_agent ? `, agent ${esc(x.owner_code)}` : ''}`)}${fact('Email', esc(x.owner_email))}${fact('Type of shop', esc(x.kind))}${fact('Registration number', esc(x.reg_no) || 'Not given')}
             ${fact('Address', esc(x.address))}${fact('Shop phone', esc(x.phone))}${fact('Opening hours', esc(x.hours))}${fact('Brought by', x.agent ? `${esc(x.agent)} (${esc(x.agent_code)})` : '')}${fact('Applied', TN.fmtDate(x.created_at, true))}${fact('Active since', x.active_at ? TN.fmtDate(x.active_at) : '')}
             ${fact('Papers and photos', x.docs.map((u, i) => `<a href="${esc(u)}" target="_blank" rel="noopener">File ${i + 1}${TN.isPdf(u) ? ' (PDF)' : ''}</a>`).join(', ') || 'None')}</dl>
-          ${over ? '' : `<form id="dlForm"><fieldset class="dl-checks"><legend>Checklist</legend>${CHECKS.filter(([k]) => k !== 'not_double' || x.doubles.length || x.not_double).map(([k, l, h]) => `<label class="check-row"><input type="checkbox" name="${k}"${x[k] ? ' checked' : ''}><span><b>${l}</b>${h ? `<small>${h}</small>` : ''}</span></label>`).join('')}</fieldset>
+          ${over && !x.has_id ? '' : `<div class="id-row"><span><b>NIC of the owner</b><small>${x.has_id ? `Ends with ${esc(x.nic_end)}. ${x.id_ok ? 'Checked' : 'Not checked yet'}` : 'We do not have it yet'}</small></span>
+            ${x.has_id ? `<button type="button" class="btn sm ghost" data-id-show>${icon('eye', 'sm')}Open</button>` : ''}${over || (x.id_ok && x.state === 'active') ? '' : `<button type="button" class="btn sm ghost" data-id-add>${x.has_id ? 'Change' : 'Add it'}</button>`}</div>`}
+          ${over ? '' : `<form id="dlForm"><fieldset class="dl-checks"><legend>Checklist</legend>${CHECKS.filter(([k]) => k !== 'not_double' || x.doubles.length || x.not_double).map(([k, l, h]) => `<label class="check-row"><input type="checkbox" name="${k}"${x[k] ? ' checked' : ''}${k === 'id_ok' && !x.has_id ? ' disabled' : ''}><span><b>${l}</b>${h ? `<small>${h}</small>` : ''}</span></label>`).join('')}</fieldset>
             <div class="grid-2">${field('Business Development Manager', `<select class="select" name="manager_id" id="dlMan"></select>`)}${field('Team Leader (optional)', `<select class="select" name="leader_id" id="dlLead"></select>`)}</div>
             <fieldset class="dl-prods"><legend>Products they may sell</legend><div class="work-list">${data.products.filter((p) => p.active || x.services.includes(p.id)).map((p) => `<label><input type="checkbox" data-service value="${p.id}"${x.services.includes(p.id) ? ' checked' : ''}><span>${esc(p.name)}</span></label>`).join('')}</div></fieldset>
             ${field('Note', '<textarea class="textarea" name="note" rows="2" maxlength="1000" placeholder="What did you talk about?"></textarea>')}
@@ -132,6 +134,27 @@
         staff(x, () => me === turn);
         try { const rows = await api(`/api/admin/dealers/${x.id}/history`); if (me === turn && $('#dlHist')) $('#dlHist').innerHTML = historyHtml(rows); }
         catch (ex) { if (me === turn && $('#dlHist')) $('#dlHist').innerHTML = `<p class="form-error">${esc(ex.message)}</p>`; }
+      }
+      // The identity card. Opening it is written in the History page.
+      async function idShow(x) {
+        let c; try { c = await api(`/api/admin/dealers/${x.id}/identity`); } catch (ex) { return void toast(ex.message, 'error'); }
+        const side = (k, l) => `<figure><figcaption>${l}</figcaption>${c[k] ? `<img src="${esc(c[k])}" alt="${l} of the NIC">` : '<p class="muted" style="margin:0">No photo</p>'}</figure>`;
+        TN.modal({ title: 'NIC of the owner', body: `<div class="id-show"><div><div class="id-no">${esc(c.nic)}</div><div class="muted">${esc(x.owner_name)}</div></div>${side('front', 'Front')}${side('back', 'Back')}<p class="small muted" style="margin:0">Private. Every opening is written in the log with your name.</p></div>` });
+      }
+      function idAdd(x) {
+        const pics = {};
+        const box = (k, l) => `<label class="slip-drop" data-side="${k}"><input type="file" accept="image/*" hidden><span><b>${l}</b><span class="small muted" role="status">Choose a photo</span></span></label>`;
+        const m = TN.modal({ title: x.has_id ? 'Change the NIC' : 'Add the NIC', body: `<form id="dlId" class="form-grid part"><p style="margin:0">The card of ${esc(x.owner_name)}. It has to be checked after this.</p>${field('NIC number', '<input class="input" name="nic" maxlength="16" autocomplete="off" required>')}<div class="id-sides">${box('front', 'Front')}${box('back', 'Back')}</div><div class="form-error" hidden></div></form>`,
+          foot: '<button type="button" class="btn ghost" data-close>Cancel</button><button type="submit" form="dlId" class="btn primary" id="dlIdOk">Save</button>' });
+        $$('[data-side]', m.el).forEach((b) => $('input', b).addEventListener('change', async (e) => {
+          const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+          try { pics[b.dataset.side] = await TN.resizeImage(f, 1400); $$('img', b).forEach((i) => i.remove()); const img = new Image(); img.src = pics[b.dataset.side]; img.alt = ''; b.prepend(img); $('[role="status"]', b).textContent = 'Photo added'; } catch (ex) { toast(ex.message, 'error'); }
+        }));
+        $('#dlId', m.el).addEventListener('submit', async (e) => {
+          e.preventDefault();
+          const btn = $('#dlIdOk', m.el); const err = $('.form-error', m.el); err.hidden = true; TN.setBusy(btn, true, 'Saving');
+          try { await api(`/api/admin/dealers/${x.id}/identity`, { method: 'PUT', body: { nic: e.target.nic.value, id_front: pics.front, id_back: pics.back } }); m.close(); toast('Saved'); await load(); } catch (ex) { err.textContent = ex.message; err.hidden = false; TN.setBusy(btn, false); }
+        });
       }
       // The people who help in this shop. The owner adds them; the office can stop one.
       let helpers = [];
@@ -172,7 +195,7 @@
 
       async function step(to) {
         const x = cur();
-        const ASK = { code: ['Make a new shop code', 'The old QR stops working at once. Everything the shop printed has to be printed again. Old orders stay as they are.', 'Reason', 'Make a new code'], needs_info: ['Ask for details', `${x.owner_name} gets an email with this text and a link to correct the form.`, 'What is missing?', 'Send'], rejected: ['Reject this shop', `${x.owner_name} gets an email with the reason.`, 'Reason', 'Reject'],
+        const ASK = { code: ['Make a new shop code', 'The old QR stops working at once. Everything the shop printed has to be printed again. Old orders stay as they are.', 'Reason', 'Make a new code'], needs_info: ['Ask for details', `${x.owner_name} gets an email with this text and a link to correct the form.`, 'What is missing?', 'Send'], rejected: ['Reject this shop', `${x.owner_name} gets an email with the reason.${x.has_id ? ' We delete their NIC number and photos.' : ''}`, 'Reason', 'Reject'],
           suspended: ['Suspend this shop', 'It stays in the list, and you can switch it on again.', 'Reason', 'Suspend'], closed: ['Close this shop', 'A closed shop cannot be switched on again. The owner would have to apply again.', 'Reason', 'Close'] }[to];
         const send = async (reason) => {
           if (to === 'code') { const { code } = await api(`/api/admin/dealers/${x.id}/code`, { method: 'POST', body: { reason } }); return toast(`The new code is ${code}`); }
@@ -218,6 +241,8 @@
         else if (b.dataset.newcode !== undefined) step('code');
         else if (b.dataset.login !== undefined) login();
         else if (b.dataset.helper) helper(Number(b.dataset.helper));
+        else if (b.dataset.idShow !== undefined) idShow(cur());
+        else if (b.dataset.idAdd !== undefined) idAdd(cur());
         else if (b.dataset.qr) {
           const x = cur();
           if (b.dataset.qr === 'link') return void TN.copyText(x.link);

@@ -48,6 +48,14 @@
           <label class="check" id="ownBox" hidden><input type="checkbox" name="own"> <span>This is my own shop</span></label>
         </fieldset>
         <label class="field"><span id="nameLabel">Full name</span><input class="input" name="name" autocomplete="name" maxlength="80" required></label>
+        <fieldset class="part" id="idPart" hidden disabled><legend>Identity card of the owner</legend>
+          <p class="hint" style="margin:0" id="idHint">We use this only to check who owns the shop. Only our office can see it.</p>
+          <label class="field"><span>NIC number</span><input class="input" name="nic" maxlength="16" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="200012345678" required></label>
+          <div class="id-sides">
+            <label class="slip-drop" data-side="front"><input type="file" accept="image/*" hidden><span><b>Front of the NIC</b><span class="small muted" role="status">Take or choose a photo</span></span></label>
+            <label class="slip-drop" data-side="back"><input type="file" accept="image/*" hidden><span><b>Back of the NIC</b><span class="small muted" role="status">Take or choose a photo</span></span></label>
+          </div>
+        </fieldset>
         <div class="phone-row">
           <label class="field"><span>Mobile number</span><input class="input" name="phone" type="tel" autocomplete="tel" maxlength="20" required placeholder="07X XXX XXXX"></label>
           <button type="button" class="btn ghost" id="sendBtn" hidden>Send code</button>
@@ -122,7 +130,8 @@
   const requestKey = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
   const isShop = () => form.elements.join.value === 'shop';
   const byAgent = TN.user && TN.user.role === 'agent';
-  let docs = []; let spot = ''; let shopForm = null;
+  let docs = []; let spot = ''; let shopForm = null; let hasId = false;
+  const idPics = {};
   const loadShop = async () => {
     if (shopForm) return shopForm;
     shopForm = await TN.api(`/api/dealer-applications/form${fixKey ? `?fix=${encodeURIComponent(fixKey)}` : ''}`);
@@ -136,6 +145,7 @@
     $('#lead').textContent = shop ? 'Sell our products in your shop and earn commission. Joining is free. We check every shop first.' : 'Become an agent and earn commission on every delivered order. The store reviews your application before you can sign in.';
     $('#shopPart').hidden = $('#shopPart').disabled = !shop;
     $('#rolePart').hidden = $('#rolePart').disabled = shop;
+    $('#idPart').hidden = $('#idPart').disabled = !shop;
     $('#work').hidden = shop;
     $('#nameLabel').textContent = shop ? "Owner's name" : 'Full name';
     $('#mailHint').textContent = shop ? 'We write to you here about your application.' : 'Your temporary password comes here after approval.';
@@ -200,10 +210,27 @@
     if (!files.length) return;
     try {
       const read = [];
-      for (const f of files) read.push(await TN.readUpload(f, 1.5));
+      for (const f of files) read.push(await TN.readUpload(f, 1.2));
       docs = read;
       $('#docText').textContent = files.map((f) => f.name).join(', ');
     } catch (ex) { TN.toast(ex.message, 'error'); }
+  });
+  // Photos of the identity card: a little smaller than other photos, so the whole form stays small enough to send.
+  form.querySelectorAll('[data-side]').forEach((box) => {
+    const input = box.querySelector('input');
+    input.addEventListener('change', async () => {
+      const f = input.files[0];
+      input.value = '';
+      if (!f) return;
+      try {
+        const pic = await TN.resizeImage(f, 1400);
+        idPics[box.dataset.side] = pic;
+        box.querySelectorAll('img').forEach((i) => i.remove());
+        const img = new Image(); img.src = pic; img.alt = '';
+        box.prepend(img);
+        box.querySelector('[role="status"]').textContent = 'Photo added. Tap to change it.';
+      } catch (ex) { TN.toast(ex.message, 'error'); }
+    });
   });
   if (fixKey) {
     try {
@@ -212,6 +239,8 @@
       for (const k of ['name', 'phone', 'email']) form.elements[k].readOnly = true;
       form.querySelectorAll('[data-service]').forEach((x) => { x.checked = fix.services.includes(Number(x.value)); });
       spot = fix.spot;
+      hasId = fix.has_id;
+      if (hasId) { form.elements.nic.required = false; form.elements.nic.placeholder = ''; $('#idHint').textContent = 'We have the NIC already. Leave this empty, or add all three again to change it.'; }
       if (spot) $('#spotText').textContent = 'Place saved';
       $('#joinAs').hidden = true;
       $('#joinAs').disabled = false;
@@ -310,7 +339,12 @@
       if (isShop()) {
         const services = [...form.querySelectorAll('[data-service]:checked')].map((x) => Number(x.value));
         if (!services.length) throw new Error('Choose at least one product you want to sell');
-        const data = { ...Object.fromEntries(new FormData(form)), own: form.elements.own.checked, services, spot, docs, agree: true };
+        const anyId = form.elements.nic.value.trim() || idPics.front || idPics.back;
+        if ((!hasId || anyId) && !(form.elements.nic.value.trim() && idPics.front && idPics.back)) {
+          $(!form.elements.nic.value.trim() ? '#idPart .input' : `[data-side="${idPics.front ? 'back' : 'front'}"]`).scrollIntoView({ block: 'center' });
+          throw new Error('Please add the NIC number and a photo of both sides');
+        }
+        const data = { ...Object.fromEntries(new FormData(form)), id_front: idPics.front, id_back: idPics.back, own: form.elements.own.checked, services, spot, docs, agree: true };
         const r = await TN.api(fixKey ? '/api/dealer-applications/fix' : '/api/dealer-applications', { method: 'POST', body: { ...data, ...(fixKey ? { fix: fixKey } : { request_key: requestKey, robot: needCode ? undefined : robot.token() }) } });
         $('#okText').textContent = `Your application ${r.application} is with us now. We check it and call you. Please keep this number.`;
       } else await TN.api('/api/auth/register', { method: 'POST', body: { ...Object.fromEntries(new FormData(form)), work_districts: [...form.querySelectorAll('[data-work]:checked')].map((x) => x.value), agree: true, robot: needCode ? undefined : robot.token() } });

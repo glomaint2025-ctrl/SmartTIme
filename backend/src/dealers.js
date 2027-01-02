@@ -3,6 +3,7 @@
 // dealers = the business and its owner. dealer_branches = its places. Every place has its own state, people and shop code.
 //   submitted -> review -> approved -> active, or needs_info (the owner corrects it with a link from the email) or rejected.
 //   An approved place is not public. It becomes active when the whole checklist is done. active -> suspended or closed.
+// The owner gives the number and two photos of their identity card. They are kept apart (dealer_ids, id_photos). Only an admin can open them, and every opening is written down.
 // A dealer is not a member of an agent team, so the places of a team are not touched.
 const crypto = require('node:crypto');
 const { db, tx, sqlTime } = require('./db');
@@ -21,19 +22,27 @@ const MOVES = {
 };
 const OVER = ['rejected', 'closed'];
 const KINDS = ['Computer and CCTV', 'Mobile phones', 'Electronics', 'Communication and printing', 'Bookshop', 'Other'];
-const CHECKS = { phone_ok: 'Mobile number checked', docs_ok: 'Shop documents checked', not_double: 'Not a double of another shop', trained: 'Training done' };
+const CHECKS = { phone_ok: 'Mobile number checked', docs_ok: 'Shop documents checked', id_ok: 'Identity card of the owner checked', not_double: 'Not a double of another shop', trained: 'Training done' };
 const code = (prefix, id) => `${prefix}${String(id).padStart(3, '0')}`;
 const hash = (t) => crypto.createHash('sha256').update(String(t)).digest('hex');
 const list = (t) => { try { const x = JSON.parse(t); return Array.isArray(x) ? x : []; } catch { return []; } };
+// An old card has 9 digits and V or X, a new one has 12 digits. key = the 12 digits that both cards of one person have.
+function readNic(t) {
+  const nic = String(t || '').replace(/[\s-]/g, '').toUpperCase();
+  const key = /^\d{9}[VX]$/.test(nic) ? `19${nic.slice(0, 5)}0${nic.slice(5, 9)}` : /^(19|20)\d{10}$/.test(nic) ? nic : '';
+  const day = Number(key.slice(4, 7)) % 500; // women have 500 more
+  return key && day >= 1 && day <= 366 && Number(key.slice(4, 7)) <= 866 ? { nic, key } : null;
+}
 const plain = (t) => String(t || '').toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, '');
 
 module.exports = ({ route, HttpError, bad, str, int, cleanDistrict, cleanEmail, localNow, normPhone, lkMobile, agreed, notRobot, throttle, clientIp, smsOn, checkPhoneCode, saveFile, getAgentByCode, mail, storeName, parseCookies, cookieSecure, hashPassword, endSessions, newPasswordLink, canSell, scope, isStaff }) => {
   const note = (id, who, kind, o = {}) => db.prepare('INSERT INTO dealer_notes (branch_id, kind, old_value, new_value, note, who) VALUES (?,?,?,?,?,?)').run(id, kind, o.old || '', o.now || '', o.note || '', who);
   const services = () => db.prepare('SELECT id, name FROM products WHERE active = 1 ORDER BY name').all();
   const ROW = `SELECT b.*, d.name AS shop, d.kind, d.reg_no, d.owner_name, d.owner_phone, d.owner_email, d.owner_id,
-      o.name AS owner_login, o.role AS owner_role, o.agent_code AS owner_code, (SELECT COUNT(*) FROM dealer_visits v WHERE v.branch_id = b.id) AS visits, a.name AS agent, a.agent_code AS agent_code, m.name AS manager, m.agent_code AS manager_code, m.status AS manager_status, l.name AS leader, l.agent_code AS leader_code, l.status AS leader_status
+      o.name AS owner_login, o.role AS owner_role, o.agent_code AS owner_code, (SELECT COUNT(*) FROM dealer_visits v WHERE v.branch_id = b.id) AS visits, a.name AS agent, a.agent_code AS agent_code, m.name AS manager, m.agent_code AS manager_code, m.status AS manager_status, l.name AS leader, l.agent_code AS leader_code, l.status AS leader_status,
+      i.nic, i.nic_key, COALESCE(i.ok, 0) AS id_ok, (SELECT COUNT(*) FROM id_photos p WHERE p.dealer_id = b.dealer_id)::int AS id_photos
     FROM dealer_branches b JOIN dealers d ON d.id = b.dealer_id LEFT JOIN users o ON o.id = d.owner_id LEFT JOIN users a ON a.id = b.agent_id
-    LEFT JOIN users m ON m.id = b.manager_id LEFT JOIN users l ON l.id = b.leader_id`;
+    LEFT JOIN users m ON m.id = b.manager_id LEFT JOIN users l ON l.id = b.leader_id LEFT JOIN dealer_ids i ON i.dealer_id = b.dealer_id`;
 
   const shopLink = (c) => `${mail.siteUrl()}/?shop=${encodeURIComponent(c)}`;
 
@@ -67,6 +76,27 @@ module.exports = ({ route, HttpError, bad, str, int, cleanDistrict, cleanEmail, 
     for (const d of docs) out.push(await saveFile(d, 2 * 1024 * 1024, 'dealer-'));
     return out;
   }
+  // The identity card from a form. may = false: it has to be there. may = true: nothing was sent, so the card we have stays.
+  function card(body, may = false) {
+    if (may && !body.nic && !body.id_front && !body.id_back) return null;
+    const n = readNic(body.nic);
+    if (!n) throw bad('Please enter the NIC number of the owner: 12 digits, or 9 digits and V');
+    const photo = (v, side) => {
+      if (!v) throw bad(`Please add a photo of the ${side} of the NIC`);
+      const m = /^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/=]+)$/.exec(String(v));
+      const buf = m && Buffer.from(m[2], 'base64');
+      const real = m && ((m[1] === 'png' && buf[0] === 0x89 && buf[1] === 0x50) || (m[1] === 'jpeg' && buf[0] === 0xff && buf[1] === 0xd8) || (m[1] === 'webp' && buf.toString('ascii', 8, 12) === 'WEBP'));
+      if (!real) throw bad('The photos of the NIC must be JPG, PNG or WebP');
+      if (buf.length > 1024 * 1024) throw bad('A photo of the NIC is too large (max 1 MB)');
+      return String(v);
+    };
+    return { ...n, front: photo(body.id_front, 'front'), back: photo(body.id_back, 'back') };
+  }
+  // Inside a transaction. A new card has to be checked again.
+  async function keepCard(dealerId, c) {
+    await db.prepare('INSERT INTO dealer_ids (dealer_id, nic, nic_key) VALUES (?,?,?) ON CONFLICT (dealer_id) DO UPDATE SET nic = EXCLUDED.nic, nic_key = EXCLUDED.nic_key, ok = 0').run(dealerId, c.nic, c.key);
+    for (const side of ['front', 'back']) await db.prepare('INSERT INTO id_photos (dealer_id, side, data) VALUES (?,?,?) ON CONFLICT (dealer_id, side) DO UPDATE SET data = EXCLUDED.data').run(dealerId, side, c[side]);
+  }
   async function addBranch(dealerId, p, more = {}) {
     const { id } = await db.prepare("SELECT nextval('dealer_branches_id_seq')::int AS id").get();
     await db.prepare(`INSERT INTO dealer_branches (id, dealer_id, public_code, district, city, address, phone, hours, services, spot, docs, agent_id, phone_ok, request_key, agreed_at)
@@ -83,7 +113,7 @@ module.exports = ({ route, HttpError, bad, str, int, cleanDistrict, cleanEmail, 
     if (!key) return out;
     const b = await db.prepare(`${ROW} WHERE b.fix_hash = ? AND b.state = 'needs_info'`).get(hash(key));
     if (!b) throw new HttpError(404, 'This link does not work any more. Please contact the store.');
-    return { ...out, fix: { shop: b.shop, kind: b.kind, reg_no: b.reg_no, name: b.owner_name, phone: b.owner_phone, email: b.owner_email, district: b.district, city: b.city, address: b.address, shop_phone: b.phone, hours: b.hours, services: list(b.services), spot: b.spot, files: list(b.docs).length, reason: b.reason } };
+    return { ...out, fix: { shop: b.shop, kind: b.kind, reg_no: b.reg_no, name: b.owner_name, phone: b.owner_phone, email: b.owner_email, district: b.district, city: b.city, address: b.address, shop_phone: b.phone, hours: b.hours, services: list(b.services), spot: b.spot, files: list(b.docs).length, has_id: b.id_photos === 2, reason: b.reason } };
   });
 
   route('POST', '/api/dealer-applications', { bodyLimit: 7 * 1024 * 1024 }, async ({ body, req, user, log }) => {
@@ -101,6 +131,7 @@ module.exports = ({ route, HttpError, bad, str, int, cleanDistrict, cleanEmail, 
     phone = `0${mobile}`;
     const s = shopOf(body);
     const p = await place(body);
+    const id1 = card(body);
     // An agent can bring their own shop, or the shop of somebody else. Nobody earns anything for bringing a shop.
     const agent = user && user.role === 'agent' && user.status === 'active' ? user : null;
     const own = Boolean(agent && body.own === true);
@@ -119,6 +150,7 @@ module.exports = ({ route, HttpError, bad, str, int, cleanDistrict, cleanEmail, 
       id = await tx(async () => {
         if (useCode) await useCode();
         const d = await db.prepare('INSERT INTO dealers (name, kind, reg_no, owner_name, owner_phone, owner_email, owner_id) VALUES (?,?,?,?,?,?,?) RETURNING id').get(s.shop, s.kind, s.reg_no, owner, phone, email, own ? agent.id : null);
+        await keepCard(d.id, id1);
         const b = await addBranch(d.id, p, { docs, agent_id: by && by.id, phone_ok: checkPhone, key, agreed_at: localNow() });
         await note(b, owner, 'state', { now: STATES.submitted });
         return b;
@@ -136,9 +168,11 @@ module.exports = ({ route, HttpError, bad, str, int, cleanDistrict, cleanEmail, 
   route('POST', '/api/dealer-applications/fix', { bodyLimit: 7 * 1024 * 1024 }, async ({ body, log }) => {
     const h = hash(str(body.fix, { min: 20, max: 100, name: 'Link' }));
     const gone = () => new HttpError(404, 'This link does not work any more. Please contact the store.');
-    if (!await db.prepare("SELECT 1 FROM dealer_branches WHERE fix_hash = ? AND state = 'needs_info'").get(h)) throw gone();
+    const now = await db.prepare("SELECT (SELECT COUNT(*) FROM id_photos p WHERE p.dealer_id = b.dealer_id)::int AS photos FROM dealer_branches b WHERE b.fix_hash = ? AND b.state = 'needs_info'").get(h);
+    if (!now) throw gone();
     const s = shopOf(body);
     const p = await place(body);
+    const c = card(body, now.photos === 2);
     const docs = await files(body);
     const b = await tx(async () => {
       const x = await db.prepare("SELECT b.*, d.owner_name FROM dealer_branches b JOIN dealers d ON d.id = b.dealer_id WHERE b.fix_hash = ? AND b.state = 'needs_info' FOR UPDATE OF b").get(h);
@@ -146,7 +180,8 @@ module.exports = ({ route, HttpError, bad, str, int, cleanDistrict, cleanEmail, 
       await db.prepare('UPDATE dealers SET name = ?, kind = ?, reg_no = ? WHERE id = ?').run(s.shop, s.kind, s.reg_no, x.dealer_id);
       await db.prepare(`UPDATE dealer_branches SET state = 'submitted', fix_hash = '', reason = '', docs_ok = 0, not_double = 0, district = ?, city = ?, address = ?, phone = ?, hours = ?, services = ?, spot = ?, docs = ? WHERE id = ?`)
         .run(p.district, p.city, p.address, p.phone, p.hours, p.services, p.spot, JSON.stringify([...list(x.docs), ...docs].slice(-6)), x.id);
-      await note(x.id, x.owner_name, 'state', { old: STATES.needs_info, now: 'Sent again with the details' });
+      if (c) await keepCard(x.dealer_id, c);
+      await note(x.id, x.owner_name, 'state', { old: STATES.needs_info, now: `Sent again with the details${c ? ' and the NIC' : ''}` });
       return x;
     });
     await log({ kind: 'users', who: b.owner_name, what: `${s.shop} sent the missing details of their dealer application`, old: STATES.needs_info, now: STATES.submitted });
@@ -154,8 +189,9 @@ module.exports = ({ route, HttpError, bad, str, int, cleanDistrict, cleanEmail, 
   });
 
   // ---------- the office ----------
-  // Shops that could be the same one: the same registration number or phone, or the same name in the same district. Other places of the same dealer are not doubles.
-  const doubles = (b, all) => all.filter((x) => x.dealer_id !== b.dealer_id && !OVER.includes(x.state) && ((b.reg_no && plain(b.reg_no) === plain(x.reg_no))
+  // Shops that could be the same one: the same registration number, owner's NIC or phone, or the same name in the same district. Other places of the same dealer are not doubles.
+  const sameId = (b, x) => Boolean(b.nic_key && b.nic_key === x.nic_key);
+  const doubles = (b, all) => all.filter((x) => x.dealer_id !== b.dealer_id && !OVER.includes(x.state) && (sameId(b, x) || (b.reg_no && plain(b.reg_no) === plain(x.reg_no))
     || [b.owner_phone, b.phone].some((p) => [x.owner_phone, x.phone].some((q) => normPhone(p) === normPhone(q))) || (b.district === x.district && plain(b.shop) === plain(x.shop))));
   // What is still missing before a place can be switched on.
   function missing(b, twins) {
@@ -168,9 +204,9 @@ module.exports = ({ route, HttpError, bad, str, int, cleanDistrict, cleanEmail, 
   }
   const show = (b, all) => {
     const twins = doubles(b, all);
-    const { fix_hash, request_key, public_code, ...x } = b; // eslint-disable-line no-unused-vars
-    return { ...x, dealer: code('DL-', b.dealer_id), branch: code('BR-', b.id), application: code('DA-', b.id), shop_code: b.active_at ? public_code : '', link: b.active_at ? shopLink(public_code) : '', owner_agent: b.owner_role === 'agent' ? b.owner_login : '', services: list(b.services), docs: list(b.docs),
-      doubles: twins.map((t) => ({ id: t.id, shop: t.shop, city: t.city, district: t.district, state: t.state })), missing: missing(b, twins) };
+    const { fix_hash, request_key, public_code, nic, nic_key, id_photos, ...x } = b; // eslint-disable-line no-unused-vars
+    return { ...x, has_id: id_photos === 2, nic_end: nic ? nic.slice(-4) : '', dealer: code('DL-', b.dealer_id), branch: code('BR-', b.id), application: code('DA-', b.id), shop_code: b.active_at ? public_code : '', link: b.active_at ? shopLink(public_code) : '', owner_agent: b.owner_role === 'agent' ? b.owner_login : '', services: list(b.services), docs: list(b.docs),
+      doubles: twins.map((t) => ({ id: t.id, shop: t.shop, city: t.city, district: t.district, state: t.state, same_id: sameId(b, t) })), missing: missing(b, twins) };
   };
   const everything = () => db.prepare(`${ROW} ORDER BY b.id DESC`).all();
   const one = async (id) => { const all = await everything(); const b = all.find((x) => x.id === Number(id)); if (!b) throw new HttpError(404, 'Shop not found'); return show(b, all); };
@@ -183,6 +219,31 @@ module.exports = ({ route, HttpError, bad, str, int, cleanDistrict, cleanEmail, 
   route('GET', '/api/admin/dealers/:id/history', { role: 'admin' }, async ({ params }) => {
     await one(params.id);
     return db.prepare('SELECT id, kind, old_value, new_value, note, who, created_at FROM dealer_notes WHERE branch_id = ? ORDER BY id DESC LIMIT 200').all(Number(params.id));
+  });
+
+  // The identity card of the owner. The list shows only the last 4 letters of the number; this opens all of it, and writes down who opened it.
+  route('GET', '/api/admin/dealers/:id/identity', { role: 'admin' }, async ({ params, log }) => {
+    const b = await one(params.id);
+    const c = await db.prepare('SELECT nic FROM dealer_ids WHERE dealer_id = ?').get(b.dealer_id);
+    const photos = await db.prepare('SELECT side, data FROM id_photos WHERE dealer_id = ?').all(b.dealer_id);
+    if (!c) throw new HttpError(404, 'We do not have the NIC of this owner');
+    await log({ kind: 'users', what: `Opened the NIC of ${b.owner_name}, ${b.shop}` });
+    return { $headers: { 'Cache-Control': 'no-store' }, nic: c.nic, ...Object.fromEntries(photos.map((x) => [x.side, x.data])) };
+  });
+  // The office adds or changes the card: for a shop from before we asked for it, or when the owner brings it.
+  route('PUT', '/api/admin/dealers/:id/identity', { role: 'admin', bodyLimit: 4 * 1024 * 1024 }, async ({ params, body, user, log }) => {
+    const c = card(body);
+    const b = await tx(async () => {
+      await db.prepare('SELECT id FROM dealer_branches WHERE id = ? FOR UPDATE').get(Number(params.id));
+      const x = await one(params.id);
+      if (OVER.includes(x.state)) throw bad(`This shop is ${STATES[x.state].toLowerCase()}`);
+      if (x.id_ok && x.state === 'active') throw bad('The NIC of this active shop is checked already. Suspend the shop first.');
+      await keepCard(x.dealer_id, c);
+      await note(x.id, user.name, 'NIC of the owner', { old: x.nic_end ? `Ends with ${x.nic_end}` : 'None', now: `Ends with ${c.nic.slice(-4)}` });
+      return x;
+    });
+    await log({ kind: 'users', what: `${b.shop}: NIC of the owner`, old: b.nic_end ? `Ends with ${b.nic_end}` : 'None', now: `Ends with ${c.nic.slice(-4)}` });
+    return { ok: true };
   });
 
   // Another place of a dealer we already have. It goes through the same checks.
@@ -209,7 +270,12 @@ module.exports = ({ route, HttpError, bad, str, int, cleanDistrict, cleanEmail, 
       if (OVER.includes(b.state)) throw bad(`This shop is ${STATES[b.state].toLowerCase()}`);
       const changes = [];
       const set = async (k, v, label, old, now) => { if (String(b[k] ?? '') === String(v ?? '')) return; b[k] = v; await db.prepare(`UPDATE dealer_branches SET ${k} = ? WHERE id = ?`).run(v, id); changes.push([label, old, now]); };
-      for (const [k, label] of Object.entries(CHECKS)) if (body[k] !== undefined) await set(k, body[k] ? 1 : 0, label, b[k] ? 'Yes' : 'No', body[k] ? 'Yes' : 'No');
+      if (body.id_ok !== undefined && Boolean(body.id_ok) !== Boolean(b.id_ok)) {
+        if (body.id_ok && !b.has_id) throw bad('Add the NIC of the owner first');
+        await db.prepare('UPDATE dealer_ids SET ok = ? WHERE dealer_id = ?').run(body.id_ok ? 1 : 0, b.dealer_id);
+        changes.push([CHECKS.id_ok, b.id_ok ? 'Yes' : 'No', body.id_ok ? 'Yes' : 'No']);
+      }
+      for (const [k, label] of Object.entries(CHECKS)) if (k !== 'id_ok' && body[k] !== undefined) await set(k, body[k] ? 1 : 0, label, b[k] ? 'Yes' : 'No', body[k] ? 'Yes' : 'No');
       const person = async (k, level, label) => {
         if (body[k] === undefined) return;
         const pid = body[k] ? int(body[k], { min: 1, name: label }) : null;
@@ -260,6 +326,11 @@ module.exports = ({ route, HttpError, bad, str, int, cleanDistrict, cleanEmail, 
       if (to === 'active' && x.missing.length) throw bad(`Not ready yet: ${x.missing.join(', ')}`);
       await db.prepare(`UPDATE dealer_branches SET state = ?, reason = ?, fix_hash = ?${to === 'active' && !x.active_at ? `, active_at = ${NOW}` : ''} WHERE id = ?`).run(to, MOVES[to].why ? reason : '', key ? hash(key) : '', id);
       await note(id, user.name, 'state', { old: STATES[x.state], now: STATES[to], note: reason });
+      // We do not keep the card of somebody we do not accept, unless another shop of theirs is still with us.
+      if (to === 'rejected' && !await db.prepare("SELECT 1 FROM dealer_branches WHERE dealer_id = ? AND state <> 'rejected'").get(x.dealer_id)) {
+        await db.prepare('DELETE FROM id_photos WHERE dealer_id = ?').run(x.dealer_id);
+        if ((await db.prepare('DELETE FROM dealer_ids WHERE dealer_id = ?').run(x.dealer_id)).changes) await note(id, user.name, 'NIC of the owner', { old: `Ends with ${x.nic_end}`, now: 'Deleted' });
+      }
       return x;
     });
     await log({ kind: 'users', what: `Dealer shop ${b.shop}, ${b.city}`, old: STATES[b.state], now: STATES[to], level: ['suspended', 'closed'].includes(to) ? 'warn' : '' });
