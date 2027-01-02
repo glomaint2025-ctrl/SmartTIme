@@ -1035,8 +1035,8 @@ route('POST', '/api/auth/logout', async ({ req, user, log }) => {
   return { $headers: { 'Set-Cookie': sessionCookie('', 0) }, ok: true };
 });
 
-// has_shop: an agent who also has a dealer shop opens it with the same sign-in. shop_staff: the jobs of a helper of a shop (null for its owner).
-route('GET', '/api/auth/me', async ({ user }) => ({ user: user && user.role === 'agent' ? { ...publicUser(user), has_shop: await dealers.owns(user.id) } : user && user.role === 'dealer' ? { ...publicUser(user), shop_staff: await shopTeam.jobs(user) } : publicUser(user) }));
+// has_shop: an agent who also has a dealer shop opens it with the same sign-in. team_shops: shops the office gave to this manager or leader. shop_staff: the jobs of a helper of a shop (null for its owner).
+route('GET', '/api/auth/me', async ({ user }) => ({ user: user && user.role === 'agent' ? { ...publicUser(user), has_shop: await dealers.owns(user.id), team_shops: await shopSales.hasTeamShops(user) } : user && user.role === 'dealer' ? { ...publicUser(user), shop_staff: await shopTeam.jobs(user) } : publicUser(user) }));
 
 // Accounts are created only by the admin (Admin -> Agents -> Add agent). There is no public sign-up.
 
@@ -3582,7 +3582,7 @@ const shopTeam = makeShopTeam({ route, HttpError, bad, str, int, localNow, clien
 // The one-time branding and training package of a shop.
 const kits = require('./src/kits')({ route, HttpError, bad, str, int, localNow, clientIp, countTry: sec.countTry, saveFile: saveImageOrPdf, mail, storeName, getSettings, rupees: (n) => rupees(n), ownerOnly: shopTeam.ownerOnly });
 // Orders that come through a shop, and the shop's part of the commission.
-const shopSales = require('./src/shop-sales')({ route, HttpError, bad, str, num, getSettings, splitCommission, agentRow, syncLedger, policyNow, alertAdmins, scope: shopTeam.scope, ownerOnly: shopTeam.ownerOnly, isDay: (v) => isDay(v) });
+const shopSales = require('./src/shop-sales')({ route, HttpError, bad, str, num, getSettings, splitCommission, agentRow, syncLedger, policyNow, alertAdmins, scope: shopTeam.scope, ownerOnly: shopTeam.ownerOnly, isDay: (v) => isDay(v), startPlans, planState, localNow });
 
 // Customers who walk into a shop, and WhatsApp clicks.
 const walkins = require('./src/walkins');

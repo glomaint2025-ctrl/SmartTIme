@@ -46,7 +46,8 @@
     { key: 'leads', label: 'Customers', icon: 'briefcase', title: 'My customers' },
     { key: 'messages', label: 'Messages', icon: 'chat' },
   ];
-  if (canHaveTeam) nav.push({ key: 'team', label: 'My team', short: 'Team', icon: 'users' });
+  // Shops the office gave to this manager or leader are a second page of My team (team-shops.js).
+  if (canHaveTeam) nav.push(user.team_shops ? { label: 'My team', short: 'Team', icon: 'users', tabs: [{ key: 'team', label: 'My team', icon: 'users' }, { key: 'shops', label: 'Dealer shops', icon: 'store' }] } : { key: 'team', label: 'My team', short: 'Team', icon: 'users' });
   nav.push({ key: 'training', label: 'Training', icon: 'book', title: 'Training and marketing' }, { key: 'payouts', label: 'Wallet', icon: 'wallet' }, { key: 'profile', label: 'Profile', icon: 'user' });
 
   // The bell. Each part of a line is a text of its own, so it can be translated.
@@ -98,7 +99,7 @@
       ? `<div class="pi">${icon('users')}</div><b>Your team</b><p>Earn a share of every sale your team makes.</p><a href="#team" class="btn sm brand block">My team</a>`
       : `<div class="pi">${icon('link')}</div><b>Share and earn</b><p>Send product links with videos to your customers.</p><a href="#products" class="btn sm brand block">Products</a>`,
     nav, bell: bellItems,
-    onRoute: (key, view) => ({ overview, products, orders, leads: (el) => leads.view(el), messages, team, training, payouts, profile }[key](view)),
+    onRoute: (key, view) => ({ overview, products, orders, leads: (el) => leads.view(el), messages, team, shops: TN.teamShops, training, payouts, profile }[key](view)),
   });
 
   // Customers somebody is talking to, before the order, and the meetings (leads.js).

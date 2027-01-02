@@ -148,6 +148,27 @@
       ${data.orders.length ? `<div class="ds-list">${data.orders.map(card).join('')}</div>` : `<div class="empty card"><div class="ei">${icon('receipt', 'lg')}</div><b>No orders yet</b><span>Orders show here when a customer uses your QR or link, or comes to you for a demo.</span></div>`}`;
   }
 
+  // ---------- plans the customers pay again ----------
+  const PLAN = { overdue: ['Payment is late', 'bad'], soon: ['Payment is due soon', 'warn'], active: ['Running', 'ok'], stopped: ['Stopped', ''] };
+  let subTab = '';
+  async function subs(view) {
+    const [data] = await Promise.all([api('/api/dealer/subs'), load()]);
+    const many = shops.length > 1; const all = data.subs; const n = (k) => all.filter((x) => !k || x.state === k).length;
+    const card = (x) => `<section class="card ds-order"><div class="ds-top"><div><h2>${esc(x.customer)}</h2><p class="muted">${esc(x.product)} <span>${esc(x.plan.replace(/, 1 (month|year)$/, ''))}</span></p></div><span class="badge ${PLAN[x.state][1]}">${PLAN[x.state][0]}</span></div>
+        <dl><div><dt>Customer pays</dt><dd>${x.billing === 'year' ? `${money(x.price)} every year` : `${money(x.price)} every month`}</dd></div>${x.state === 'stopped' ? `<div><dt>Stopped on</dt><dd>${date(x.ended_at)}</dd></div>` : `<div><dt>Next payment</dt><dd><b>${date(x.next_at)}</b></dd></div>`}<div><dt>Started on</dt><dd>${date(x.start_at)}</dd></div></dl>
+        ${x.phone ? `<div class="row wrap-row"><a class="btn sm ghost" href="tel:${tel(x.phone)}">${icon('phoneCall', 'sm')}<span>${esc(x.phone)}</span></a></div>` : ''}
+        <p class="small muted">${x.agent ? `<span>Agent</span>: <span>${esc(x.agent)}</span>` : `<span>${owner ? 'You sold it' : 'The shop sold it'}</span>`}${many ? ` · <span>${esc(x.city)}</span>` : ''} · <span>${esc(x.order_no)}</span></p></section>`;
+    const draw = () => {
+      if (subTab && !n(subTab)) subTab = '';
+      const rows = all.filter((x) => !subTab || x.state === subTab);
+      view.innerHTML = `<p class="muted" style="margin:0 0 14px;max-width:62ch"><span>These customers pay every month or every year.</span>${owner ? ' <span>The shop gets no commission from these next payments.</span>' : ''}</p>
+        ${all.length ? `<div class="chips sc-tabs" role="group">${[['', 'All'], ...Object.entries(PLAN).map(([k, v]) => [k, v[0]])].filter(([k]) => !k || n(k)).map(([k, l]) => `<button type="button" class="chip ${subTab === k ? 'active' : ''}" data-tab="${k}" aria-pressed="${subTab === k}"><span>${l}</span> <span class="count">${n(k)}</span></button>`).join('')}</div><div class="ds-list">${rows.map(card).join('')}</div>`
+          : `<div class="empty card"><div class="ei">${icon('refresh', 'lg')}</div><b>No subscriptions yet</b><span>They show here when a customer of your shop pays for a monthly or yearly plan.</span></div>`}`;
+    };
+    draw();
+    view.onclick = (e) => { const b = e.target.closest('[data-tab]'); if (b) { subTab = b.dataset.tab; draw(); } };
+  }
+
   // ---------- wallet (only the owner) ----------
   const date = (d) => TN.fmtDate(`${d} 00:00:00`);
   const LINE = { earn: ['A customer paid', 'clock', 'warn'], approve: ['Commission approved', 'check', 'ok'], reverse: ['Commission taken back', 'refresh', 'bad'], payout: ['Paid to you', 'wallet', 'brand'], payout_back: ['Payment undone', 'refresh', 'bad'], settle: ['Owed money settled', 'check', 'ok'] };
@@ -268,10 +289,10 @@
   const kit = owner ? await api('/api/dealer/kits').catch(() => null) : null;
   const pack = TN.dealerPackage({ dialog, field, badge: (n) => shell.setBadge('package', n) });
   const more = TN.dealerMore({ dialog, field, settings, badge: (k, n) => shell.setBadge(k, n), home: async (all) => { const [list] = await Promise.all([all ? products() : [], load()]); return { shops, products: list }; } });
-  const PAGES = { overview, orders, customers: more.customers, training: more.training, support: more.support, demos, wallet, reports, staff, qr, prices, account, package: pack };
+  const PAGES = { overview, orders, subs, customers: more.customers, training: more.training, support: more.support, demos, wallet, reports, staff, qr, prices, account, package: pack };
   const shell = TN.shell({
     user, settings, roleLabel: owner ? 'Dealer shop' : 'Shop staff', subtitle: 'Dealer shop',
-    nav: [{ key: 'overview', label: 'Overview', icon: 'home', title: `Hi, ${user.name.split(' ')[0]}` }, ...(does('orders') ? [{ key: 'orders', label: 'Orders', icon: 'receipt' }] : []), ...(does('customers') ? [{ key: 'customers', label: 'Customers', icon: 'user' }] : []), ...(does('demos') ? [{ key: 'demos', label: 'Demos', icon: 'calendar' }] : []),
+    nav: [{ key: 'overview', label: 'Overview', icon: 'home', title: `Hi, ${user.name.split(' ')[0]}` }, ...(does('orders') ? [{ label: 'Orders', icon: 'receipt', tabs: [{ key: 'orders', label: 'Orders', icon: 'receipt' }, { key: 'subs', label: 'Subscriptions', icon: 'refresh' }] }] : []), ...(does('customers') ? [{ key: 'customers', label: 'Customers', icon: 'user' }] : []), ...(does('demos') ? [{ key: 'demos', label: 'Demos', icon: 'calendar' }] : []),
       ...(owner ? [{ label: 'Money', icon: 'wallet', tabs: [{ key: 'wallet', label: 'Wallet', icon: 'wallet' }, { key: 'reports', label: 'Reports', icon: 'chart' }] }] : []),
       { key: 'qr', label: 'My QR', icon: 'grid', title: 'My QR and link' }, { key: 'prices', label: 'Prices', icon: 'tag' }, ...(kit && (kit.plan || kit.kits.length) ? [{ key: 'package', label: 'Package', icon: 'box' }] : []), ...(owner ? [{ key: 'staff', label: 'Staff', icon: 'users' }] : []), { label: 'Help', icon: 'chat', tabs: [{ key: 'support', label: 'Support', icon: 'chat' }, { key: 'training', label: 'Training', icon: 'book' }] }, { key: 'account', label: 'Account', icon: 'user' }],
     onRoute: async (key, view) => { view.onchange = null; try { await PAGES[key](view); } catch (ex) { view.innerHTML = `<p class="form-error">${esc(ex.message)}</p>`; } },
