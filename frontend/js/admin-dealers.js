@@ -19,6 +19,12 @@
 
   TN.dealers = function ({ shell, chat }) {
     let next = null;
+    // What the owner got about this step: an email, an SMS, or both.
+    const toastTold = (r, now) => {
+      const got = [r.emailed && 'an email', r.texted && 'an SMS'].filter(Boolean).join(' and ');
+      const bad = [r.email_error && `The email did not go out: ${r.email_error}.`, r.sms_error && `The SMS did not go out: ${r.sms_error}.`].filter(Boolean);
+      toast([`${now}.`, got && `The owner got ${got}.`, ...bad].filter(Boolean).join(' '), bad.length ? 'error' : undefined);
+    };
     const open = (x) => { next = x; if (location.hash === '#dealers') dispatchEvent(new HashChangeEvent('hashchange')); else location.hash = 'dealers'; };
 
     // Everything that is needed to approve a shop, in one window. With all of it ticked the shop is switched on at once; without it the shop is approved and waits.
@@ -45,7 +51,7 @@
       const left = () => [...checks.filter(([k]) => !f.elements[k].checked).map(([, l]) => l), ...(f.manager_id.value ? [] : ['Business Development Manager']), ...(services().length ? [] : ['Products'])];
       const say = () => {
         const no = left();
-        $('#dlApSay', m.el).textContent = no.length ? `Still open: ${no.join(', ')}. ${x.state === 'approved' ? 'Switch the shop on when this is done.' : 'The shop is approved now, and you switch it on when this is done.'}` : 'Everything is ready. The shop is switched on, and the owner gets an email.';
+        $('#dlApSay', m.el).textContent = no.length ? `Still open: ${no.join(', ')}. ${x.state === 'approved' ? 'Switch the shop on when this is done.' : 'The shop is approved now, and you switch it on when this is done.'}` : `Everything is ready. The shop is switched on, and the owner gets an email${data.sms ? ' and an SMS' : ''}.`;
         btn.textContent = no.length ? (x.state === 'approved' ? 'Save' : 'Approve only') : 'Approve and switch on';
       };
       const card = () => {
@@ -73,7 +79,7 @@
           if (changed) await api(`/api/admin/dealers/${id}`, { method: 'PUT', body });
           const r = to === x.state ? {} : await api(`/api/admin/dealers/${id}/state`, { method: 'POST', body: { state: to } });
           const now = to === x.state ? 'Saved' : to === 'active' ? 'The shop is switched on' : 'The shop is approved';
-          toast(r.email_error ? `${now}, but the email did not go out: ${r.email_error}` : r.emailed ? `${now}. The owner got an email.` : now, r.email_error ? 'error' : undefined);
+          toastTold(r, now);
           m.close(); await done();
         } catch (ex) {
           err.textContent = ex.message; err.hidden = false; TN.setBusy(btn, false);
@@ -128,7 +134,7 @@
         <div><b>Owner sign-in</b><small>${x.owner_id ? `${esc(x.owner_login)} signs in ${x.owner_role === 'agent' ? 'with their agent account' : `with ${esc(x.owner_email)}`}` : 'The owner has no sign-in yet'}</small>${x.owner_role === 'agent' ? '' : `<div class="pl-actions"><button type="button" class="btn sm ${x.owner_id ? 'ghost' : 'brand'}" data-login>${x.owner_id ? 'Send the link again' : 'Make a sign-in'}</button>${x.owner_id ? `<button type="button" class="btn sm ghost" data-chat="${x.owner_id}">Message</button>` : ''}</div>`}</div></div>`;
       function login() {
         const x = cur();
-        const m = TN.modal({ title: 'Owner sign-in', body: `<form id="dlLog" class="form-grid"><p style="margin:0">${esc(x.owner_name)} gets an email with a link to choose a password.</p>${field('Email of the owner', `<input class="input" name="email" type="email" maxlength="120" value="${esc(x.owner_email)}" required>`)}<div id="dlTaken" hidden></div><div class="form-error" hidden></div></form>`,
+        const m = TN.modal({ title: 'Owner sign-in', body: `<form id="dlLog" class="form-grid"><p style="margin:0">${esc(x.owner_name)} gets a link to choose a password by email${data.sms ? ` and by SMS to <b>${esc(x.owner_phone)}</b>` : ''}.</p>${field('Email of the owner', `<input class="input" name="email" type="email" maxlength="120" value="${esc(x.owner_email)}" required>`)}<div id="dlTaken" hidden></div><div class="form-error" hidden></div></form>`,
           foot: '<button type="button" class="btn ghost" data-close>Cancel</button><button type="submit" form="dlLog" class="btn primary" id="dlLogOk">Send the link</button>' });
         let taken = '';
         $('#dlLog', m.el).addEventListener('input', () => { taken = ''; $('#dlTaken', m.el).hidden = true; $('#dlLogOk', m.el).textContent = 'Send the link'; });
@@ -146,8 +152,9 @@
               return;
             }
             m.close(); await load();
-            if (r.link) TN.modal({ title: 'The email did not go out', body: `<p>Send this link to the owner yourself. It works once, for 48 hours.</p><input class="input" readonly value="${esc(r.link)}" aria-label="Link" onfocus="this.select()">`, foot: '<button type="button" class="btn primary" data-close>Close</button>' });
-            else toast(r.linked ? 'The owner opens the shop with that account' : 'The link is sent');
+            if (r.link) TN.modal({ title: data.sms ? 'The email and the SMS did not go out' : 'The email did not go out', body: `<p>${esc(r.sms_error || '')}${r.sms_error ? '. ' : ''}Send this link to the owner yourself. It works once, for 48 hours.</p><input class="input" readonly value="${esc(r.link)}" aria-label="Link" onfocus="this.select()">`, foot: '<button type="button" class="btn primary" data-close>Close</button>' });
+            else if (r.linked) toast('The owner opens the shop with that account');
+            else toastTold(r, 'Saved');
           } catch (ex) { err.textContent = ex.message; err.hidden = false; TN.setBusy(btn, false); }
         });
       }
@@ -255,14 +262,14 @@
 
       async function step(to) {
         const x = cur();
-        const ASK = { code: ['Make a new shop code', 'The old QR stops working at once. Everything the shop printed has to be printed again. Old orders stay as they are.', 'Reason', 'Make a new code'], needs_info: ['Ask for details', `${x.owner_name} gets an email with this text and a link to correct the form.`, 'What is missing?', 'Send'], rejected: ['Reject this shop', `${x.owner_name} gets an email with the reason.${x.has_id ? ' We delete their NIC number and photos.' : ''}`, 'Reason', 'Reject'],
+        const ASK = { code: ['Make a new shop code', 'The old QR stops working at once. Everything the shop printed has to be printed again. Old orders stay as they are.', 'Reason', 'Make a new code'], needs_info: ['Ask for details', `${x.owner_name} gets an email with this text and a link to correct the form${data.sms ? ', and an SMS with the link' : ''}.`, 'What is missing?', 'Send'], rejected: ['Reject this shop', `${x.owner_name} gets an email with the reason.${x.has_id ? ' We delete their NIC number and photos.' : ''}`, 'Reason', 'Reject'],
           suspended: ['Suspend this shop', 'It stays in the list, and you can switch it on again.', 'Reason', 'Suspend'], closed: ['Close this shop', 'A closed shop cannot be switched on again. The owner would have to apply again.', 'Reason', 'Close'] }[to];
         const send = async (reason) => {
           if (to === 'code') { const { code } = await api(`/api/admin/dealers/${x.id}/code`, { method: 'POST', body: { reason } }); return toast(`The new code is ${code}`); }
           const f = $('#dlForm');
           if (f && dirty(f)) await saveForm();
           const r = await api(`/api/admin/dealers/${x.id}/state`, { method: 'POST', body: { state: to, reason } });
-          toast(r.email_error ? `Saved, but the email did not go out: ${r.email_error}` : r.emailed ? `${STATE[to][0]}. The owner got an email.` : STATE[to][0], r.email_error ? 'error' : undefined);
+          toastTold(r, STATE[to][0]);
         };
         if (!ASK) { try { await send(''); } catch (ex) { toast(ex.message, 'error'); } return void await load(); }
         const m = TN.modal({ title: ASK[0], body: `<form id="dlWhy" class="form-grid"><p style="margin:0">${esc(ASK[1])}</p>${field(ASK[2], '<textarea class="textarea" name="reason" rows="3" maxlength="500" required></textarea>')}<div class="form-error" hidden></div></form>`,

@@ -30,7 +30,7 @@ const hash = (t) => crypto.createHash('sha256').update(String(t)).digest('hex');
 const list = (t) => { try { const x = JSON.parse(t); return Array.isArray(x) ? x : []; } catch { return []; } };
 const plain = (t) => String(t || '').toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, '');
 
-module.exports = ({ route, HttpError, bad, str, int, cleanDistrict, cleanEmail, localNow, normPhone, lkMobile, agreed, notRobot, throttle, clientIp, smsOn, checkPhoneCode, saveFile, getAgentByCode, mail, storeName, parseCookies, cookieSecure, hashPassword, endSessions, newPasswordLink, canSell, scope, isStaff }) => {
+module.exports = ({ route, HttpError, bad, str, int, cleanDistrict, cleanEmail, localNow, normPhone, lkMobile, agreed, notRobot, throttle, clientIp, smsOn, sendText, plainSms, noHttps, checkPhoneCode, saveFile, getAgentByCode, mail, storeName, parseCookies, cookieSecure, hashPassword, endSessions, newPasswordLink, canSell, scope, isStaff }) => {
   const note = (id, who, kind, o = {}) => db.prepare('INSERT INTO dealer_notes (branch_id, kind, old_value, new_value, note, who) VALUES (?,?,?,?,?,?)').run(id, kind, o.old || '', o.now || '', o.note || '', who);
   const services = () => db.prepare('SELECT id, name FROM products WHERE active = 1 ORDER BY name').all();
   const ROW = `SELECT b.*, d.name AS shop, d.kind, d.reg_no, d.owner_name, d.owner_phone, d.owner_email, d.owner_id,
@@ -204,7 +204,7 @@ module.exports = ({ route, HttpError, bad, str, int, cleanDistrict, cleanEmail, 
   route('GET', '/api/admin/dealers', { role: 'admin' }, async () => {
     const [all, products, people] = await Promise.all([everything(), db.prepare('SELECT id, name, active FROM products ORDER BY active DESC, name').all(),
       db.prepare("SELECT id, name, agent_code AS code, level, parent_id, district FROM users WHERE role = 'agent' AND status = 'active' AND level IN (1, 2) ORDER BY name").all()]);
-    return { shops: all.map((b) => show(b, all)), kinds: KINDS, products, managers: people.filter((x) => x.level === 1), leaders: people.filter((x) => x.level === 2) };
+    return { sms: smsOn(), shops: all.map((b) => show(b, all)), kinds: KINDS, products, managers: people.filter((x) => x.level === 1), leaders: people.filter((x) => x.level === 2) };
   });
   route('GET', '/api/admin/dealers/:id/history', { role: 'admin' }, async ({ params }) => {
     await one(params.id);
@@ -355,7 +355,7 @@ module.exports = ({ route, HttpError, bad, str, int, cleanDistrict, cleanEmail, 
       try { const u = await newLogin(b); if (u) { door = await newPasswordLink(u, 'invite'); await log({ kind: 'users', what: `Made a sign-in for the dealer shop ${b.shop}`, now: u.email }); } } catch (e) { console.error('Dealer sign-in:', e.message); }
     }
     const sent = await tell(to === 'active' ? await one(id) : b, to, reason, key, door, b.state);
-    return { ok: true, state: to, emailed: Boolean(sent && sent.sent), email_error: sent && !sent.sent && mail.mailStatus().configured ? sent.error : undefined };
+    return { ok: true, state: to, ...sent };
   });
 
   // The QR of an active shop inside an email, and as a picture to save and print.
@@ -364,6 +364,16 @@ module.exports = ({ route, HttpError, bad, str, int, cleanDistrict, cleanEmail, 
     return { html: mail.p('<b>Your shop QR</b><br>Customers scan this with their phone. Save the attached picture to print it.') + `<p style="margin:0 0 12px"><img src="cid:shop-qr" width="220" height="220" alt="QR code of ${mail.esc(b.shop)}" style="display:block;border:1px solid #e5e7eb;border-radius:12px"></p>` + mail.p(`Your shop link: <a href="${mail.esc(b.link)}">${mail.esc(b.link)}</a>`),
       text: ['', 'Your shop QR is attached as a picture. Customers scan it with their phone.', `Your shop link: ${b.link}`], files: [{ filename: `Shop-QR-${b.shop_code}.png`, content: qrPng(b.link), contentType: 'image/png', cid: 'shop-qr' }] };
   }
+
+  // The owner gets everything by email and by SMS. say(name, link) gives the text; a name that would make the SMS cost more is left out.
+  const text = async (b, say, link = '') => {
+    if (!smsOn()) return null;
+    if (!lkMobile(b.owner_phone)) return { sent: false, error: 'The owner has no Sri Lankan mobile number' };
+    const end = link ? [`\n${link}`, `\n${noHttps(link)}`] : [''];
+    const names = [...(plainSms(b.shop) ? [b.shop] : []), 'Your shop'];
+    try { return await sendText(b.owner_phone, end.flatMap((l) => names.map((n) => `${say(n)}${l}`))); } catch (e) { console.error('Dealer SMS:', e.message); return { sent: false, error: 'The SMS could not be sent' }; }
+  };
+  const told = (em, sm) => ({ emailed: Boolean(em && em.sent), texted: Boolean(sm && sm.sent), email_error: em && !em.sent && mail.mailStatus().configured ? em.error : undefined, sms_error: sm && !sm.sent ? sm.error : undefined });
 
   async function tell(b, to, reason, key, door = '', was = '') {
     const store = await storeName();
@@ -377,12 +387,21 @@ module.exports = ({ route, HttpError, bad, str, int, cleanDistrict, cleanEmail, 
       suspended: ['Your dealer shop is on hold', `${b.shop} in ${b.city} is on hold. Reason: ${reason}`],
       closed: ['Your dealer shop is closed', `${b.shop} in ${b.city} is closed as a dealer shop. Reason: ${reason}`],
     }[to];
-    if (!T) return null;
+    if (!T) return {};
     const rows = to === 'active' ? [['Dealer number', b.dealer], ['Branch number', b.branch], ['Shop code', b.shop_code]] : [];
     const qr = to === 'active' ? qrPart(b) : { html: '', text: [] };
-    return mail.sendMail({ to: b.owner_email, fromName: store, subject: `${T[0]} | ${store}`, attachments: qr.files,
+    const SMS = {
+      needs_info: (n) => `${n}: we need more details from you. Send them here:`,
+      approved: (n) => `${n} is approved as a dealer shop. We will call you about the training.`,
+      rejected: (n) => `${n}: we cannot accept it as a dealer shop now. The reason is in your email.`,
+      active: (n) => (was === 'suspended' ? `${n} is an active dealer shop again.` : `${n} is now an active dealer shop.${door ? ' Choose a password (48 hours):' : link ? ' Your shop page:' : ''}`),
+      suspended: (n) => `${n} is on hold as a dealer shop. The reason is in your email.`,
+      closed: (n) => `${n} is closed as a dealer shop. The reason is in your email.`,
+    }[to];
+    const [em, sm] = await Promise.all([mail.sendMail({ to: b.owner_email, fromName: store, subject: `${T[0]} | ${store}`, attachments: qr.files,
       html: mail.layout(store, T[0], mail.p(`Dear ${mail.esc(b.owner_name)},`) + mail.p(mail.esc(T[1])) + (rows.length ? mail.details(rows) : '') + (link ? mail.button(link, label) : '') + qr.html),
-      text: [`Dear ${b.owner_name},`, '', T[1], ...rows.map(([k, v]) => `${k}: ${v}`), ...(link ? ['', `${label}: ${link}`] : []), ...qr.text].join('\n') });
+      text: [`Dear ${b.owner_name},`, '', T[1], ...rows.map(([k, v]) => `${k}: ${v}`), ...(link ? ['', `${label}: ${link}`] : []), ...qr.text].join('\n') }), text(b, SMS, link)]);
+    return told(em, sm);
   }
 
   // ---------- the owner's sign-in ----------
@@ -434,10 +453,11 @@ module.exports = ({ route, HttpError, bad, str, int, cleanDistrict, cleanEmail, 
     const u = await db.prepare('SELECT * FROM users WHERE id = ?').get(b.owner_id);
     const link = await newPasswordLink(u, 'invite');
     const store = await storeName();
-    const text = `Choose a password for your shop page. The button works once, for 48 hours. Your sign-in email is ${u.email}.`;
+    const say = `Choose a password for your shop page. The button works once, for 48 hours. Your sign-in email is ${u.email}.`;
     const qr = qrPart(b.state === 'active' ? b : {});
-    const sent = await mail.sendMail({ to: u.email, fromName: store, subject: `Your sign-in for ${b.shop} | ${store}`, attachments: qr.files, html: mail.layout(store, 'Your shop page', mail.p(`Dear ${mail.esc(u.name)},`) + mail.p(mail.esc(text)) + mail.button(link, 'Choose my password') + qr.html), text: [`Dear ${u.name},`, '', text, '', `Choose my password: ${link}`, ...qr.text].join('\n') });
-    return { ok: true, emailed: Boolean(sent && sent.sent), link: sent && sent.sent ? undefined : link };
+    const [em, sm] = await Promise.all([mail.sendMail({ to: u.email, fromName: store, subject: `Your sign-in for ${b.shop} | ${store}`, attachments: qr.files, html: mail.layout(store, 'Your shop page', mail.p(`Dear ${mail.esc(u.name)},`) + mail.p(mail.esc(say)) + mail.button(link, 'Choose my password') + qr.html), text: [`Dear ${u.name},`, '', say, '', `Choose my password: ${link}`, ...qr.text].join('\n') }), text(b, (n) => `${n}: choose a password for your shop page (48 hours):`, link)]);
+    const out = told(em, sm);
+    return { ok: true, ...out, link: out.emailed || out.texted ? undefined : link };
   });
 
   // A new code when somebody misuses the old one. The old one stops at once, and every printed QR has to be printed again.

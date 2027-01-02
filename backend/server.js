@@ -3575,7 +3575,7 @@ const leads = require('./src/leads')({ route, HttpError, bad, str, int, cleanDis
 
 // ---------------------------------------------------------------- dealer shops (backend/src/dealers.js)
 const dealers = require('./src/dealers')({ route, HttpError, bad, str, int, cleanDistrict, cleanEmail: (v) => cleanEmail(v), localNow, normPhone, lkMobile, agreed, notRobot, throttle: checkRegistrationThrottle, clientIp,
-  smsOn: () => sms.smsStatus().configured, checkPhoneCode, saveFile: saveImageOrPdf, getAgentByCode, mail, storeName,
+  smsOn: () => sms.smsStatus().configured, sendText: async (phone, ways) => sms.sendSms(lkMobile(phone), await smsLetter(...ways)), plainSms, noHttps, checkPhoneCode, saveFile: saveImageOrPdf, getAgentByCode, mail, storeName,
   parseCookies, cookieSecure: COOKIE_SECURE, hashPassword, endSessions, newPasswordLink, canSell: (id) => shopSales.canSell(id), scope: (u, job) => shopTeam.scope(u, job), isStaff: (id) => shopTeam.isStaff(id) });
 // The staff of a shop, and the wallet of its owner.
 const shopTeam = makeShopTeam({ route, HttpError, bad, str, int, localNow, clientIp, countTry: sec.countTry, cleanEmail: (v) => cleanEmail(v), mail, storeName, hashPassword, endSessions, newPasswordLink, getSettings, syncLedger, saveBank, mask: sec.mask, ledgerRows: LEDGER_ROWS, rupees: (n) => rupees(n), alertAdmins });
