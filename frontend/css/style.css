@@ -2798,3 +2798,11 @@ html:is([lang="si"], [lang="ta"]) .bo-text h2 { font-size: 18.5px; }
 .fd-acts { flex-wrap: wrap; } .fd-acts [data-book] { flex: 1 0 100%; }
 .ds-demo { display: flex; flex-direction: column; gap: 10px; align-items: stretch; } .ds-demo p { margin: 0; overflow-wrap: anywhere; } .ds-demo .ds-acts { margin-top: auto; padding-top: 6px; } .ds-when { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; } .ds-h { margin: 28px 0 14px; }
 a.ld-say.ds-new { color: inherit; text-decoration: none; font-weight: 600; background: var(--warn-soft); margin-bottom: 16px; } .ld-acts { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
+
+/* dealer shop orders */
+.co-shop { align-items: center; margin: 0 0 18px; } .co-shop > div { flex: 1; min-width: 0; overflow-wrap: anywhere; } .co-shop .linkish { min-height: 44px; }
+.ds-order { display: flex; flex-direction: column; gap: 10px; } .ds-order p { margin: 0; overflow-wrap: anywhere; } .ds-order dl { display: grid; gap: 6px; margin: 0; } .ds-order dl div { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 4px 12px; } .ds-order dt { color: var(--ink-2); } .ds-order dd { margin: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-variant-numeric: tabular-nums; }
+.ord-shop { display: flex; gap: 5px; align-items: center; color: var(--ink-2); } .ord-shop .icon { flex: none; } .ord-shop-box { padding: 12px; margin-bottom: 12px; border-radius: 12px; background: var(--surface-2); } .ord-shop-box p { margin: 6px 0 0; overflow-wrap: anywhere; }
+.shop-rule { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 16px 18px; margin-bottom: 14px; } .shop-rule .grow { flex: 1 1 260px; min-width: 0; } .shop-rule p { margin: 4px 0 0; } .shop-warn { display: flex; gap: 8px; align-items: flex-start; margin: 0 0 10px; color: var(--bad); } .cr-two > :only-child { grid-column: 1 / -1; }
+.split-line span { display: inline-block; white-space: normal; overflow-wrap: anywhere; border-radius: 12px; } .split-line b { white-space: nowrap; }
+.agent-app .m-item .end .badge { white-space: normal; text-align: center; }

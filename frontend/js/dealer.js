@@ -132,10 +132,26 @@
     };
   }
 
-  const PAGES = { overview, demos, qr, prices, account };
+  // ---------- orders ----------
+  // What happened with the shop's part of the commission.
+  const MONEY = { unpaid: ['Not paid yet', ''], hold: ['On hold', 'warn'], pending: ['Pending', 'info'], approved: ['Approved', 'ok'], alone: ['No commission', ''], none: ['None', ''] };
+  async function orders(view) {
+    const [data] = await Promise.all([api('/api/dealer/orders'), load()]);
+    view.onclick = null;
+    const many = shops.length > 1;
+    const card = (o) => `<section class="card ds-order"><div class="ds-top"><div><h2>${esc(o.customer)}</h2><p class="muted">${esc(o.product || '')}</p></div>${TN.statusPill(o.status)}</div>
+        <dl><div><dt>Order total</dt><dd>${money(o.total)}</dd></div><div><dt>Your commission</dt><dd><b>${['none', 'alone'].includes(o.money) ? '-' : money(o.amount)}</b> <span class="badge ${MONEY[o.money][1]}">${MONEY[o.money][0]}</span></dd></div></dl>
+        ${o.reason ? `<p class="small">${esc(o.reason)}</p>` : ''}
+        <p class="small muted"><span>${o.kind === 'direct' ? 'You sold it' : 'You helped an agent'}</span>${o.agent ? `: <span>${esc(o.agent)}</span>` : ''}${many ? ` · <span>${esc(o.city)}</span>` : ''} · <span>${esc(o.order_no)}</span> · <span>${TN.fmtDate(o.created_at)}</span></p></section>`;
+    view.innerHTML = `<div class="stats ds-stats">${TN.statCard({ label: 'Paid orders', value: data.sold, ic: 'receipt', tone: 'blue' })}${TN.statCard({ label: 'On hold', value: money(data.hold), ic: 'clock', tone: 'amber' })}${TN.statCard({ label: 'Pending', value: money(data.pending), ic: 'calendar', tone: 'blue' })}${TN.statCard({ label: 'Approved', value: money(data.approved), ic: 'check', tone: 'green' })}</div>
+      ${data.hold ? `<div class="notice" style="margin-bottom:16px">${icon('info', 'sm')}<div>On hold: our office checks each order and decides about the commission.</div></div>` : ''}
+      ${data.orders.length ? `<div class="ds-list">${data.orders.map(card).join('')}</div>` : `<div class="empty card"><div class="ei">${icon('receipt', 'lg')}</div><b>No orders yet</b><span>Orders show here when a customer uses your QR or link, or comes to you for a demo.</span></div>`}`;
+  }
+
+  const PAGES = { overview, orders, demos, qr, prices, account };
   const shell = TN.shell({
     user, settings, roleLabel: 'Dealer shop', subtitle: 'Dealer shop',
-    nav: [{ key: 'overview', label: 'Overview', icon: 'home', title: `Hi, ${user.name.split(' ')[0]}` }, { key: 'demos', label: 'Demos', icon: 'calendar' }, { key: 'qr', label: 'My QR', icon: 'grid', title: 'My QR and link' }, { key: 'prices', label: 'Prices', icon: 'tag' }, { key: 'account', label: 'Account', icon: 'user' }],
+    nav: [{ key: 'overview', label: 'Overview', icon: 'home', title: `Hi, ${user.name.split(' ')[0]}` }, { key: 'orders', label: 'Orders', icon: 'receipt' }, { key: 'demos', label: 'Demos', icon: 'calendar' }, { key: 'qr', label: 'My QR', icon: 'grid', title: 'My QR and link' }, { key: 'prices', label: 'Prices', icon: 'tag' }, { key: 'account', label: 'Account', icon: 'user' }],
     onRoute: async (key, view) => { try { await PAGES[key](view); } catch (ex) { view.innerHTML = `<p class="form-error">${esc(ex.message)}</p>`; } },
   });
 })();

@@ -27,7 +27,7 @@ const hash = (t) => crypto.createHash('sha256').update(String(t)).digest('hex');
 const list = (t) => { try { const x = JSON.parse(t); return Array.isArray(x) ? x : []; } catch { return []; } };
 const plain = (t) => String(t || '').toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, '');
 
-module.exports = ({ route, HttpError, bad, str, int, cleanDistrict, cleanEmail, localNow, normPhone, lkMobile, agreed, notRobot, throttle, clientIp, smsOn, checkPhoneCode, saveFile, getAgentByCode, mail, storeName, parseCookies, cookieSecure, hashPassword, endSessions, newPasswordLink }) => {
+module.exports = ({ route, HttpError, bad, str, int, cleanDistrict, cleanEmail, localNow, normPhone, lkMobile, agreed, notRobot, throttle, clientIp, smsOn, checkPhoneCode, saveFile, getAgentByCode, mail, storeName, parseCookies, cookieSecure, hashPassword, endSessions, newPasswordLink, canSell }) => {
   const note = (id, who, kind, o = {}) => db.prepare('INSERT INTO dealer_notes (branch_id, kind, old_value, new_value, note, who) VALUES (?,?,?,?,?,?)').run(id, kind, o.old || '', o.now || '', o.note || '', who);
   const services = () => db.prepare('SELECT id, name FROM products WHERE active = 1 ORDER BY name').all();
   const ROW = `SELECT b.*, d.name AS shop, d.kind, d.reg_no, d.owner_name, d.owner_phone, d.owner_email, d.owner_id,
@@ -388,12 +388,12 @@ module.exports = ({ route, HttpError, bad, str, int, cleanDistrict, cleanEmail, 
   const SEEN = 'SELECT b.id, d.name AS shop, b.city, b.district FROM dealer_branches b JOIN dealers d ON d.id = b.dealer_id';
   const seen = (b) => ({ shop: b.shop, city: b.city, district: b.district });
   const forget = async (req) => { const t = tokenOf(req); if (t) await db.prepare('DELETE FROM shop_sessions WHERE token_hash = ?').run(hash(t)); return { 'Set-Cookie': cookie('', 0) }; };
-  // The active shop this customer came from, or null. The order page will use this.
+  // The active shop this customer came from, or null. The order uses this (shop-sales.js).
   const shopOfVisitor = async (req) => { const t = tokenOf(req); return (t && await db.prepare(`${SEEN} JOIN shop_sessions s ON s.branch_id = b.id WHERE s.token_hash = ? AND s.expires_at > ? AND b.state = 'active'`).get(hash(t), Date.now())) || null; };
 
   route('GET', '/api/shop', async ({ req }) => {
     const b = await shopOfVisitor(req);
-    return b ? { shop: seen(b) } : { $headers: await forget(req), shop: null };
+    return b ? { shop: { ...seen(b), sells: await canSell(b.id) } } : { $headers: await forget(req), shop: null };
   });
   route('DELETE', '/api/shop', async ({ req }) => ({ $headers: await forget(req), shop: null }));
   route('POST', '/api/shop', async ({ body, req }) => {

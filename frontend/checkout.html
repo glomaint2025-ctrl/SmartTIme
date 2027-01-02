@@ -90,9 +90,10 @@
       </section>
       ${isAgent ? '' : `<section class="step-card">
         <h3><span class="step-num">${3 + n}</span>Your agent</h3>
-        <p class="muted small" style="margin-top:-8px">Enter the code of the agent who told you about us. Ask them if you do not have it.</p>
+        <div id="coShop" class="notice co-shop" hidden></div>
+        <p class="muted small" style="margin-top:-8px" id="refSay">Enter the code of the agent who told you about us. Ask them if you do not have it.</p>
         <div class="grid-2">
-          <label class="field"><span>Agent code</span><input class="input" name="ref" id="refInput" required maxlength="12" autocomplete="off" style="text-transform:uppercase" placeholder="e.g. AB12CD" value="${esc(ref ? ref.code : '')}"></label>
+          <label class="field"><span><span>Agent code</span> <span class="hint" id="refOpt" hidden>(optional)</span></span><input class="input" name="ref" id="refInput" required maxlength="12" autocomplete="off" style="text-transform:uppercase" placeholder="e.g. AB12CD" value="${esc(ref ? ref.code : '')}"></label>
           <label class="field"><span>Agent name</span><input class="input" id="refName" readonly tabindex="-1" placeholder="Shows when you enter the code" value="${esc(ref ? ref.name : '')}"></label>
         </div>
         <div id="refStatus" class="small" role="status" style="margin-top:8px"></div>
@@ -190,7 +191,21 @@
   });
   const answerOf = (ask) => { const x = questions[ask.dataset.ask]; const chip = $('[data-ans].active', ask); return { q: x.q, a: chip ? x.answers[chip.dataset.ans] : $('input', ask).value.trim() }; };
   const refInput = $('#refInput');
+  // A customer who came with the link or the QR of a dealer shop can buy from the shop, without an agent.
+  let shopSells = false;
   if (refInput) {
+    const showSeller = async () => {
+      let shop = null;
+      if (TN.store.get('shop', null)) { try { shop = (await TN.api('/api/shop')).shop; } catch { /* then the agent code is needed */ } }
+      shopSells = !!(shop && shop.sells);
+      refInput.required = !shopSells;
+      $('#refOpt').hidden = !shopSells;
+      $('#coShop').hidden = !shopSells;
+      $('#coShop').innerHTML = shopSells ? `${icon('store')}<div><span>Your shop: <b>${esc(shop.shop)}</b>, ${esc(shop.city)}</span></div><button type="button" class="linkish" data-clear-shop>Remove</button>` : '';
+      $('#refSay').textContent = shopSells ? 'Did an agent help you too? Enter the code. If not, leave it empty.' : 'Enter the code of the agent who told you about us. Ask them if you do not have it.';
+    };
+    document.addEventListener('tn:shop', showSeller);
+    showSeller();
     refInput.addEventListener('change', async () => {
       const code = refInput.value.trim().toUpperCase();
       refInput.value = code;
@@ -233,7 +248,7 @@
       reqGroups.get(pid).push(`${inp.dataset.qLabel}: ${val}`);
     });
     for (const [pid, list] of reqGroups) reqs[pid] = list.join('\n');
-    if (refInput && !refInput.value.trim()) mark(refInput, 'Enter the code of your agent');
+    if (refInput && !shopSells && !refInput.value.trim()) mark(refInput, 'Enter the code of your agent');
     if (!form.agree.checked) mark(form.agree, 'Please agree to the Terms and the Privacy Policy');
     if (problems.length) {
       err.textContent = [...new Set(problems)].join(' · ');

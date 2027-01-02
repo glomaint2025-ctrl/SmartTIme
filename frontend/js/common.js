@@ -335,6 +335,7 @@
     if (s) store.set('shop', { shop: s.shop, city: s.city, at: Date.now() }); else store.del('shop');
     const box = $('#shopLine');
     if (box) box.innerHTML = gone ? shopGone() : shopLine(s);
+    document.dispatchEvent(new Event('tn:shop')); // the checkout asks for an agent only when no shop sells
   }
   async function checkShop() {
     const u = new URL(location.href);

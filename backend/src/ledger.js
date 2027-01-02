@@ -4,7 +4,7 @@
 //   earn         + the customer's payment is confirmed. The commission is pending.
 //   approve        the order is delivered and the time for refunds is over (or an admin approved it). No money moves;
 //                  an order with a product whose cost is not known waits (HELD), so nobody is paid out of a loss,
-//                  and one for a customer who is the lead of another agent or who looks like the agent, waits for the office (CHECKING).
+//                  and one for a customer who is the lead of another agent, or who looks like the agent, or that came through a dealer shop, waits for the office (CHECKING).
 //                  ready_at is the payout day it becomes available on ('' = at once).
 //   reverse      - the order was refunded, all or in part, or cancelled after the payment.
 //   payout       - the store paid the agent.      payout_back  + that payout was undone.
@@ -44,8 +44,10 @@ const OC = `(SELECT c.id, c.order_id, c.agent_id, c.role, c.helper, c.amount AS 
 // An order (o) that still has a commission product without a cost: nothing of it is approved, by itself or by hand.
 const HELD = 'EXISTS (SELECT 1 FROM order_items hi WHERE hi.order_id = o.id AND hi.unit_cost = 0 AND hi.cost_free = 0 AND hi.unit_commission > 0)';
 
+// An order (o) that came through a dealer shop, until the office decided about the shop's part (shop-sales.js).
+const SHOP_HOLD = "EXISTS (SELECT 1 FROM shop_sales hq WHERE hq.order_id = o.id AND hq.state = 'hold')";
 // An order (o) the office still has to look at, because the customer is the lead of another agent or the agent themselves (checks.js). A later payment waits together with its first order.
-const CHECKING = "EXISTS (SELECT 1 FROM order_checks hk WHERE hk.closed_at = '' AND hk.order_id = CASE WHEN o.sub_id IS NULL THEN o.id ELSE (SELECT hs.order_id FROM subs hs WHERE hs.id = o.sub_id) END)";
+const CHECKING = `(${SHOP_HOLD} OR EXISTS (SELECT 1 FROM order_checks hk WHERE hk.closed_at = '' AND hk.order_id = CASE WHEN o.sub_id IS NULL THEN o.id ELSE (SELECT hs.order_id FROM subs hs WHERE hs.id = o.sub_id) END))`;
 
 const add = (e) => db.prepare(`INSERT INTO ledger (agent_id, kind, amount, base, oc_id, order_id, refund_id, payout_id, ready_at, note, who, at)
   VALUES (?,?,?,?,?,?,?,?,?,?,?,${NOW}) ON CONFLICT DO NOTHING`)
@@ -145,4 +147,4 @@ async function wallets(ids) {
 }
 const EMPTY = { pending: 0, pending_orders: 0, earned: 0, reversed: 0, paid: 0, settled: 0, balance: 0, soon: 0, soon_at: '', available: 0 };
 
-module.exports = { HELD, CHECKING, RULES, OC, EMPTY, rules, nextPayday, addDays, add, sync, approve, reverse, catchUp, openShares, wallets };
+module.exports = { HELD, CHECKING, SHOP_HOLD, RULES, OC, EMPTY, rules, nextPayday, addDays, add, sync, approve, reverse, catchUp, openShares, wallets };
