@@ -51,6 +51,7 @@
           <button class="btn icon-btn ghost" id="navBtn" aria-label="Menu" aria-expanded="false" aria-controls="topNav">${icon('menu')}<span class="dot" id="navDot" hidden></span></button>
         </header>
         <div class="top-nav-wrap" id="topNav">
+          ${isAdmin ? `<a href="#overview" class="side-brand" aria-label="SmartTime Admin"><span class="gn"><i class="gn-mark"></i><span class="gn-word">SmartTime</span></span><small>BY GLOMA INTERNATIONAL</small></a>` : ''}
           <nav class="top-nav" aria-label="Dashboard">${nav.map(navItem).join('')}</nav>
         </div>
         <div class="page-head" id="pageHead"></div>

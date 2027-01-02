@@ -78,8 +78,8 @@
       { key: 'payouts', label: 'Payouts', icon: 'wallet', title: 'Commission and payouts' },
       { key: 'account', label: 'My account', icon: 'shield' },
     ] : [
+      { key: 'overview', label: 'Overview', icon: 'home', title: 'Network overview' },
       { key: 'districts', label: 'Districts', icon: 'pin', title: 'District network' },
-      { key: 'overview', label: 'Overview', icon: 'home' },
       { label: 'Orders', icon: 'receipt', tabs: [
         { key: 'orders', label: 'Orders', icon: 'receipt' },
         { key: 'leads', label: 'Customers', icon: 'briefcase', title: 'Customers' },
@@ -326,65 +326,59 @@
 
   async function overview(view) {
     shell.actions(`<button class="btn sm brand" data-new-product>${icon('plus', 'sm')}<span class="desktop-only">Add product</span></button>`);
-    const range = TN.store.get('ovRange', '30');
-    const o = await refreshBadges(range) || await api(`/api/admin/overview?range=${range}`);
+    const range = TN.store.get('ovRange', 'month');
+    const [oRes, distData] = await Promise.all([
+      refreshBadges(range).then((r) => r || api(`/api/admin/overview?range=${range}`)),
+      api('/api/admin/districts').catch(() => null),
+    ]);
+    const o = oRes;
     const d = o.dash;
-    const vs = d.range === 'all' ? 'all time' : d.range === 'month' ? 'vs last month' : `vs previous ${d.days} days`;
-    const hour = new Date().getHours();
-    const hello = hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';
 
-    // Big amounts are shown short (Rs. 1.1M) so they fit; the exact amount is in the tooltip.
-    const kpiMoney = (n) => (Math.abs(n) >= 100000 ? shortMoney(n) : money(n));
-    const kpi = (label, val, change, ic, tone, pts, color, full, note, period = vs) => `<div class="kpi">
-      <div class="kpi-top"><span class="kpi-ic tone-${tone}">${icon(ic)}</span>
-        <div style="min-width:0"><div class="kpi-label">${label}</div>
-          <div class="kpi-row"><span class="kpi-val" title="${esc(full || val)}">${val}</span>${trendHtml(change)}</div>
-          <div class="kpi-sub">${note ? `${note}${period ? ' &middot; ' : ''}` : ''}${period}</div></div></div>
-      ${pts.length ? sparkSvg(pts, color) : ''}</div>`;
-
-    // Pipeline: every order placed in the range and how far it got.
-    const f = d.funnel;
-    const stages = [['Orders placed', f.placed || 0], ['Slip sent', f.slip || 0], ['Payment confirmed', f.paid || 0], ['Delivered', f.delivered || 0]];
-    const funnelHtml = `<div class="funnel">${stages.map(([label, n], i) => `<div class="fn-row">
-        <div class="fn-bar" style="width:${100 - i * 14}%;--k:${88 - i * 18}%"></div>
-        <div class="fn-meta"><b>${n}</b><span>${label}</span><em>${f.placed ? Math.round((n / f.placed) * 100) : 0}%</em></div></div>`).join('')}</div>`;
-
-    const st = d.by_status;
-    const bars = [['Waiting for payment', st.awaiting_payment || 0, 'var(--warn)'], ['To deliver', (st.in_progress || 0) + (st.paid || 0), 'var(--info)'],
-      ['Delivered', st.delivered || 0, 'var(--ok)'], [st.refunded ? 'Cancelled or refunded' : 'Cancelled', (st.cancelled || 0) + (st.refunded || 0), 'var(--bad)']];
-    const barMax = Math.max(1, ...bars.map((b) => b[1]));
-    const barsHtml = `<div class="vbars">${bars.map(([label, n, c]) => `<div class="vbar"><b>${n}</b><span class="fill" style="--h:${Math.round((n / barMax) * 82)}%;--c:${c}"></span><small>${label}</small></div>`).join('')}</div>`;
-
-    const typeColors = { software: 'var(--brand)', website: 'var(--chart-2)', digital: 'var(--info)' };
-    const typeTotal = d.by_type.reduce((s, t) => s + t.sales, 0);
-    const segs = ['software', 'website', 'digital'].map((t) => { const row = d.by_type.find((x) => x.type === t) || { sales: 0, qty: 0 }; return { label: TN.TYPE_LABEL[t], v: row.sales, qty: row.qty, c: typeColors[t] }; });
-    const donutHtml = `<div class="donut-wrap">${donutSvg(segs, typeTotal ? shortMoney(typeTotal).replace(`${settings.currency} `, '') : '0', `${settings.currency} sales`)}
-      <div class="legend-list">${segs.map((s) => `<div><i style="background:${s.c}"></i><span><b>${esc(s.label)}</b><small>${esc(money(s.v))} &middot; ${s.qty} sold</small></span><em>${typeTotal ? Math.round((s.v / typeTotal) * 100) : 0}%</em></div>`).join('')}</div></div>`;
-
-    // Last 6 months (fill gaps).
+    // Last 6 months bar chart
     const months = [];
     const now = new Date();
-    for (let i = 5; i >= 0; i--) { const m = new Date(now.getFullYear(), now.getMonth() - i, 1); months.push({ key: `${m.getFullYear()}-${String(m.getMonth() + 1).padStart(2, '0')}`, label: m.toLocaleDateString('en-GB', { month: 'short' }) }); }
+    for (let i = 5; i >= 0; i--) {
+      const m = new Date(now.getFullYear(), now.getMonth() - i, 1);
+      months.push({ key: `${m.getFullYear()}-${String(m.getMonth() + 1).padStart(2, '0')}`, label: m.toLocaleDateString('en-GB', { month: 'short' }) });
+    }
     const mBy = new Map(d.monthly.map((m) => [m.m, m]));
-    const lineHtml = lineSvg(months.map((m) => m.label), months.map((m) => (mBy.get(m.key) || {}).rev || 0), months.map((m) => (mBy.get(m.key) || {}).profit || 0));
+    const monthVals = months.map((m) => ({ label: m.label, rev: (mBy.get(m.key) || {}).rev || 0 }));
+    const maxRev = Math.max(1, ...monthVals.map((x) => x.rev));
+    const barsHtml = `<div class="exec-bars">${monthVals.map((x) => {
+      const pct = x.rev ? Math.max(10, Math.round((x.rev / maxRev) * 100)) : 4;
+      const lbl = x.rev >= 100000 ? shortMoney(x.rev) : x.rev ? money(x.rev) : '0';
+      return `<div class="exec-bar"><span class="exec-bar-val">${esc(lbl)}</span><div class="exec-bar-fill ${x.rev ? '' : 'zero'}" style="height:${pct}%" title="${esc(`${x.label}: ${money(x.rev)}`)}"></div><span class="exec-bar-lbl">${esc(x.label)}</span></div>`;
+    }).join('')}</div>`;
 
-    const todos = [];
-    if (o.slips_to_check) todos.push(['#orders', `Check ${o.slips_to_check} payment slip${o.slips_to_check === 1 ? '' : 's'}`, 'Confirm the money is in your bank, then press Approve payment', 'Now', true]);
-    if (o.to_deliver) todos.push(['#orders', `Deliver ${o.to_deliver} order${o.to_deliver === 1 ? '' : 's'}`, 'Paid websites and manual items', 'Today', true]);
-    if (o.pending_agents) todos.push(['#applicants', `Approve ${o.pending_agents} new agent${o.pending_agents === 1 ? '' : 's'}`, 'They are waiting to start selling', 'Today', false]);
-    for (const k of o.low_keys.slice(0, 3)) todos.push(['#products', `Add keys for ${k.name}`, k.keys ? `Only ${k.keys} left` : 'Sold out until you add more', k.keys ? `${k.keys} left` : 'Sold out', !k.keys]);
-    if (o.commission_owed > 0) todos.push(['#payouts', `Pay agents ${money(o.commission_owed)}`, 'Approved commission, ready to be paid', 'This week', false]);
-    if (o.renewals) todos.push(['#renewals', `${o.renewals} plan${o.renewals === 1 ? '' : 's'} to be paid again`, 'The next payment is due', 'Today', true]);
-    if (o.to_check) todos.push(['#payouts', `Decide who gets the commission of ${o.to_check} order${o.to_check === 1 ? '' : 's'}`, 'Lead of another agent, or an own order', 'This week', false]);
-    if (o.no_cost) todos.push(['#payouts', `Add your cost for ${o.no_cost} order${o.no_cost === 1 ? '' : 's'}`, 'Their commission cannot be approved without it', 'This week', false]);
-    if (o.to_approve) todos.push(['#payouts', `Approve commission of ${o.to_approve} order${o.to_approve === 1 ? '' : 's'}`, 'Delivered, and the time for refunds is over', 'This week', false]);
-    if (o.commission_back > 0) todos.push(['#payouts', `Get back ${money(o.commission_back)}`, 'Paid to agents for orders that were refunded later', 'This week', false]);
-    const todoHtml = todos.length ? `<div class="todo">${todos.map(([href, t, s, when, hot]) => `<a href="${href}"><span class="box"></span><span><b>${esc(t)}</b><small>${esc(s)}</small></span><span class="when ${hot ? 'hot' : ''}">${esc(when)}</span></a>`).join('')}</div>`
-      : `<div class="ov-empty">${icon('check', 'lg')}<b>All done</b>Nothing is waiting for you.</div>`;
+    // Live Sri Lanka district coverage map
+    const M = TN.DISTRICT_MAP;
+    const dByName = new Map(((distData && distData.districts) || []).map((x) => [x.name, x]));
+    const mapPaths = Object.entries(M.paths).map(([name, path]) => {
+      const row = dByName.get(name) || { active: 0 };
+      const cls = row.active >= 5 ? 'c-hi' : row.active >= 2 ? 'c-mid' : row.active >= 1 ? 'c-low' : 'c-zero';
+      return `<path d="${path}" class="${cls}" data-go-dist="${esc(name)}"><title>${esc(`${name}: ${row.active} active agent${row.active === 1 ? '' : 's'}`)}</title></path>`;
+    }).join('');
+    const mapHtml = `<svg class="exec-map-svg" viewBox="${M.box}" role="img" aria-label="Sri Lanka district coverage map">${mapPaths}</svg>`;
 
-    const recentHtml = d.recent.length ? `<div class="table-scroll"><table class="ptable"><thead><tr><th>Order</th><th>Customer</th><th class="num">Value</th><th>Status</th></tr></thead><tbody>
-      ${d.recent.map((r) => `<tr class="go" data-go-order="${esc(r.order_no)}"><td><b>${esc(r.order_no)}</b><div class="small muted">${TN.fmtDate(r.created_at)}</div></td><td>${esc(r.customer_name)}${r.agent_name ? `<div class="small muted">via ${esc(r.agent_name)}</div>` : ''}</td>
-        <td class="num">${money(r.total)}</td><td>${TN.statusPill(r.status)}</td></tr>`).join('')}</tbody></table></div>`
+    // Needs attention rows
+    const att = [];
+    if (o.slips_to_check) att.push(['#orders', 'bank', 'Payment slips to check', o.slips_to_check, 'c-red']);
+    if (o.to_deliver) att.push(['#orders', 'code', 'Orders to deliver', o.to_deliver, 'c-blue']);
+    if (o.pending_agents) att.push(['#applicants', 'users', 'Agent applications', o.pending_agents, 'c-red']);
+    if (o.renewals) att.push(['#renewals', 'refresh', 'Renewals due', o.renewals, 'c-amber']);
+    if (o.to_check) att.push(['#payouts', 'briefcase', 'Ownership / commission reviews', o.to_check, 'c-amber']);
+    if (o.to_approve) att.push(['#payouts', 'wallet', 'Commissions ready to approve', o.to_approve, 'c-green']);
+    if (o.no_cost) att.push(['#payouts', 'alert', 'Orders missing product cost', o.no_cost, 'c-amber']);
+    if (o.low_keys && o.low_keys.length) att.push(['#products', 'key', 'Products low on keys', o.low_keys.length, 'c-red']);
+    const attHtml = att.length
+      ? `<div class="exec-att">${att.map(([href, ic, label, n, tone]) => `<a href="${href}">${icon(ic, 'sm')}<span class="lbl">${esc(label)}</span><span class="cnt ${tone}">${n}</span></a>`).join('')}</div>`
+      : `<div class="ov-empty" style="padding:20px 10px">${icon('check', 'lg')}<b>All caught up</b>Nothing needs attention right now.</div>`;
+
+    const recentHtml = d.recent.length ? `<div class="table-scroll"><table class="ptable"><thead><tr><th>Order</th><th>Customer</th><th>Agent</th><th class="num">Amount</th><th>Status</th></tr></thead><tbody>
+      ${d.recent.map((r) => `<tr class="go" data-go-order="${esc(r.order_no)}"><td><b style="color:var(--brand)">${esc(r.order_no)}</b><div class="small muted">${TN.fmtDate(r.created_at)}</div></td>
+        <td><b>${esc(r.customer_name)}</b>${r.email ? `<div class="small muted">${esc(r.email)}</div>` : ''}</td>
+        <td>${r.agent_name ? esc(r.agent_name) : '<span class="muted">Direct</span>'}</td>
+        <td class="num"><b>${money(r.total)}</b></td><td>${TN.statusPill(r.status)}</td></tr>`).join('')}</tbody></table></div>`
       : `<div class="ov-empty">${icon('receipt', 'lg')}<b>No orders yet</b>New orders will appear here.</div>`;
 
     const topProducts = o.top_products || [];
@@ -394,21 +388,6 @@
       <strong>${money(p.rev)}</strong></div>`).join('')}</div>`
       : `<div class="ov-empty">${icon('tag', 'lg')}<b>No products sold yet</b>Sales will appear here.</div>`;
 
-    const customerMap = new Map();
-    d.recent.forEach((order) => {
-      const name = order.customer_name || 'Customer';
-      const email = order.email || '';
-      const key = (email || name).trim().toLowerCase();
-      const customer = customerMap.get(key) || { name, email, orders: 0, latest: order.created_at };
-      customer.orders += 1;
-      customerMap.set(key, customer);
-    });
-    const recentCustomers = [...customerMap.values()].slice(0, 5);
-    const recentCustomersHtml = recentCustomers.length ? `<div class="admin-customer-list">${recentCustomers.map((customer) => `<div class="admin-customer">
-      <span class="avatar">${esc(TN.initials(customer.name))}</span><span class="admin-customer-info"><b>${esc(customer.name)}</b><small>${esc(customer.email || `${customer.orders} recent order${customer.orders === 1 ? '' : 's'}`)}</small></span>
-      <small class="admin-customer-time">${TN.timeAgo(customer.latest)}</small></div>`).join('')}</div>`
-      : `<div class="ov-empty">${icon('users', 'lg')}<b>No customers yet</b>New customers will appear here.</div>`;
-
     const teamMax = Math.max(1, ...d.team.map((t) => t.sales));
     const teamHtml = d.team.length ? `<div class="table-scroll"><table class="ptable"><thead><tr><th>Agent</th><th class="num">Orders</th><th class="num">Sales</th><th class="num">Earned</th><th>Share</th></tr></thead><tbody>
       ${d.team.map((t) => `<tr class="go" data-go-agent="${esc(t.agent_code)}"><td><div class="who"><span class="avatar lv-${t.level || 1}">${esc(TN.initials(t.name))}</span><span><b>${esc(t.name)}</b><div class="small lv-text-${t.level || 1}">${TN.LEVEL_NAME[t.level] || 'Agent'}</div></span></div></td>
@@ -416,47 +395,63 @@
         <td><div class="bar-track"><i style="width:${Math.round((t.sales / teamMax) * 100)}%"></i></div></td></tr>`).join('')}</tbody></table></div>`
       : `<div class="ov-empty">${icon('users', 'lg')}<b>No active agents yet</b></div>`;
 
-    const FEED = { order: ['receipt', 'brand'], slip: ['bank', 'warn'], delivered: ['check', 'ok'], agent: ['users', 'info'], payout: ['wallet', 'accent'] };
-    const feedHtml = d.activity.length ? `<div class="feed">${d.activity.map((a) => `<div class="feed-item"><span class="feed-ic tone-${FEED[a.kind][1]}">${icon(FEED[a.kind][0], 'sm')}</span>
-      <div style="min-width:0"><b>${esc(a.who)}</b><small>${TN.timeAgo(a.t)}</small><p>${esc(a.what)}${a.amount ? ` &middot; ${esc(money(a.amount))}` : ''}</p></div></div>`).join('')}</div>`
-      : `<div class="ov-empty">${icon('clock', 'lg')}<b>No activity yet</b></div>`;
+    const execKpi = (href, ic, tone, label, val) => `<a href="${href}" class="exec-kpi"><div class="exec-kpi-top"><span class="exec-kpi-ic ${tone}">${icon(ic, 'sm')}</span><span>${esc(label)}</span></div><div class="exec-kpi-val">${val}</div></a>`;
 
     view.innerHTML = `
-      <div class="ov-head"><div><h2>${hello}, ${esc(user.name.split(' ')[0])} 👋</h2><p>Here's how your store is doing, ${esc(d.label)}.</p></div>
-        <label class="range-select">${icon('calendar', 'sm')}<span class="sr-only">Date range</span><select id="ovRange">${RANGES.map(([k, l]) => `<option value="${k}" ${k === d.range ? 'selected' : ''}>${l}</option>`).join('')}</select></label></div>
-      <div class="kpis">
-        ${kpi('Orders', String(d.kpis.orders.value), d.kpis.orders.change, 'receipt', 'info', series(d.spark, 'n', d), 'var(--info)')}
-        ${kpi('Revenue', kpiMoney(d.kpis.revenue.value), d.kpis.revenue.change, 'cash', 'ok', series(d.spark, 'rev', d), 'var(--ok)', money(d.kpis.revenue.value), 'paid orders')}
-        ${kpi('Customers', String(o.total_customers), null, 'users', 'accent', [], 'var(--chart-2)', '', 'all time', '')}
-        ${kpi('Active agents', String(o.active_agents), null, 'users', 'brand', [], 'var(--brand)', '', 'currently active', '')}
+      <div class="exec-head">
+        <div><h2>Network overview</h2><p>Manage partners, orders and sales across Sri Lanka.</p></div>
+        <label class="range-select">${icon('calendar', 'sm')}<span class="sr-only">Date range</span><select id="ovRange">${RANGES.map(([k, l]) => `<option value="${k}" ${k === d.range ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
       </div>
-      <section class="panel ov-net"><div class="panel-head"><h3>Your network</h3><a href="#districts" class="link-arrow">Open the map ${icon('arrowRight', 'sm')}</a></div>
-        <dl>${[['Districts with people', `${d.network.districts} <small>/ 25</small>`], ['Business Development Managers', d.network.managers], ['Team Leaders', d.network.leaders], ['Sales Partners', d.network.partners],
-          ['Leads past their days', d.network.late_leads, '#leads', d.network.late_leads], [`Paid orders, ${esc(d.label)}`, d.network.sales], ['Commission to pay', money(o.commission_owed), '#payouts']]
-          .map(([k, v, href, hot]) => `<div><dt>${k}</dt><dd${hot ? ' class="hot"' : ''}>${href ? `<a href="${href}">${v}</a>` : v}</dd></div>`).join('')}</dl></section>
-      <div class="ov-grid g-dashboard">
-        <section class="panel"><div class="panel-head"><h3>Sales overview</h3><div class="legend"><span><i style="background:var(--brand)"></i>Revenue</span><span><i style="background:var(--chart-2)"></i>Profit</span></div></div>${lineHtml}</section>
-        <section class="panel"><div class="panel-head"><h3>Top products</h3><a href="#products" class="link-arrow">View all ${icon('arrowRight', 'sm')}</a></div>${topProductsHtml}</section>
+      <div class="exec-kpis">
+        ${execKpi('#districts', 'pin', 't-blue', 'District coverage', `${d.network.districts} / 25`)}
+        ${execKpi('#agents', 'users', 't-indigo', 'Business Development Managers', d.network.managers)}
+        ${execKpi('#agents', 'users', 't-sky', 'Team Leaders', d.network.leaders)}
+        ${execKpi('#agents', 'users', 't-teal', 'Sales Partners', d.network.partners)}
+        ${execKpi('#orders', 'chart', 't-blue', 'Confirmed sales', money(d.kpis.revenue.value))}
+        ${execKpi('#payouts', 'wallet', 't-amber', 'Commissions payable', money(o.commission_owed))}
       </div>
-      <div class="ov-grid g-dashboard-bottom">
-        <section class="panel"><div class="panel-head"><h3>Recent orders</h3><a href="#orders" class="link-arrow">View all ${icon('arrowRight', 'sm')}</a></div>${recentHtml}</section>
-        <section class="panel"><div class="panel-head"><h3>Recent customers</h3><a href="#orders" class="link-arrow">View orders ${icon('arrowRight', 'sm')}</a></div>${recentCustomersHtml}</section>
+      <div class="exec-grid">
+        <section class="exec-card">
+          <div class="exec-card-head"><h3>District coverage</h3><a href="#districts" class="link-arrow">Full map ${icon('arrowRight', 'sm')}</a></div>
+          <div class="exec-map-body">
+            <div>${mapHtml}</div>
+            <div class="exec-map-stats">
+              <div class="exec-mstat"><span class="exec-kpi-ic t-blue">${icon('users', 'sm')}</span><div><b>${o.active_agents}</b><small>Active agents</small></div></div>
+              <div class="exec-mstat"><span class="exec-kpi-ic t-teal">${icon('pin', 'sm')}</span><div><b>${d.network.districts} / 25</b><small>Districts covered</small></div></div>
+              <div class="exec-mstat"><span class="exec-kpi-ic t-amber">${icon('receipt', 'sm')}</span><div><b>${d.kpis.orders.value}</b><small>Orders (${esc(d.label)})</small></div></div>
+              <a href="#districts" class="link-arrow" style="margin-top:4px">View district map ${icon('arrowRight', 'sm')}</a>
+            </div>
+          </div>
+          <div class="exec-legend">
+            <span><i style="background:#2563eb"></i>5+ agents</span>
+            <span><i style="background:#4caf50"></i>2–4 agents</span>
+            <span><i style="background:#e8b339"></i>1 agent</span>
+            <span><i style="background:#cbd5e1"></i>No agents</span>
+          </div>
+        </section>
+        <div class="exec-col">
+          <section class="exec-card">
+            <div class="exec-card-head"><h3>Sales overview</h3><span class="exec-pill-total">${money(d.kpis.revenue.value)}</span></div>
+            ${barsHtml}
+          </section>
+          <section class="exec-card">
+            <div class="exec-card-head"><h3>Needs attention</h3><span class="small muted">${att.length ? `${att.length} item${att.length === 1 ? '' : 's'}` : 'All clear'}</span></div>
+            ${attHtml}
+          </section>
+        </div>
       </div>
-      <div class="ov-grid g2">
-        <section class="panel"><div class="panel-head"><h3>Order pipeline</h3><span class="small muted">Value <b class="tnum" style="color:var(--ink)">${money(f.value)}</b></span></div>${funnelHtml}</section>
-        <section class="panel"><div class="panel-head"><h3>Orders by status</h3><span class="small muted">${esc(d.label)}</span></div>${barsHtml}</section>
-      </div>
-      <div class="ov-grid g-wide">
-        <section class="panel"><div class="panel-head"><h3>Sales by type</h3><span class="small muted">${esc(d.label)}</span></div>${donutHtml}</section>
-        <section class="panel"><div class="panel-head"><h3>To do</h3><span class="small muted">${todos.length} item${todos.length === 1 ? '' : 's'}</span></div>${todoHtml}</section>
-      </div>
-      <div class="ov-grid g-team">
-        <section class="panel"><div class="panel-head"><h3>Team performance</h3><a href="#agents" class="link-arrow">All agents ${icon('arrowRight', 'sm')}</a></div>${teamHtml}</section>
-        <section class="panel"><div class="panel-head"><h3>Activity</h3><span class="small muted">Latest</span></div>${feedHtml}</section>
+      <section class="exec-card" style="margin-bottom:16px">
+        <div class="exec-card-head"><h3>Recent orders</h3><a href="#orders" class="link-arrow">View all ${icon('arrowRight', 'sm')}</a></div>
+        ${recentHtml}
+      </section>
+      <div class="exec-grid">
+        <section class="exec-card"><div class="exec-card-head"><h3>Top products</h3><a href="#products" class="link-arrow">View all ${icon('arrowRight', 'sm')}</a></div>${topProductsHtml}</section>
+        <section class="exec-card"><div class="exec-card-head"><h3>Team performance</h3><a href="#agents" class="link-arrow">All agents ${icon('arrowRight', 'sm')}</a></div>${teamHtml}</section>
       </div>`;
     $('#ovRange').addEventListener('change', (e) => { TN.store.set('ovRange', e.target.value); overview(view); });
     view.querySelectorAll('[data-go-order]').forEach((r) => r.addEventListener('click', () => goSearch('orders', r.dataset.goOrder)));
     view.querySelectorAll('[data-go-agent]').forEach((r) => r.addEventListener('click', () => goSearch('agents', r.dataset.goAgent)));
+    view.querySelectorAll('[data-go-dist]').forEach((p) => p.addEventListener('click', () => { location.hash = 'districts'; }));
   }
 
   // ============================================================ ORDERS
