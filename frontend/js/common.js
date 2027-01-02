@@ -151,8 +151,9 @@
 
   // ---------------------------------------------------------------- theme
   // Every page is light, and turns dark when the phone or computer itself is set to dark. It changes at once, with no button.
+  // Admin is always light with the navy menu, like the picture the owner chose.
   const darkDevice = matchMedia('(prefers-color-scheme: dark)');
-  const isDark = () => darkDevice.matches;
+  const isDark = () => darkDevice.matches && document.documentElement.dataset.app !== 'admin';
   function applyTheme() {
     document.documentElement.setAttribute('data-theme', isDark() ? 'dark' : 'light');
     $$('.admin-app, .agent-app, .modal.dash').forEach((a) => a.classList.toggle('dashboard-dark', isDark()));

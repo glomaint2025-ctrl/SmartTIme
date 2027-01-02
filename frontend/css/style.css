@@ -2745,7 +2745,7 @@ html:is([lang="si"], [lang="ta"]) .bo-text h2 { font-size: 18.5px; }
 @media (max-width: 480px) { .py.slim { gap: 18px; } .py.slim .py-text p:not(.sr-only) { display: none; } .py { padding: 24px 18px; border-radius: 28px; } .py-page, .py.slim .py-page { height: 92px; border-radius: 16px; } .py-page small { height: 27px; border-radius: 16px 16px 0 0; } .py-page b, .py.slim .py-page b { height: 52px; font-size: 32px; } .py-page { padding-top: 29px; } .py .gap div, .py.slim .gap div { height: 92px; } .py p:not(.sr-only) { font-size: 16.5px; } }
 @media (prefers-reduced-motion: no-preference) { .py-page { animation: py-hop 6s calc(var(--i) * .55s) cubic-bezier(.3, .9, .4, 1) infinite; } @keyframes py-hop { 0%, 14%, 100% { transform: none; } 6% { transform: translateY(-12px) rotate(-2deg); } } }
 
-/* Admin in light: white pages, with the menu and the logo on navy. It turns dark when the device is set to dark. */
+/* Admin in light: white pages, with the menu and the logo on navy. */
 .admin-app .top-nav > *, .admin-app .top-nav-link { flex: none; }
 :root[data-app]:not([data-theme="dark"]) { --ink-3: #5b6a80; --bad: #c22532; --ok: #0a7350; --warn: #8a5200; --info: #1f56c9; --lv1: #6d28d9; --lv2: #0369a1; --lv3: #b23c06; }
 :root[data-app]:not([data-theme="dark"]) .lv-text-1 { color: #6d28d9; } :root[data-app]:not([data-theme="dark"]) .lv-text-2 { color: #0369a1; } :root[data-app]:not([data-theme="dark"]) .lv-text-3 { color: #b23c06; }
@@ -2848,7 +2848,7 @@ a.ld-say.ds-new { color: inherit; text-decoration: none; font-weight: 600; backg
 .id-show { display: grid; gap: 14px; } .id-show img { width: 100%; max-height: 60vh; border: 1px solid var(--line); border-radius: 12px; object-fit: contain; background: var(--surface-2); } .id-show figure { margin: 0; } .id-show figcaption { margin-bottom: 6px; color: var(--ink-2); font-size: 14px; } .id-no { font-size: 22px; font-weight: 700; letter-spacing: .04em; }
 .id-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 14px 0; padding: 12px 14px; border: 1px solid var(--line); border-radius: 14px; } .id-row > span { flex: 1 1 170px; min-width: 0; } .id-row small { display: block; color: var(--ink-3); } .check-row:has(input:disabled) { opacity: .6; }
 
-/* The admin menu: one list; the pages of an item are under it, opened by the arrow or by being on one of them. In dark it has the colour of the page. */
+/* The admin menu: one list; the pages of an item are under it, opened by the arrow or by being on one of them. */
 .side-grp, .side-sub { display: grid; gap: 2px; } .side-sub[hidden] { display: none; } .side-row { position: relative; }
 .admin-app .top-nav-link > .icon { width: 21px; height: 21px; } .admin-app .top-nav-link > .badge { margin-left: auto; } .admin-app .side-row .top-nav-link { width: 100%; padding-right: 42px; } .admin-app .top-nav-link > span:not(.badge) { white-space: nowrap; }
 .side-more { position: absolute; top: 50%; right: 4px; display: grid; place-items: center; width: 36px; height: 36px; padding: 0; transform: translateY(-50%); border: 0; border-radius: 8px; background: none; color: #a9bcd8; cursor: pointer; } .side-more:hover { color: #fff; }
@@ -2858,5 +2858,4 @@ a.ld-say.ds-new { color: inherit; text-decoration: none; font-weight: 600; backg
 .side-sub a { display: flex; align-items: center; gap: 10px; min-height: 36px; padding: 0 12px; border-radius: 8px; color: #b9c9de; font-size: 14px; font-weight: 500; text-decoration: none; } .side-sub a:hover { background: rgba(255, 255, 255, .08); color: #fff; }
 .side-sub a[aria-current] { color: #f2c14b; font-weight: 700; } .side-sub .badge { height: 18px; margin-left: auto; padding: 0 6px; background: #f2c14b; color: #08182e; font-size: 10.5px; }
 .admin-app .top-nav-link:focus-visible, .side-sub a:focus-visible, .side-more:focus-visible { outline: 2px solid #f2c14b; outline-offset: -2px; } .admin-app .top-nav-link.active:focus-visible, .top-nav-link.active + .side-more:focus-visible { outline-color: #08182e; }
-@media (min-width: 1024px) { .admin-app.dashboard-dark .top-nav-wrap { border-right-color: var(--line); background: var(--bg); } .admin-app.dashboard-dark .topbar { background: var(--bg); } }
 @media (max-width: 1023px) { .admin-app .top-nav-link.active, .admin-app .top-nav-link .badge { background: #f2c14b; color: #08182e; } .admin-app .top-nav-link.active .badge { background: #08182e; color: #fff; } .side-more { right: 2px; width: 46px; height: 46px; } .side-sub a { min-height: 46px; font-size: 16px; } }
