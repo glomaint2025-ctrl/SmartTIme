@@ -21,6 +21,67 @@
     let next = null;
     const open = (x) => { next = x; if (location.hash === '#dealers') dispatchEvent(new HashChangeEvent('hashchange')); else location.hash = 'dealers'; };
 
+    // Everything that is needed to approve a shop, in one window. With all of it ticked the shop is switched on at once; without it the shop is approved and waits.
+    async function approve(id, done) {
+      let data; let x;
+      const load = async () => { data = await api('/api/admin/dealers'); x = data.shops.find((s) => s.id === id); };
+      try { await load(); } catch (ex) { return void toast(ex.message, 'error'); }
+      if (!x || !TABS[0][2].includes(x.state)) { toast('This application was handled already'); return void done(); }
+      // A manager is chosen already when there is only one, in the district or in all.
+      const near = data.managers.filter((p) => p.district === x.district);
+      const man = x.manager_id || (near.length === 1 ? near[0].id : data.managers.length === 1 ? data.managers[0].id : 0);
+      const checks = CHECKS.filter(([k]) => k !== 'not_double' || x.doubles.length);
+      const m = TN.modal({ title: `Approve ${x.shop}`, body: `<form id="dlAp" class="form-grid"><p style="margin:0">${esc(x.owner_name)}, ${TN.townOf(x.city, x.district)}. <a href="tel:${tel(x.owner_phone)}"><b>${esc(x.owner_phone)}</b></a></p>
+          ${x.doubles.map((d) => `<p class="ds-warn" style="margin:0">${icon('alert', 'sm')}<span>Looks like <b>${esc(d.shop)}</b> in ${esc(d.city)} (${STATE[d.state][0]}).${d.same_id ? ' The owner has the same NIC number.' : ''}</span></p>`).join('')}
+          <div class="id-row" style="margin:0" id="dlApId"></div>
+          <fieldset class="dl-checks" style="margin:0"><legend>Checklist</legend>${checks.map(([k, l, h]) => `<label class="check-row"><input type="checkbox" name="${k}"${x[k] ? ' checked' : ''}><span><b>${l}</b>${h ? `<small>${h}</small>` : ''}</span></label>`).join('')}</fieldset>
+          <div><button type="button" class="btn sm ghost" data-all>${icon('check', 'sm')}Tick all</button></div>
+          ${field('Business Development Manager', `<select class="select" name="manager_id">${opts(data.managers, man, data.managers.length ? 'Choose a manager' : 'No active manager yet')}</select>`)}
+          <details${x.services.length ? '' : ' open'}><summary>Products they may sell</summary><div class="work-list" style="margin-top:10px">${data.products.filter((p) => p.active || x.services.includes(p.id)).map((p) => `<label><input type="checkbox" data-service value="${p.id}"${x.services.includes(p.id) ? ' checked' : ''}><span>${esc(p.name)}</span></label>`).join('')}</div></details>
+          <p class="notice" style="margin:0" id="dlApSay" aria-live="polite"></p><div class="form-error" hidden></div></form>`,
+        foot: '<button type="button" class="btn ghost" data-close>Cancel</button><button type="submit" form="dlAp" class="btn primary" id="dlApOk">Approve</button>' });
+      const f = $('#dlAp', m.el); const btn = $('#dlApOk', m.el); const err = $('.form-error', m.el);
+      const services = () => $$('[data-service]:checked', f).map((c) => Number(c.value));
+      const left = () => [...checks.filter(([k]) => !f.elements[k].checked).map(([, l]) => l), ...(f.manager_id.value ? [] : ['Business Development Manager']), ...(services().length ? [] : ['Products'])];
+      const say = () => {
+        const no = left();
+        $('#dlApSay', m.el).textContent = no.length ? `Still open: ${no.join(', ')}. ${x.state === 'approved' ? 'Switch the shop on when this is done.' : 'The shop is approved now, and you switch it on when this is done.'}` : 'Everything is ready. The shop is switched on, and the owner gets an email.';
+        btn.textContent = no.length ? (x.state === 'approved' ? 'Save' : 'Approve only') : 'Approve and switch on';
+      };
+      const card = () => {
+        f.id_ok.disabled = !x.has_id;
+        $('#dlApId', m.el).innerHTML = `<span><b>NIC of the owner</b><small>${x.has_id ? `Ends with ${esc(x.nic_end)}` : 'We do not have it yet'}</small></span>${x.has_id ? `<button type="button" class="btn sm ghost" data-nic="show">${icon('eye', 'sm')}Open</button>` : '<button type="button" class="btn sm ghost" data-nic="add">Add it</button>'}`;
+      };
+      card(); say();
+      f.addEventListener('change', say);
+      f.addEventListener('click', (e) => {
+        const b = e.target.closest('button'); if (!b) return;
+        const path = `/api/admin/dealers/${id}/identity`;
+        if (b.dataset.all !== undefined) { checks.forEach(([k]) => { if (!f.elements[k].disabled) f.elements[k].checked = true; }); say(); } else if (b.dataset.nic === 'show') TN.idCard.show(path, 'NIC of the owner', x.owner_name);
+        else if (b.dataset.nic === 'add') TN.idCard.add(path, x.owner_name, false, async () => { await load(); card(); say(); });
+      });
+      f.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const manager = Number(f.manager_id.value) || null;
+        const to = left().length ? 'approved' : 'active';
+        const body = Object.fromEntries(checks.filter(([k]) => !f.elements[k].disabled).map(([k]) => [k, f.elements[k].checked]));
+        if (manager !== x.manager_id) Object.assign(body, { manager_id: manager, leader_id: null });
+        if (services().length) body.services = services();
+        const changed = checks.some(([k]) => body[k] !== undefined && body[k] !== Boolean(x[k])) || body.manager_id !== undefined || (body.services && [...body.services].sort().join() !== [...x.services].sort().join());
+        err.hidden = true; TN.setBusy(btn, true, 'Saving');
+        try {
+          if (changed) await api(`/api/admin/dealers/${id}`, { method: 'PUT', body });
+          const r = to === x.state ? {} : await api(`/api/admin/dealers/${id}/state`, { method: 'POST', body: { state: to } });
+          const now = to === x.state ? 'Saved' : to === 'active' ? 'The shop is switched on' : 'The shop is approved';
+          toast(r.email_error ? `${now}, but the email did not go out: ${r.email_error}` : r.emailed ? `${now}. The owner got an email.` : now, r.email_error ? 'error' : undefined);
+          m.close(); await done();
+        } catch (ex) {
+          err.textContent = ex.message; err.hidden = false; TN.setBusy(btn, false);
+          try { await load(); card(); say(); } catch { /* the first message says what is wrong */ }
+        }
+      });
+    }
+
     async function view(el) {
       let data = await api('/api/admin/dealers');
       const st = { tab: 'new', q: '', district: '', product: '', manager: '', sel: null, ...next };
@@ -96,15 +157,20 @@
         const fact = (k, v) => (v ? `<div><dt>${k}</dt><dd>${v}</dd></div>` : '');
         const over = ['rejected', 'closed'].includes(x.state);
         const others = data.shops.filter((y) => y.dealer_id === x.dealer_id && y.id !== x.id);
-        const ACT = { submitted: [['review', 'Start checking', 'brand'], ['needs_info', 'Ask for details', 'ghost'], ['rejected', 'Reject', 'ghost']], review: [['approved', 'Approve', 'brand'], ['needs_info', 'Ask for details', 'ghost'], ['rejected', 'Reject', 'ghost']],
-          needs_info: [['review', 'Check it again', 'ghost'], ['rejected', 'Reject', 'ghost']], approved: [['active', 'Switch on', 'brand'], ['rejected', 'Reject', 'ghost']], active: [['suspended', 'Suspend', 'ghost'], ['closed', 'Close', 'ghost']],
+        const ACT = { submitted: [['approve', 'Approve', 'brand'], ['needs_info', 'Ask for details', 'ghost'], ['rejected', 'Reject', 'ghost']], review: [['approve', 'Approve', 'brand'], ['needs_info', 'Ask for details', 'ghost'], ['rejected', 'Reject', 'ghost']],
+          needs_info: [['approve', 'Approve', 'brand'], ['rejected', 'Reject', 'ghost']], approved: [['approve', 'Switch on', 'brand'], ['rejected', 'Reject', 'ghost']], active: [['suspended', 'Suspend', 'ghost'], ['closed', 'Close', 'ghost']],
           suspended: [['active', 'Switch on again', 'brand'], ['closed', 'Close', 'ghost']], rejected: [['review', 'Check it again', 'ghost']], closed: [] }[x.state];
         const lock = (s) => s === 'active' && x.missing.length;
+        // An application starts with what to do next; the rest is below.
+        const early = TABS[0][2].includes(x.state);
+        const steps = ACT.length ? `<div class="dl-do"><h3>Next step</h3>${x.state === 'approved' && x.missing.length ? `<p class="muted">Before you can switch it on: ${esc(x.missing.join(', '))}.</p>` : x.state === 'approved' ? '<p class="muted">Everything is ready.</p>' : x.state === 'needs_info' ? '<p class="muted">The owner has a link to send the details.</p>' : ''}
+            <div class="pl-actions">${ACT.map(([s, l, c]) => `<button type="button" class="btn ${lock(s) ? 'ghost' : c}" data-state="${s}"${lock(s) ? ' disabled' : ''}>${lock(s) ? icon('lock', 'sm') : ''}${l}</button>`).join('')}</div></div>` : '';
         $('#dlDetail').innerHTML = `<button type="button" class="btn sm ghost pl-back" data-back>${icon('arrowLeft', 'sm')}All shops</button><div class="pl-body">
           <div class="pl-top"><div><h2>${esc(x.shop)}</h2><p class="muted">${TN.townOf(x.city, x.district)}</p></div>${pill(x.state)}</div>
           <p class="dl-nums">${x.active_at ? `<span>Dealer <b>${x.dealer}</b></span><span>Branch <b>${x.branch}</b></span><span>Shop code <b>${esc(x.shop_code)}</b></span>` : `<span>Application <b>${x.application}</b></span>`}</p>
           <div class="ap-reach"><a class="btn ghost" href="tel:${tel(x.owner_phone)}">${icon('phone', 'sm')}${esc(x.owner_phone)}</a><a class="btn ghost" href="https://wa.me/${esc(waPhone(x.owner_phone))}" target="_blank" rel="noopener">${icon('whatsapp', 'sm')}WhatsApp</a>
             ${x.spot ? `<a class="btn ghost" href="https://www.google.com/maps?q=${esc(x.spot)}" target="_blank" rel="noopener">${icon('pin', 'sm')}Open the map</a>` : ''}</div>
+          ${early ? steps : ''}
           ${x.reason ? `<p class="ds-warn">${icon('info', 'sm')}<span>${esc(x.reason)}</span></p>` : ''}
           ${x.doubles.map((d) => `<button type="button" class="ds-warn" data-open="${d.id}">${icon('alert', 'sm')}<span>Looks like <b>${esc(d.shop)}</b> in ${esc(d.city)} (${STATE[d.state][0]}).${d.same_id ? ' The owner has the same NIC number.' : ''} Open it and compare.</span></button>`).join('')}
           ${x.active_at && x.state !== 'closed' ? door(x) : ''}
@@ -118,9 +184,8 @@
             <div class="grid-2">${field('Business Development Manager', `<select class="select" name="manager_id" id="dlMan"></select>`)}${field('Team Leader (optional)', `<select class="select" name="leader_id" id="dlLead"></select>`)}</div>
             <fieldset class="dl-prods"><legend>Products they may sell</legend><div class="work-list">${data.products.filter((p) => p.active || x.services.includes(p.id)).map((p) => `<label><input type="checkbox" data-service value="${p.id}"${x.services.includes(p.id) ? ' checked' : ''}><span>${esc(p.name)}</span></label>`).join('')}</div></fieldset>
             ${field('Note', '<textarea class="textarea" name="note" rows="2" maxlength="1000" placeholder="What did you talk about?"></textarea>')}
-            <div class="form-error" id="dlErr" hidden></div><div class="pl-actions"><button class="btn ${x.state === 'approved' && x.missing.length ? 'brand' : 'ghost'}" id="dlSave">Save</button></div></form>`}
-          ${ACT.length ? `<div class="dl-do"><h3>Next step</h3>${x.state === 'approved' && x.missing.length ? `<p class="muted">Before you can switch it on: ${esc(x.missing.join(', '))}.</p>` : x.state === 'approved' ? '<p class="muted">Everything is ready.</p>' : x.state === 'needs_info' ? '<p class="muted">The owner has a link to send the details.</p>' : ''}
-            <div class="pl-actions">${ACT.map(([s, l, c]) => `<button type="button" class="btn ${lock(s) ? 'ghost' : c}" data-state="${s}"${lock(s) ? ' disabled' : ''}>${lock(s) ? icon('lock', 'sm') : ''}${l}</button>`).join('')}</div></div>` : ''}
+            <div class="form-error" id="dlErr" hidden></div><div class="pl-actions"><button class="btn ghost" id="dlSave">Save</button></div></form>`}
+          ${early ? '' : steps}
           <div class="dl-do"><div class="dl-head"><h3>Branches</h3>${['approved', 'active'].includes(x.state) ? `<button type="button" class="btn sm ghost" data-branch>${icon('plus', 'sm')}Add a branch</button>` : ''}</div>
             ${others.length ? `<div class="exec-att">${others.map((y) => `<a href="#dealers" data-open="${y.id}">${icon('store', 'sm')}<span class="lbl">${TN.townOf(y.city, y.district)}</span>${pill(y.state)}</a>`).join('')}</div>` : '<p class="muted small" style="margin:0">This dealer has one shop.</p>'}</div>
           <h3 class="ap-h">Shop staff</h3><div id="dlStaff"><p class="muted small" style="margin:0">Loading</p></div>
@@ -146,27 +211,10 @@
           try { await api(`/api/admin/dealers/${x.id}/details`, { method: 'PUT', body: Object.fromEntries(new FormData(e.target)) }); m.close(); toast('Saved'); await load(); } catch (ex) { err.textContent = ex.message; err.hidden = false; TN.setBusy(btn, false); }
         });
       }
-      // The identity card. Opening it is written in the History page.
-      async function idShow(x) {
-        let c; try { c = await api(`/api/admin/dealers/${x.id}/identity`); } catch (ex) { return void toast(ex.message, 'error'); }
-        const side = (k, l) => `<figure><figcaption>${l}</figcaption>${c[k] ? `<img src="${esc(c[k])}" alt="${l} of the NIC">` : '<p class="muted" style="margin:0">No photo</p>'}</figure>`;
-        TN.modal({ title: 'NIC of the owner', body: `<div class="id-show"><div><div class="id-no">${esc(c.nic)}</div><div class="muted">${esc(x.owner_name)}</div></div>${side('front', 'Front')}${side('back', 'Back')}<p class="small muted" style="margin:0">Private. Every opening is written in the log with your name.</p></div>` });
-      }
-      function idAdd(x) {
-        const pics = {};
-        const box = (k, l) => `<label class="slip-drop" data-side="${k}"><input type="file" accept="image/*" hidden><span><b>${l}</b><span class="small muted" role="status">Choose a photo</span></span></label>`;
-        const m = TN.modal({ title: x.has_id ? 'Change the NIC' : 'Add the NIC', body: `<form id="dlId" class="form-grid part"><p style="margin:0">The card of ${esc(x.owner_name)}. It has to be checked after this.</p>${field('NIC number', '<input class="input" name="nic" maxlength="16" autocomplete="off" required>')}<div class="id-sides">${box('front', 'Front')}${box('back', 'Back')}</div><div class="form-error" hidden></div></form>`,
-          foot: '<button type="button" class="btn ghost" data-close>Cancel</button><button type="submit" form="dlId" class="btn primary" id="dlIdOk">Save</button>' });
-        $$('[data-side]', m.el).forEach((b) => $('input', b).addEventListener('change', async (e) => {
-          const f = e.target.files[0]; e.target.value = ''; if (!f) return;
-          try { pics[b.dataset.side] = await TN.resizeImage(f, 1400); $$('img', b).forEach((i) => i.remove()); const img = new Image(); img.src = pics[b.dataset.side]; img.alt = ''; b.prepend(img); $('[role="status"]', b).textContent = 'Photo added'; } catch (ex) { toast(ex.message, 'error'); }
-        }));
-        $('#dlId', m.el).addEventListener('submit', async (e) => {
-          e.preventDefault();
-          const btn = $('#dlIdOk', m.el); const err = $('.form-error', m.el); err.hidden = true; TN.setBusy(btn, true, 'Saving');
-          try { await api(`/api/admin/dealers/${x.id}/identity`, { method: 'PUT', body: { nic: e.target.nic.value, id_front: pics.front, id_back: pics.back } }); m.close(); toast('Saved'); await load(); } catch (ex) { err.textContent = ex.message; err.hidden = false; TN.setBusy(btn, false); }
-        });
-      }
+      // The identity card (TN.idCard is in admin-applicants.js).
+      const idPath = (x) => `/api/admin/dealers/${x.id}/identity`;
+      const idShow = (x) => TN.idCard.show(idPath(x), 'NIC of the owner', x.owner_name);
+      const idAdd = (x) => TN.idCard.add(idPath(x), x.owner_name, x.has_id, load);
       // The people who help in this shop. The owner adds them; the office can stop one.
       let helpers = [];
       async function staff(x, here) {
@@ -261,6 +309,11 @@
           b.disabled = true;
           try { await TN.shopQr({ ...x, code: x.shop_code, products: x.services.map((i) => (data.products.find((p) => p.id === i) || {}).name).filter(Boolean) })[b.dataset.qr](); } catch (ex) { toast(ex.message, 'error'); }
           b.disabled = false;
+        } else if (b.dataset.state === 'approve') {
+          const f = $('#dlForm');
+          b.disabled = true;
+          try { if (dirty(f)) { await saveForm(); await load(); } await approve(st.sel, () => load()); } catch (ex) { toast(ex.message, 'error'); }
+          b.disabled = false;
         } else if (b.dataset.state) { b.disabled = true; try { await step(b.dataset.state); } finally { b.disabled = false; } }
       });
       root.addEventListener('submit', async (e) => {
@@ -310,6 +363,6 @@
       };
       as(TN.store.get('dealerAs', 'map') === 'list' ? 'list' : 'map');
     }
-    return { view, open, panel };
+    return { view, open, panel, approve };
   };
 })();

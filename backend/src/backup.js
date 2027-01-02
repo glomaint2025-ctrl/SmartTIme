@@ -14,7 +14,7 @@ const { SCHEMA, ALL_TABLES, ownClient } = require('./db');
 
 const MAGIC = 'SMARTTIME-BACKUP 1';
 // Sign-ins, codes and counted tries only live for a short time: after a restore everybody signs in again. The photos (files) have their own lines.
-const SKIP = new Set(['sessions', 'password_tokens', 'phone_codes', 'signin_steps', 'tries', 'files', 'id_photos']);
+const SKIP = new Set(['sessions', 'password_tokens', 'phone_codes', 'signin_steps', 'tries', 'files', 'id_photos', 'agent_id_photos']);
 const PART = 512 * 1024;
 const q = (name) => `"${String(name).replace(/"/g, '""')}"`;
 
@@ -38,7 +38,7 @@ async function* lines({ files = null, store = '' } = {}) {
     yield `${JSON.stringify(['#start', { at: new Date().toISOString(), store, files: !!files, files_at: files ? files.base : '' }])}\n`;
     const tables = {};
     for (const t of ALL_TABLES) {
-      if (SKIP.has(t) && !(files && t === 'id_photos')) continue; // private photos go where the other pictures go: only in the big backup
+      if (SKIP.has(t) && !(files && t.endsWith('id_photos'))) continue; // private photos go where the other pictures go: only in the big backup
       const rows = await tableRows(c, t);
       tables[t] = { n: rows.length, sum: sumOf(rows.map((r) => same(JSON.parse(r)))) };
       for (let i = 0; i < rows.length; i += 500) yield rows.slice(i, i + 500).map((r) => `[${JSON.stringify(t)},${r}]\n`).join('');

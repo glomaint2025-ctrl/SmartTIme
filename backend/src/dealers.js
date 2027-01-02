@@ -7,6 +7,8 @@
 // A dealer is not a member of an agent team, so the places of a team are not touched.
 const crypto = require('node:crypto');
 const { db, tx, sqlTime } = require('./db');
+const { readCard } = require('./idcard');
+const qrPng = require('./qrpng');
 const { NOW } = sqlTime;
 
 const STATES = { submitted: 'New', review: 'Checking', needs_info: 'Waiting for details', approved: 'Approved', rejected: 'Rejected', active: 'Active', suspended: 'Suspended', closed: 'Closed' };
@@ -14,9 +16,9 @@ const STATES = { submitted: 'New', review: 'Checking', needs_info: 'Waiting for 
 const MOVES = {
   review: { from: ['submitted', 'needs_info', 'rejected'] },
   needs_info: { from: ['submitted', 'review'], why: true },
-  approved: { from: ['submitted', 'review'] },
+  approved: { from: ['submitted', 'review', 'needs_info'] },
   rejected: { from: ['submitted', 'review', 'needs_info', 'approved'], why: true },
-  active: { from: ['approved', 'suspended'] },
+  active: { from: ['submitted', 'review', 'needs_info', 'approved', 'suspended'] }, // only when nothing is missing
   suspended: { from: ['active'], why: true },
   closed: { from: ['approved', 'active', 'suspended'], why: true },
 };
@@ -26,13 +28,6 @@ const CHECKS = { phone_ok: 'Mobile number checked', docs_ok: 'Shop documents che
 const code = (prefix, id) => `${prefix}${String(id).padStart(3, '0')}`;
 const hash = (t) => crypto.createHash('sha256').update(String(t)).digest('hex');
 const list = (t) => { try { const x = JSON.parse(t); return Array.isArray(x) ? x : []; } catch { return []; } };
-// An old card has 9 digits and V or X, a new one has 12 digits. key = the 12 digits that both cards of one person have.
-function readNic(t) {
-  const nic = String(t || '').replace(/[\s-]/g, '').toUpperCase();
-  const key = /^\d{9}[VX]$/.test(nic) ? `19${nic.slice(0, 5)}0${nic.slice(5, 9)}` : /^(19|20)\d{10}$/.test(nic) ? nic : '';
-  const day = Number(key.slice(4, 7)) % 500; // women have 500 more
-  return key && day >= 1 && day <= 366 && Number(key.slice(4, 7)) <= 866 ? { nic, key } : null;
-}
 const plain = (t) => String(t || '').toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, '');
 
 module.exports = ({ route, HttpError, bad, str, int, cleanDistrict, cleanEmail, localNow, normPhone, lkMobile, agreed, notRobot, throttle, clientIp, smsOn, checkPhoneCode, saveFile, getAgentByCode, mail, storeName, parseCookies, cookieSecure, hashPassword, endSessions, newPasswordLink, canSell, scope, isStaff }) => {
@@ -85,18 +80,7 @@ module.exports = ({ route, HttpError, bad, str, int, cleanDistrict, cleanEmail, 
   // The identity card from a form. may = false: it has to be there. may = true: nothing was sent, so the card we have stays.
   function card(body, may = false) {
     if (may && !body.nic && !body.id_front && !body.id_back) return null;
-    const n = readNic(body.nic);
-    if (!n) throw bad('Please enter the NIC number of the owner: 12 digits, or 9 digits and V');
-    const photo = (v, side) => {
-      if (!v) throw bad(`Please add a photo of the ${side} of the NIC`);
-      const m = /^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/=]+)$/.exec(String(v));
-      const buf = m && Buffer.from(m[2], 'base64');
-      const real = m && ((m[1] === 'png' && buf[0] === 0x89 && buf[1] === 0x50) || (m[1] === 'jpeg' && buf[0] === 0xff && buf[1] === 0xd8) || (m[1] === 'webp' && buf.toString('ascii', 8, 12) === 'WEBP'));
-      if (!real) throw bad('The photos of the NIC must be JPG, PNG or WebP');
-      if (buf.length > 1024 * 1024) throw bad('A photo of the NIC is too large (max 1 MB)');
-      return String(v);
-    };
-    return { ...n, front: photo(body.id_front, 'front'), back: photo(body.id_back, 'back') };
+    return readCard(body, bad, 'Please enter the NIC number of the owner: 12 digits, or 9 digits and V');
   }
   // Inside a transaction. A new card has to be checked again.
   async function keepCard(dealerId, c) {
@@ -370,11 +354,18 @@ module.exports = ({ route, HttpError, bad, str, int, cleanDistrict, cleanEmail, 
     if (to === 'active' && !b.owner_id) {
       try { const u = await newLogin(b); if (u) { door = await newPasswordLink(u, 'invite'); await log({ kind: 'users', what: `Made a sign-in for the dealer shop ${b.shop}`, now: u.email }); } } catch (e) { console.error('Dealer sign-in:', e.message); }
     }
-    const sent = await tell(b, to, reason, key, door);
+    const sent = await tell(to === 'active' ? await one(id) : b, to, reason, key, door, b.state);
     return { ok: true, state: to, emailed: Boolean(sent && sent.sent), email_error: sent && !sent.sent && mail.mailStatus().configured ? sent.error : undefined };
   });
 
-  async function tell(b, to, reason, key, door = '') {
+  // The QR of an active shop inside an email, and as a picture to save and print.
+  function qrPart(b) {
+    if (!b.link) return { html: '', text: [], files: undefined };
+    return { html: mail.p('<b>Your shop QR</b><br>Customers scan this with their phone. Save the attached picture to print it.') + `<p style="margin:0 0 12px"><img src="cid:shop-qr" width="220" height="220" alt="QR code of ${mail.esc(b.shop)}" style="display:block;border:1px solid #e5e7eb;border-radius:12px"></p>` + mail.p(`Your shop link: <a href="${mail.esc(b.link)}">${mail.esc(b.link)}</a>`),
+      text: ['', 'Your shop QR is attached as a picture. Customers scan it with their phone.', `Your shop link: ${b.link}`], files: [{ filename: `Shop-QR-${b.shop_code}.png`, content: qrPng(b.link), contentType: 'image/png', cid: 'shop-qr' }] };
+  }
+
+  async function tell(b, to, reason, key, door = '', was = '') {
     const store = await storeName();
     const link = key ? `${mail.siteUrl()}/register?shop=1&fix=${key}` : door || (to === 'active' && b.owner_id ? `${mail.siteUrl()}/dealer` : '');
     const label = key ? 'Send the details' : door ? 'Choose my password' : 'Open my shop page';
@@ -382,15 +373,16 @@ module.exports = ({ route, HttpError, bad, str, int, cleanDistrict, cleanEmail, 
       needs_info: ['We need a few more details', `Thank you for asking to become a dealer shop. Before we can go on, we need this from you: ${reason}`],
       approved: ['Your shop is approved', `${b.shop} in ${b.city} is approved. We will call you about the training. After that we switch your shop on.`],
       rejected: ['Your dealer application', `We cannot accept ${b.shop} in ${b.city} as a dealer shop now. Reason: ${reason}`],
-      active: b.state === 'suspended' ? ['Your shop is active again', `${b.shop} in ${b.city} is an active dealer shop again.`] : ['Your shop is an active dealer', `${b.shop} in ${b.city} is now an active dealer shop. Your QR code and your shop link are on your shop page.${door ? ` Choose your password first. The button works once, for 48 hours. Your sign-in email is ${b.owner_email}.` : ''}`],
+      active: was === 'suspended' ? ['Your shop is active again', `${b.shop} in ${b.city} is an active dealer shop again.`] : ['Your shop is an active dealer', `${b.shop} in ${b.city} is now an active dealer shop. Your QR code is below, and on your shop page.${door ? ` Choose your password first. The button works once, for 48 hours. Your sign-in email is ${b.owner_email}.` : ''}`],
       suspended: ['Your dealer shop is on hold', `${b.shop} in ${b.city} is on hold. Reason: ${reason}`],
       closed: ['Your dealer shop is closed', `${b.shop} in ${b.city} is closed as a dealer shop. Reason: ${reason}`],
     }[to];
     if (!T) return null;
-    const rows = to === 'active' ? [['Dealer number', b.dealer], ['Branch number', b.branch]] : [];
-    return mail.sendMail({ to: b.owner_email, fromName: store, subject: `${T[0]} | ${store}`,
-      html: mail.layout(store, T[0], mail.p(`Dear ${mail.esc(b.owner_name)},`) + mail.p(mail.esc(T[1])) + (rows.length ? mail.details(rows) : '') + (link ? mail.button(link, label) : '')),
-      text: [`Dear ${b.owner_name},`, '', T[1], ...rows.map(([k, v]) => `${k}: ${v}`), ...(link ? ['', `${label}: ${link}`] : [])].join('\n') });
+    const rows = to === 'active' ? [['Dealer number', b.dealer], ['Branch number', b.branch], ['Shop code', b.shop_code]] : [];
+    const qr = to === 'active' ? qrPart(b) : { html: '', text: [] };
+    return mail.sendMail({ to: b.owner_email, fromName: store, subject: `${T[0]} | ${store}`, attachments: qr.files,
+      html: mail.layout(store, T[0], mail.p(`Dear ${mail.esc(b.owner_name)},`) + mail.p(mail.esc(T[1])) + (rows.length ? mail.details(rows) : '') + (link ? mail.button(link, label) : '') + qr.html),
+      text: [`Dear ${b.owner_name},`, '', T[1], ...rows.map(([k, v]) => `${k}: ${v}`), ...(link ? ['', `${label}: ${link}`] : []), ...qr.text].join('\n') });
   }
 
   // ---------- the owner's sign-in ----------
@@ -443,7 +435,8 @@ module.exports = ({ route, HttpError, bad, str, int, cleanDistrict, cleanEmail, 
     const link = await newPasswordLink(u, 'invite');
     const store = await storeName();
     const text = `Choose a password for your shop page. The button works once, for 48 hours. Your sign-in email is ${u.email}.`;
-    const sent = await mail.sendMail({ to: u.email, fromName: store, subject: `Your sign-in for ${b.shop} | ${store}`, html: mail.layout(store, 'Your shop page', mail.p(`Dear ${mail.esc(u.name)},`) + mail.p(mail.esc(text)) + mail.button(link, 'Choose my password')), text: `Dear ${u.name},\n\n${text}\n\nChoose my password: ${link}` });
+    const qr = qrPart(b.state === 'active' ? b : {});
+    const sent = await mail.sendMail({ to: u.email, fromName: store, subject: `Your sign-in for ${b.shop} | ${store}`, attachments: qr.files, html: mail.layout(store, 'Your shop page', mail.p(`Dear ${mail.esc(u.name)},`) + mail.p(mail.esc(text)) + mail.button(link, 'Choose my password') + qr.html), text: [`Dear ${u.name},`, '', text, '', `Choose my password: ${link}`, ...qr.text].join('\n') });
     return { ok: true, emailed: Boolean(sent && sent.sent), link: sent && sent.sent ? undefined : link };
   });
 

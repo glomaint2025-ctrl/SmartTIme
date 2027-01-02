@@ -36,7 +36,7 @@
   async function bellItems() {
     const { wait: w, feed } = await api('/api/admin/notifications');
     shell.setBadge('orders', w.slips + w.deliver);
-    shell.setBadge('agents', w.agents);
+    shell.setBadge('applicants', w.agents + w.new_shops);
     shell.setBadge('renewals', w.renewals);
     shell.setBadge('leads', w.leads + w.demos);
     shell.setBadge('dealers', w.dealers);
@@ -131,7 +131,7 @@
   // The Districts page (map and district teams) is in admin-districts.js.
   const districts = TN.districts({ shell, dateSpan: (...a) => dateSpan(...a), datePresets: () => DATE_PRESETS, openAgent: (code) => goSearch('agents', code), approve: (...a) => approveAgent(...a) });
   // The Applicants page (steps, notes and next calls) is in admin-applicants.js.
-  const applicants = TN.applicants({ shell, approve: (...a) => approveAgent(...a), reject: (...a) => rejectAgent(...a) });
+  const applicants = TN.applicants({ shell, approve: (...a) => approveAgent(...a), reject: (...a) => rejectAgent(...a), shops: { approve: (...a) => dealers.approve(...a), open: (x) => dealers.open(x) } });
   // The Dealer shops page is in admin-dealers.js.
   const dealers = TN.dealers({ shell });
   const packages = TN.packages({ shell, finance }); // admin-packages.js
@@ -2486,7 +2486,7 @@
             <li>${icon('percent', 'sm')}<span>${a.commission_rate != null ? `<b>${a.commission_rate}%</b> on all items (replaces plan defaults).` : 'Uses each plan\'s <b>default</b> commission.'}</span></li>
             <li>${icon('sparkle', 'sm')}<span>${a.overrides ? `<b>${a.overrides}</b> own price rule${a.overrides === 1 ? '' : 's'} (these win).` : 'No own price rules.'}</span></li>
             ${shareLines}</ul>
-          <h3>Notes and moves</h3><div id="apLog"><div class="skel" style="height:44px;border-radius:12px"></div></div>
+          <div id="apCard"></div><h3>Notes and moves</h3><div id="apLog"><div class="skel" style="height:44px;border-radius:12px"></div></div>
         </section>
         <section data-panel="pricing" role="tabpanel">
           <div class="ag-cap"><span>Special price or commission for ${first}'s customers, for each plan.</span><input class="input" id="oq" type="search" placeholder="Find a product" aria-label="Find a product"></div>
@@ -2627,6 +2627,7 @@
         },
       });
     };
+    applicants.agentCard($('#apCard', m.el), a);
     api(`/api/admin/agents/${a.id}/history`).then((h) => { $('#apLog', m.el).innerHTML = applicants.historyHtml(h); }, (ex) => { $('#apLog', m.el).textContent = ex.message; });
     if ($('#okA', m.el)) $('#okA', m.el).onclick = () => approveAgent(a, all, reopen);
     $('#payBtn', m.el).onclick = () => payoutForm(a.id, () => { m.close(); if (opts.box) onDone(); });
@@ -3305,6 +3306,9 @@
       <div class="card" id="admins"><div class="card-title"><h3>Office accounts</h3><button type="button" class="btn sm brand" id="addAdmin">${icon('plus', 'sm')}Add account</button></div>
         <p class="small muted" style="margin:0 0 10px">People who can sign in to this admin panel, each with their own email and password. An admin can do everything. A finance account only pays the agents and checks the payments for dealer packages.</p>
         <div id="adminList"><div class="skel" style="height:60px"></div></div></div>
+      <form class="card" id="wkf"><div class="card-title"><h3>Websites we made</h3><button type="button" class="btn sm ghost" id="wkAdd">${icon('plus', 'sm')}Add website</button></div>
+        <p class="small muted" style="margin:0 0 14px">Customers see these with a link on the page they open from an agent. Ask the owner first. Without a photo, a small picture is shown.</p>
+        <div id="wkList" class="stack"></div><div class="form-error" id="wkErr" hidden></div><button class="btn primary" id="wkSave" style="margin-top:14px">Save websites</button></form>
       <form class="card" id="qf" hidden><div class="card-title"><h3>Checkout questions</h3><button type="button" class="btn sm ghost" id="qAdd">${icon('plus', 'sm')}Add question</button></div>
         <p class="small muted" style="margin:0 0 14px">Customers tap an answer or type their own. You see the answers in the order.</p>
         <div id="qList"></div><button class="btn primary" style="margin-top:14px">Save questions</button></form>
@@ -3353,6 +3357,28 @@
           </ol></details>`;
     }).catch(() => { if ($('#smsBody')) $('#smsBody').innerHTML = '<p class="small muted" style="margin:0">Could not load. Refresh the page.</p>'; });
 
+    // Websites we made: the name, the link and a photo of each.
+    let works = JSON.parse(s.works || '[]');
+    const readWorks = () => { works = $$('.wk', view).map((r, i) => ({ name: $('[data-wn]', r).value.trim(), url: $('[data-wu]', r).value.trim(), photo: works[i].photo })); };
+    const drawWorks = () => {
+      $('#wkList').innerHTML = works.map((w, i) => `<div class="wk"><label class="wk-pic">${w.photo ? `<img src="${esc(w.photo)}" alt="">` : `${icon('image')}<small>Photo</small>`}<input type="file" accept="image/*" data-wp="${i}" aria-label="Photo of the website" hidden></label>
+        <div><input class="input" data-wn maxlength="60" placeholder="Name, e.g. Silva Tours" aria-label="Name of the website" value="${esc(w.name)}"><input class="input" data-wu maxlength="300" inputmode="url" placeholder="Link, e.g. www.silvatours.lk" aria-label="Link" value="${esc(w.url)}"></div>
+        <button type="button" class="btn sm ghost" data-wx="${i}" aria-label="Remove">${icon('trash', 'sm')}</button></div>`).join('') || '<p class="muted small" style="margin:0">Nothing yet. Customers do not see this part until you add a website.</p>';
+    };
+    drawWorks();
+    $('#wkAdd').onclick = () => { if (works.length >= 12) return void toast('You can show at most 12 websites', 'error'); readWorks(); works.push({ name: '', url: '', photo: '' }); drawWorks(); $$('[data-wn]', view).pop().focus(); };
+    $('#wkList').addEventListener('click', (e) => { const b = e.target.closest('[data-wx]'); if (b) { readWorks(); works.splice(Number(b.dataset.wx), 1); drawWorks(); } });
+    $('#wkList').addEventListener('change', async (e) => {
+      if (e.target.dataset.wp === undefined || !e.target.files[0]) return;
+      const w = (readWorks(), works[Number(e.target.dataset.wp)]);
+      try { w.photo = (await api('/api/admin/upload', { method: 'POST', body: { data: await TN.resizeImage(e.target.files[0], 1200) } })).url; readWorks(); drawWorks(); } catch (ex) { toast(ex.message, 'error'); }
+    });
+    $('#wkf').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const err = $('#wkErr'); err.hidden = true; readWorks(); TN.setBusy($('#wkSave'), true, 'Saving');
+      try { works = (await api('/api/admin/works', { method: 'PUT', body: { works } })).works; drawWorks(); toast('Saved'); } catch (ex) { err.textContent = ex.message; err.hidden = false; }
+      TN.setBusy($('#wkSave'), false);
+    });
     // Checkout questions. Answers are typed with a comma between them.
     const qRow = (x) => `<div class="qe">${field('Question', `<input class="input" data-q maxlength="120" value="${esc(x.q)}">`)}
       ${field('Answers to tap', `<input class="input" data-a maxlength="500" value="${esc(x.answers.join(', '))}" placeholder="Yes, No">`, '(comma between them, or empty)')}

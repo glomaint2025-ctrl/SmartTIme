@@ -20,6 +20,7 @@ const makeShopTeam = require('./src/shop-team');
 const { payee, codeOf: payeeCode, openAsks } = makeShopTeam;
 const testSite = require('./src/test-site');
 const mail = require('./src/mail');
+const { readCard } = require('./src/idcard');
 const sms = require('./src/sms');
 const robot = require('./src/robot');
 const sec = require('./src/security');
@@ -503,7 +504,7 @@ route('GET', '/api/settings', async () => {
     store_name: s.store_name, tagline: s.tagline, currency: s.currency,
     whatsapp: s.whatsapp, hotline: s.hotline, bank_details: s.bank_details,
     palette: PALETTES.includes(s.palette) ? s.palette : 'forest', phone_code: sms.smsStatus().configured, questions: pj(s.questions, []),
-    company: s.company, address: s.address, contact_phone: s.contact_phone, robot_key: robot.siteKey(), codes: await anyCodes(), pay_days: payDays(s),
+    company: s.company, address: s.address, contact_phone: s.contact_phone, robot_key: robot.siteKey(), codes: await anyCodes(), pay_days: payDays(s), works: pj(s.works, []),
   };
 });
 
@@ -881,7 +882,7 @@ async function sendCode(key, mobile, text) {
   await db.prepare('DELETE FROM phone_codes WHERE at < ?').run(Date.now() - 86400000);
   await db.prepare(`INSERT INTO phone_codes (phone, code_hash, at, tries) VALUES (?,?,?,0)
     ON CONFLICT (phone) DO UPDATE SET code_hash = excluded.code_hash, at = excluded.at, tries = 0`).run(key, codeHash(key, code), Date.now());
-  return sms.sendSms(mobile, `${code} is your ${await storeName()} ${text}. It works for ${CODE_MINUTES} minutes. Do not share it with anyone.`);
+  return sms.sendSms(mobile, `${code} is your ${await storeName()} ${text}. It works for ${CODE_MINUTES} minutes. Do not share it with anyone.\n\n@${new URL(mail.siteUrl()).hostname} #${code}`); // the last line lets the phone fill in the code by itself
 }
 async function sendPhoneCode(req, mobile) {
   if (!(await sec.countTry('sms', clientIp(req), { account: mobile, max: 10, accountMax: 3 }))) throw new HttpError(429, TOO_MANY_CODES);
@@ -989,11 +990,13 @@ route('POST', '/api/auth/phone-code/verify', async ({ body }) => {
   if (!mobile) throw bad('Please enter a valid mobile number');
   if (!body.code) throw bad('Enter the 6-digit code from the SMS');
   await checkPhoneCode(mobile, body.code);
+  // The number is theirs. Give them an hour to fill in the rest of the form and take the photos.
+  await db.prepare('UPDATE phone_codes SET at = ?, tries = 0 WHERE phone = ?').run(Date.now() + (60 - CODE_MINUTES) * 60000, mobile);
   return { ok: true, phone: `0${mobile}` };
 });
 
 // With SMS set up, the code from the phone is needed.
-route('POST', '/api/auth/register', async ({ body, req, log }) => {
+route('POST', '/api/auth/register', { bodyLimit: 4 * 1024 * 1024 }, async ({ body, req, log }) => {
   const checkPhone = sms.smsStatus().configured;
   agreed(body);
   if (!checkPhone) await notRobot(req, body); // with SMS, this was checked before the code was sent
@@ -1008,6 +1011,7 @@ route('POST', '/api/auth/register', async ({ body, req, log }) => {
   const city = str(body.city, { max: 60, name: 'City' });
   const wish = await signupWish(body);
   const works = workDistricts(body.work_districts, district);
+  const card = readCard(body, bad, 'Please enter your NIC number: 12 digits, or 9 digits and V');
   if (checkPhone) {
     phone = `0${mobile}`;
     if (!body.code) throw bad('Press "Send code" and enter the code from the SMS');
@@ -1019,6 +1023,7 @@ route('POST', '/api/auth/register', async ({ body, req, log }) => {
   // No password here: the store's approval emails a temporary one, which is changed at the first sign in.
   const id = await createAgent({ name, email, phone, city, district, password: crypto.randomBytes(24).toString('base64url'), parent: null, status: 'pending' });
   await db.prepare('UPDATE users SET agreed_at = ?, want_level = ?, want_code = ?, work_districts = ? WHERE id = ?').run(localNow(), wish.level, wish.leader ? wish.leader.agent_code : '', works, id);
+  await keepCard(id, card);
   await log({ kind: 'users', who: name, what: `${name} asked to become ${wish.level ? `a ${ROLE_NAME[wish.level]}` : 'an agent'}${wish.leader ? ` under ${wish.leader.name}` : ''}${checkPhone ? ' (phone number checked by SMS)' : ''}`, now: 'Waiting' });
   return { id, status: 'pending' };
 });
@@ -1683,7 +1688,7 @@ route('GET', '/api/admin/notifications', { role: 'admin' }, async ({ user }) => 
   ].sort((a, b) => String(b.t).localeCompare(String(a.t))).slice(0, 40);
   const commissions = (await db.prepare(toApproveSql(await getSettings())).get()).n;
   const no_cost = (await db.prepare(heldSql(await getSettings())).get()).n;
-  return { wait: { ...wait, leads: await leads.toCheck(), demos: await demos.toCheck(), shop_sales: await shopSales.count(), asks: await shopTeam.count(), kits: await kits.count(), dealers: await dealers.toCheck(), checks: await checks.count(), backup: await backupState(), errors: (await db.prepare(`SELECT COUNT(*) AS n FROM problems WHERE ${problems.OPEN}`).get()).n, unread, commissions, no_cost, low_keys: keysRunningOut(plans, counts).slice(0, 8) }, feed };
+  return { wait: { ...wait, leads: await leads.toCheck(), demos: await demos.toCheck(), shop_sales: await shopSales.count(), asks: await shopTeam.count(), kits: await kits.count(), dealers: await dealers.toCheck(), new_shops: (await db.prepare("SELECT COUNT(*) AS n FROM dealer_branches WHERE state IN ('submitted', 'review')").get()).n, checks: await checks.count(), backup: await backupState(), errors: (await db.prepare(`SELECT COUNT(*) AS n FROM problems WHERE ${problems.OPEN}`).get()).n, unread, commissions, no_cost, low_keys: keysRunningOut(plans, counts).slice(0, 8) }, feed };
 });
 
 route('GET', '/api/admin/overview', { role: 'admin' }, async ({ query }) => {
@@ -3545,6 +3550,49 @@ const demos = require('./src/demos')({ route, HttpError, bad, str, int, localNow
 
 // ---------------------------------------------------------------- admin: applicants
 // Everyone who waits for approval, with the step the office is at. Only an approval makes the account active, whatever the step.
+// The identity card of an agent. Only an admin can open it, and every opening is written down.
+async function keepCard(userId, c) {
+  await tx(async () => {
+    await db.prepare('INSERT INTO agent_ids (user_id, nic, nic_key) VALUES (?,?,?) ON CONFLICT (user_id) DO UPDATE SET nic = EXCLUDED.nic, nic_key = EXCLUDED.nic_key, ok = 0').run(userId, c.nic, c.key);
+    for (const side of ['front', 'back']) await db.prepare('INSERT INTO agent_id_photos (user_id, side, data) VALUES (?,?,?) ON CONFLICT (user_id, side) DO UPDATE SET data = EXCLUDED.data').run(userId, side, c[side]);
+  });
+}
+const cardAgent = async (id) => {
+  const a = await db.prepare("SELECT u.id, u.name, i.nic, i.ok FROM users u LEFT JOIN agent_ids i ON i.user_id = u.id WHERE u.id = ? AND u.role = 'agent'").get(Number(id));
+  if (!a) throw new HttpError(404, 'Agent not found');
+  return a;
+};
+const nicEnd = (nic) => (nic ? `Ends with ${nic.slice(-4)}` : 'None');
+// What the pages of the office show: the last 4 letters, and other agents with the same card.
+route('GET', '/api/admin/agents/:id/card', { role: 'admin' }, async ({ params }) => {
+  const a = await cardAgent(params.id);
+  const same = a.nic ? await db.prepare("SELECT u.name, u.agent_code, u.status FROM agent_ids i JOIN users u ON u.id = i.user_id WHERE i.nic_key = (SELECT nic_key FROM agent_ids WHERE user_id = ?) AND i.user_id <> ? ORDER BY u.id").all(a.id, a.id) : [];
+  return { has_id: Boolean(a.nic), nic_end: a.nic ? a.nic.slice(-4) : '', ok: a.ok === 1, same };
+});
+route('GET', '/api/admin/agents/:id/identity', { role: 'admin' }, async ({ params, log }) => {
+  const a = await cardAgent(params.id);
+  if (!a.nic) throw new HttpError(404, 'We do not have the NIC of this agent');
+  const photos = await db.prepare('SELECT side, data FROM agent_id_photos WHERE user_id = ?').all(a.id);
+  await log({ kind: 'users', what: `Opened the NIC of ${a.name}` });
+  return { $headers: { 'Cache-Control': 'no-store' }, nic: a.nic, ...Object.fromEntries(photos.map((x) => [x.side, x.data])) };
+});
+// The office adds or changes the card: for an agent from before we asked for it, or one a leader asked for.
+route('PUT', '/api/admin/agents/:id/identity', { role: 'admin', bodyLimit: 4 * 1024 * 1024 }, async ({ params, body, log }) => {
+  const c = readCard(body, bad, 'Please enter the NIC number: 12 digits, or 9 digits and V');
+  const a = await cardAgent(params.id);
+  await keepCard(a.id, c);
+  await log({ kind: 'users', what: `${a.name}: NIC`, old: nicEnd(a.nic), now: nicEnd(c.nic) });
+  return { ok: true };
+});
+route('PUT', '/api/admin/agents/:id/card', { role: 'admin' }, async ({ params, body, log }) => {
+  const a = await cardAgent(params.id);
+  if (!a.nic) throw bad('We do not have the NIC of this agent');
+  const on = body.ok === true ? 1 : 0;
+  await db.prepare('UPDATE agent_ids SET ok = ? WHERE user_id = ?').run(on, a.id);
+  await log({ kind: 'users', what: `${a.name}: NIC checked`, old: a.ok ? 'Yes' : 'No', now: on ? 'Yes' : 'No' });
+  return { ok: true };
+});
+
 const STAGES = { new: 'New', contacted: 'Contacted', qualified: 'Qualified', registered: 'Registered', interviewed: 'Interviewed', recommended: 'Recommended' };
 route('GET', '/api/admin/applicants', { role: 'admin' }, async () => {
   const people = await db.prepare(`SELECT u.*, p.name leader, p.agent_code leader_code, p.level leader_level, p.status leader_status FROM users u LEFT JOIN users p ON p.id = u.parent_id
@@ -4435,6 +4483,23 @@ route('GET', '/api/admin/policies', { role: 'admin' }, async () => {
     db.prepare('SELECT COUNT(*) AS n FROM orders WHERE policy_id IS NULL AND agent_id IS NOT NULL').get(),
   ]);
   return { now, before: old.n, versions: rows.map(({ rules, ...x }) => ({ ...x, ...JSON.parse(rules) })) };
+});
+
+// Websites we made for customers, with their links: shown on the page customers open from an agent's link (at most 12).
+route('PUT', '/api/admin/works', { role: 'admin' }, async ({ body, log }) => {
+  if (!Array.isArray(body.works) || body.works.length > 12) throw bad('You can show at most 12 websites');
+  const list = body.works.map((w) => {
+    const name = str(w && w.name, { min: 2, max: 60, name: 'Name of the website' });
+    let url = null;
+    try { url = new URL(/^https?:\/\//i.test(w.url) ? w.url : `https://${w.url}`); } catch { /* not a link */ }
+    if (!url || !['http:', 'https:'].includes(url.protocol) || !/\.[a-z]{2,}$/i.test(url.hostname) || url.username || url.href.length > 300) throw bad(`Check the link of ${name}`);
+    const photo = String(w.photo || '');
+    if (photo && (photo.length > 400 || !/^(https:\/\/|\/uploads\/)[^\s"'<>]+$/.test(photo))) throw bad(`Add the photo of ${name} again`);
+    return { name, url: url.href, photo };
+  });
+  await db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run('works', JSON.stringify(list));
+  await log({ kind: 'settings', what: 'Changed the websites we made', now: list.map((w) => w.name).join(', ') || 'None' });
+  return { works: list };
 });
 
 // The questions customers are asked at the checkout (at most 6, each with at most 8 answers to tap).

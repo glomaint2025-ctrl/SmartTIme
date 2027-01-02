@@ -60,8 +60,8 @@
           <label class="field"><span>District</span><select class="select" name="district" required><option value="">Choose district</option></select></label>
           <label class="field" id="cityBox"><span>City / town</span><input class="input" name="city" autocomplete="address-level2" maxlength="60"></label>
         </div>
-        <fieldset class="part" id="idPart" hidden disabled><legend>Identity card of the owner</legend>
-          <p class="hint" style="margin:0" id="idHint">We use this only to check who owns the shop. Only our office can see it.</p>
+        <fieldset class="part" id="idPart"><legend id="idTitle">Your identity card</legend>
+          <p class="hint" style="margin:0" id="idHint">We use this only to check who you are. Only our office can see it.</p>
           <label class="field"><span>NIC number</span><input class="input" name="nic" maxlength="16" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="200012345678" required></label>
           <div class="id-sides">
             <label class="slip-drop" data-side="front"><input type="file" accept="image/*" hidden><span><b>Front of the NIC</b><span class="small muted" role="status">Take or choose a photo</span></span></label>
@@ -137,7 +137,8 @@
     $('#lead').textContent = shop ? 'Sell our products in your shop and earn commission. Joining is free. We check every shop first.' : 'Become an agent and earn commission on every delivered order. The store reviews your application before you can sign in.';
     $('#shopPart').hidden = $('#shopPart').disabled = !shop;
     $('#rolePart').hidden = $('#rolePart').disabled = shop;
-    $('#idPart').hidden = $('#idPart').disabled = !shop;
+    $('#idTitle').textContent = shop ? 'Identity card of the owner' : 'Your identity card';
+    if (!hasId) $('#idHint').textContent = shop ? 'We use this only to check who owns the shop. Only our office can see it.' : 'We use this only to check who you are. Only our office can see it.';
     $('#cityBox').hidden = form.elements.city.disabled = shop; // a shop has its address and district
     $('#placeRow').classList.toggle('grid-2', !shop);
     $('#work').hidden = shop;
@@ -275,14 +276,20 @@
     sendBtn.textContent = left > 0 ? `Wait ${left}s` : sentTo ? 'Send again' : 'Send code';
     if (left > 0) timer = setTimeout(wait, 1000, left - 1);
   };
+  let checking = false;
   const verifyNow = async () => {
+    if (checking || verifiedTo) return;
     const val = code.value.replace(/\D/g, '');
     if (!sentTo || val.length < 6) { fail($('#codeErr'), { message: 'Enter the 6-digit code from the SMS' }); code.focus(); return; }
     $('#codeErr').hidden = true;
     TN.setBusy(verifyBtn, true, 'Checking...');
+    checking = true;
+    const asked = sentTo;
     try {
       await TN.api('/api/auth/phone-code/verify', { method: 'POST', body: { phone: form.elements.phone.value, code: val } });
+      if (sentTo !== asked) return; // they changed the number meanwhile
       verifiedTo = sentTo;
+      stopReading();
       code.readOnly = true;
       verifyBtn.hidden = true;
       codeOk.hidden = false;
@@ -290,39 +297,27 @@
     } catch (ex) {
       verifiedTo = '';
       fail($('#codeErr'), ex);
-    }
-    TN.setBusy(verifyBtn, false);
+      code.select();
+    } finally { checking = false; TN.setBusy(verifyBtn, false); }
   };
   verifyBtn.onclick = verifyNow;
-  code.addEventListener('input', () => {
-    if (verifiedTo) return;
-    if (code.value.replace(/\D/g, '').length === 6) verifyNow();
-  });
-  sendBtn.onclick = async () => {
-    $('#codeErr').hidden = true;
-    const to = digits();
-    if (!form.elements.phone.reportValidity()) return;
-    TN.setBusy(sendBtn, true, 'Sending...');
-    let r = null;
-    try { r = await TN.api('/api/auth/phone-code', { method: 'POST', body: { phone: form.elements.phone.value, robot: robot.token() } }); }
-    catch (ex) { fail($('#codeErr'), ex); }
-    robot.reset();
-    TN.setBusy(sendBtn, false);
-    if (!r) return;
-    sentTo = to;
-    verifiedTo = '';
-    code.readOnly = false;
-    verifyBtn.hidden = false;
-    codeOk.hidden = true;
-    $('#codeText').textContent = `We sent a 6-digit code to ${r.phone}. It works for 10 minutes.`;
-    $('#codeBox').hidden = false;
-    code.value = '';
-    code.focus();
-    wait(30);
+  // Android phones can read the code from the SMS (they ask the owner first). iPhones offer it above the keyboard. Both end in the check.
+  let reading = null;
+  const stopReading = () => { if (reading) reading.abort(); reading = null; };
+  const readSms = async () => {
+    stopReading();
+    if (!('OTPCredential' in window)) return;
+    const me = reading = new AbortController();
+    try {
+      const got = await navigator.credentials.get({ otp: { transport: ['sms'] }, signal: me.signal });
+      if (!got || !got.code || me !== reading) return;
+      code.value = got.code;
+      if (sentTo) verifyNow();
+    } catch { /* they said no, or it is not possible here: they type the code */ }
   };
-  // Another number needs its own code.
-  form.elements.phone.addEventListener('input', () => {
-    if (!sentTo || digits() === sentTo) return;
+  // Back to the start of the phone check.
+  const newCode = () => {
+    stopReading();
     sentTo = '';
     verifiedTo = '';
     code.value = '';
@@ -332,6 +327,38 @@
     sendBtn.hidden = !needCode;
     $('#codeBox').hidden = $('#codeErr').hidden = true;
     wait(0);
+  };
+  code.addEventListener('input', () => {
+    if (verifiedTo) return;
+    if (code.value.replace(/\D/g, '').length === 6) verifyNow();
+  });
+  sendBtn.onclick = async () => {
+    $('#codeErr').hidden = true;
+    const to = digits();
+    if (!form.elements.phone.reportValidity()) return;
+    code.value = '';
+    TN.setBusy(sendBtn, true, 'Sending...');
+    readSms();
+    let r = null;
+    try { r = await TN.api('/api/auth/phone-code', { method: 'POST', body: { phone: form.elements.phone.value, robot: robot.token() } }); }
+    catch (ex) { fail($('#codeErr'), ex); }
+    robot.reset();
+    TN.setBusy(sendBtn, false);
+    if (!r) { stopReading(); return; }
+    sentTo = to;
+    verifiedTo = '';
+    code.readOnly = false;
+    verifyBtn.hidden = false;
+    codeOk.hidden = true;
+    $('#codeText').textContent = `We sent a 6-digit code to ${r.phone}. It works for 10 minutes.`;
+    $('#codeBox').hidden = false;
+    if (code.value.replace(/\D/g, '').length === 6) verifyNow(); else code.focus(); // the phone can be faster than our answer
+    wait(30);
+  };
+  // Another number needs its own code.
+  form.elements.phone.addEventListener('input', () => {
+    if (!sentTo || digits() === sentTo) return;
+    newCode();
   });
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -346,22 +373,26 @@
     const btn = $('#submitBtn');
     TN.setBusy(btn, true, 'Submitting...');
     try {
+      const anyId = form.elements.nic.value.trim() || idPics.front || idPics.back;
+      if ((!hasId || anyId) && !(form.elements.nic.value.trim() && idPics.front && idPics.back)) {
+        $(!form.elements.nic.value.trim() ? '#idPart .input' : `[data-side="${idPics.front ? 'back' : 'front'}"]`).scrollIntoView({ block: 'center' });
+        throw new Error('Please add the NIC number and a photo of both sides');
+      }
+      const card = { id_front: idPics.front, id_back: idPics.back };
       if (isShop()) {
-        const anyId = form.elements.nic.value.trim() || idPics.front || idPics.back;
-        if ((!hasId || anyId) && !(form.elements.nic.value.trim() && idPics.front && idPics.back)) {
-          $(!form.elements.nic.value.trim() ? '#idPart .input' : `[data-side="${idPics.front ? 'back' : 'front'}"]`).scrollIntoView({ block: 'center' });
-          throw new Error('Please add the NIC number and a photo of both sides');
-        }
-        const data = { ...Object.fromEntries(new FormData(form)), id_front: idPics.front, id_back: idPics.back, own: form.elements.own.checked, spot, city: town, docs, agree: true };
+        const data = { ...Object.fromEntries(new FormData(form)), ...card, own: form.elements.own.checked, spot, city: town, docs, agree: true };
         if (!qCode) delete data.leader_code;
         const r = await TN.api(fixKey ? '/api/dealer-applications/fix' : '/api/dealer-applications', { method: 'POST', body: { ...data, ...(fixKey ? { fix: fixKey } : { request_key: requestKey, robot: needCode ? undefined : robot.token() }) } });
         $('#okText').textContent = `Your application ${r.application} is with us now. We check it and call you. Please keep this number.`;
-      } else await TN.api('/api/auth/register', { method: 'POST', body: { ...Object.fromEntries(new FormData(form)), work_districts: [...form.querySelectorAll('[data-work]:checked')].map((x) => x.value), agree: true, robot: needCode ? undefined : robot.token() } });
+      } else await TN.api('/api/auth/register', { method: 'POST', body: { ...Object.fromEntries(new FormData(form)), ...card, work_districts: [...form.querySelectorAll('[data-work]:checked')].map((x) => x.value), agree: true, robot: needCode ? undefined : robot.token() } });
       form.reset();
       form.hidden = true;
       $('#success').hidden = false;
       mark.done();
-    } catch (ex) { fail($('#err'), ex); if (!needCode) robot.reset(); }
+    } catch (ex) {
+      if (needCode && /^This code no longer works/.test(ex.message)) { newCode(); fail($('#codeErr'), ex); sendBtn.focus(); } else fail($('#err'), ex);
+      if (!needCode) robot.reset();
+    }
     TN.setBusy(btn, false);
   });
 })();
