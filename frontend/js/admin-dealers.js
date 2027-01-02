@@ -56,7 +56,7 @@
         }
         if (!list.some((x) => x.id === st.sel)) { st.sel = list[0].id; root.classList.remove('pl-open'); }
         $('#dlList').innerHTML = `<div class="pl-split"><div class="pl-list" role="group" aria-label="Shops">${list.map((x) => `<button type="button" class="pl-row" data-sel="${x.id}"><span class="w-ic">${icon('store', 'sm')}</span>
-            <span class="pl-row-t"><b>${esc(x.shop)}</b><small>${esc(x.city)}, ${esc(x.district)}</small>${x.state === 'active' && x.missing.length ? '<small class="ap-due">No active manager</small>' : ''}</span>${pill(x.state)}</button>`).join('')}</div><div class="pl-detail" id="dlDetail" tabindex="-1"></div></div>`;
+            <span class="pl-row-t"><b>${esc(x.shop)}</b><small>${TN.townOf(x.city, x.district)}</small>${x.state === 'active' && x.missing.length ? '<small class="ap-due">No active manager</small>' : ''}</span>${pill(x.state)}</button>`).join('')}</div><div class="pl-detail" id="dlDetail" tabindex="-1"></div></div>`;
         detail();
       }
 
@@ -101,7 +101,7 @@
           suspended: [['active', 'Switch on again', 'brand'], ['closed', 'Close', 'ghost']], rejected: [['review', 'Check it again', 'ghost']], closed: [] }[x.state];
         const lock = (s) => s === 'active' && x.missing.length;
         $('#dlDetail').innerHTML = `<button type="button" class="btn sm ghost pl-back" data-back>${icon('arrowLeft', 'sm')}All shops</button><div class="pl-body">
-          <div class="pl-top"><div><h2>${esc(x.shop)}</h2><p class="muted">${esc(x.city)}, ${esc(x.district)}</p></div>${pill(x.state)}</div>
+          <div class="pl-top"><div><h2>${esc(x.shop)}</h2><p class="muted">${TN.townOf(x.city, x.district)}</p></div>${pill(x.state)}</div>
           <p class="dl-nums">${x.active_at ? `<span>Dealer <b>${x.dealer}</b></span><span>Branch <b>${x.branch}</b></span><span>Shop code <b>${esc(x.shop_code)}</b></span>` : `<span>Application <b>${x.application}</b></span>`}</p>
           <div class="ap-reach"><a class="btn ghost" href="tel:${tel(x.owner_phone)}">${icon('phone', 'sm')}${esc(x.owner_phone)}</a><a class="btn ghost" href="https://wa.me/${esc(waPhone(x.owner_phone))}" target="_blank" rel="noopener">${icon('whatsapp', 'sm')}WhatsApp</a>
             ${x.spot ? `<a class="btn ghost" href="https://www.google.com/maps?q=${esc(x.spot)}" target="_blank" rel="noopener">${icon('pin', 'sm')}Open the map</a>` : ''}</div>
@@ -122,7 +122,7 @@
           ${ACT.length ? `<div class="dl-do"><h3>Next step</h3>${x.state === 'approved' && x.missing.length ? `<p class="muted">Before you can switch it on: ${esc(x.missing.join(', '))}.</p>` : x.state === 'approved' ? '<p class="muted">Everything is ready.</p>' : x.state === 'needs_info' ? '<p class="muted">The owner has a link to send the details.</p>' : ''}
             <div class="pl-actions">${ACT.map(([s, l, c]) => `<button type="button" class="btn ${lock(s) ? 'ghost' : c}" data-state="${s}"${lock(s) ? ' disabled' : ''}>${lock(s) ? icon('lock', 'sm') : ''}${l}</button>`).join('')}</div></div>` : ''}
           <div class="dl-do"><div class="dl-head"><h3>Branches</h3>${['approved', 'active'].includes(x.state) ? `<button type="button" class="btn sm ghost" data-branch>${icon('plus', 'sm')}Add a branch</button>` : ''}</div>
-            ${others.length ? `<div class="exec-att">${others.map((y) => `<a href="#dealers" data-open="${y.id}">${icon('store', 'sm')}<span class="lbl">${esc(y.city)}, ${esc(y.district)}</span>${pill(y.state)}</a>`).join('')}</div>` : '<p class="muted small" style="margin:0">This dealer has one shop.</p>'}</div>
+            ${others.length ? `<div class="exec-att">${others.map((y) => `<a href="#dealers" data-open="${y.id}">${icon('store', 'sm')}<span class="lbl">${TN.townOf(y.city, y.district)}</span>${pill(y.state)}</a>`).join('')}</div>` : '<p class="muted small" style="margin:0">This dealer has one shop.</p>'}</div>
           <h3 class="ap-h">Shop staff</h3><div id="dlStaff"><p class="muted small" style="margin:0">Loading</p></div>
           <h3 class="ap-h">History</h3><div id="dlHist"><div class="skel" style="height:60px;border-radius:12px"></div></div></div>`;
         if (!over) {
@@ -138,7 +138,7 @@
       }
       // What the owner left empty on the short form.
       function facts(x) {
-        const m = TN.modal({ title: 'Details of the shop', body: `<form id="dlFa" class="form-grid">${field('Type of shop', `<select class="select" name="kind">${data.kinds.map((k) => `<option${k === x.kind ? ' selected' : ''}>${esc(k)}</option>`).join('')}</select>`)}${field('Shop phone', `<input class="input" name="phone" type="tel" maxlength="20" value="${esc(x.phone)}" required>`)}${field('Opening hours', `<input class="input" name="hours" maxlength="120" value="${esc(x.hours)}" placeholder="Mon to Sat, 9.00 to 18.00">`)}${field('Business registration number', `<input class="input" name="reg_no" maxlength="40" value="${esc(x.reg_no)}">`)}<div class="form-error" hidden></div></form>`,
+        const m = TN.modal({ title: 'Details of the shop', body: `<form id="dlFa" class="form-grid">${field('Type of shop', `<select class="select" name="kind">${data.kinds.map((k) => `<option${k === x.kind ? ' selected' : ''}>${esc(k)}</option>`).join('')}</select>`)}${field('Shop phone', `<input class="input" name="phone" type="tel" maxlength="20" value="${esc(x.phone)}" required>`)}${field('City / town', `<input class="input" name="city" maxlength="60" value="${esc(x.city)}" required>`)}${field('Opening hours', `<input class="input" name="hours" maxlength="120" value="${esc(x.hours)}" placeholder="Mon to Sat, 9.00 to 18.00">`)}${field('Business registration number', `<input class="input" name="reg_no" maxlength="40" value="${esc(x.reg_no)}">`)}<div class="form-error" hidden></div></form>`,
           foot: '<button type="button" class="btn ghost" data-close>Cancel</button><button type="submit" form="dlFa" class="btn primary" id="dlFaOk">Save</button>' });
         $('#dlFa', m.el).addEventListener('submit', async (e) => {
           e.preventDefault();
@@ -294,7 +294,7 @@
           <div class="exec-map-body"><div id="dpShow"></div><div class="exec-map-stats">${stat('store', 't-blue', new Set(active.map((x) => x.dealer_id)).size, 'Active dealers')}${stat('grid', 't-teal', active.length, 'Active branches')}${stat('pin', 't-amber', `${by.size} / 25`, 'Districts')}</div></div>
           <div class="exec-legend">${LEVELS.map(([c, l]) => `<span><i class="${c}"></i>${l}</span>`).join('')}<span><i class="c-ask"></i>Only applications</span><span><i class="c-zero"></i>None</span></div></section>
         <div class="exec-col"><section class="exec-card"><div class="exec-card-head"><h3>Needs attention</h3></div>${todo.length ? `<div class="exec-att">${todo.map(([l, n, tab, c]) => `<a href="#dealers" data-tab="${tab}">${icon('store', 'sm')}<span class="lbl">${l}</span><span class="cnt ${c}">${n}</span></a>`).join('')}</div>` : `<div class="ov-empty" style="padding:20px 10px">${icon('check', 'lg')}<b>All caught up</b>No shop is waiting.</div>`}</section>
-          <section class="exec-card"><div class="exec-card-head"><h3>Newest shops</h3><a href="#dealers" data-tab="active" class="link-arrow">View all ${icon('arrowRight', 'sm')}</a></div>${shops.length ? `<div class="exec-att">${shops.slice(0, 5).map((x) => `<a href="#dealers" data-id="${x.id}">${icon('store', 'sm')}<span class="lbl">${esc(x.shop)}<small>${esc(x.city)}, ${esc(x.district)}</small></span>${pill(x.state)}</a>`).join('')}</div>` : `<div class="ov-empty">${icon('store', 'lg')}<b>No dealer shops yet</b>Shops join at ${esc(location.host)}/register</div>`}</section></div></div>`;
+          <section class="exec-card"><div class="exec-card-head"><h3>Newest shops</h3><a href="#dealers" data-tab="active" class="link-arrow">View all ${icon('arrowRight', 'sm')}</a></div>${shops.length ? `<div class="exec-att">${shops.slice(0, 5).map((x) => `<a href="#dealers" data-id="${x.id}">${icon('store', 'sm')}<span class="lbl">${esc(x.shop)}<small>${TN.townOf(x.city, x.district)}</small></span>${pill(x.state)}</a>`).join('')}</div>` : `<div class="ov-empty">${icon('store', 'lg')}<b>No dealer shops yet</b>Shops join at ${esc(location.host)}/register</div>`}</section></div></div>`;
       const as = (k) => {
         TN.store.set('dealerAs', k);
         $$('[data-as]', box).forEach((b) => { b.classList.toggle('on', b.dataset.as === k); b.setAttribute('aria-pressed', String(b.dataset.as === k)); });

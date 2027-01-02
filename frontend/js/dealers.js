@@ -29,7 +29,7 @@
       .map((x) => ({ ...x, km: km(x.spot) })).sort((a, b) => (a.km === b.km ? 0 : a.km - b.km));
     $('#count').textContent = rows.length === 1 ? '1 shop' : `${rows.length} shops`;
     list.innerHTML = rows.length ? `<div class="fd-list">${rows.map((x) => `<article class="card fd-shop"><div class="fd-top"><h2>${esc(x.shop)}</h2>${x.km < Infinity ? `<span class="badge">${x.km < 10 ? x.km.toFixed(1) : Math.round(x.km)} km</span>` : ''}</div>
-        <p class="fd-place">${icon('pin', 'sm')}<span>${esc(x.address)}<br><span>${esc(x.city)}</span>, <span>${esc(x.district)}</span></span></p>${x.hours ? `<p class="fd-place">${icon('clock', 'sm')}<span>${esc(x.hours)}</span></p>` : ''}
+        <p class="fd-place">${icon('pin', 'sm')}<span>${esc(x.address)}<br>${TN.townOf(x.city, x.district)}</span></p>${x.hours ? `<p class="fd-place">${icon('clock', 'sm')}<span>${esc(x.hours)}</span></p>` : ''}
         <ul class="fd-has" aria-label="Products">${x.services.map((s) => `<li>${esc(names.get(s))}</li>`).join('')}</ul>
         <div class="fd-acts"><button type="button" class="btn primary" data-book="${x.id}">${icon('calendar', 'sm')}<span>Book a demo</span></button><a class="btn ghost" href="tel:${esc(x.phone.replace(/[^\d+]/g, ''))}" aria-label="Call ${esc(x.shop)}">${icon('phoneCall', 'sm')}<span>Call</span></a><a class="btn ghost" target="_blank" rel="noopener" href="https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(x.spot || `${x.address}, ${x.city}, Sri Lanka`)}">${icon('pin', 'sm')}<span>Directions</span></a></div></article>`).join('')}</div>`
       : '<div class="card fd-none"><h3>No shop found</h3><p class="muted">Try another district or product.</p></div>';

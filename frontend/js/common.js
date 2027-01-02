@@ -748,6 +748,8 @@
   }
 
   // Sri Lanka's 25 districts (same list as backend/src/districts.js on the server).
+  // "Town, District". A shop that gave only its district shows it once.
+  const townOf = (city, district) => (city === district ? `<span>${esc(city)}</span>` : `<span>${esc(city)}</span>, <span>${esc(district)}</span>`);
   const DISTRICTS = ['Ampara', 'Anuradhapura', 'Badulla', 'Batticaloa', 'Colombo', 'Galle', 'Gampaha', 'Hambantota', 'Jaffna',
     'Kalutara', 'Kandy', 'Kegalle', 'Kilinochchi', 'Kurunegala', 'Mannar', 'Matale', 'Matara', 'Monaragala', 'Mullaitivu',
     'Nuwara Eliya', 'Polonnaruwa', 'Puttalam', 'Ratnapura', 'Trincomalee', 'Vavuniya'];
@@ -814,7 +816,7 @@
     icon, esc, $, $$, money, num, initials, fmtDate, timeAgo, store, debounce, api, toast, modal, confirmBox, setBusy, copyText,
     applyTheme, dashModal, applyPalette, getRef, captureRef, clearRef, refQuery, Buying, buyNow, loadSettings, payDays, payLater, payBadge, loadMe, loadProducts, loadCategories, inMyLanguage, media, productCards,
     skeletonCards, discountPct, stockNote, productUrl, mountStore, robot, agreeBox, orderLines, orderTotals, barChart, lastNDays,
-    statusPill, STATUS_LABEL, DISTRICTS, chatHtml, videoEmbed, maxQty, LEVEL_NAME, TYPE_LABEL, TYPE_ICON, rememberOrder, myOrders, resizeImage, readUpload, isPdf, isVideo, materialPic,
+    statusPill, STATUS_LABEL, DISTRICTS, townOf, chatHtml, videoEmbed, maxQty, LEVEL_NAME, TYPE_LABEL, TYPE_ICON, rememberOrder, myOrders, resizeImage, readUpload, isPdf, isVideo, materialPic,
     perMonth, planMonths, isLength, canBuy, ASK_PRICE, setupNote,
     settings: null, user: null, productMap: null, planMap: null,
     setCurrency(c) { CURRENCY = c || 'Rs.'; },

@@ -33,7 +33,11 @@
         <fieldset class="part" id="shopPart" hidden disabled><legend>The shop</legend>
           <label class="field"><span>Shop name</span><input class="input" name="shop" maxlength="80" autocomplete="organization" required></label>
           <label class="field"><span>Address of the shop</span><input class="input" name="address" maxlength="200" autocomplete="street-address" required></label>
-          <p class="hint" style="margin:0">Customers see the name, address and phone number when your shop is active. You can add another phone number for the shop below.</p>
+          <div class="spot"><button type="button" class="btn ghost" id="spotBtn">Use where I am now</button><span class="hint" id="spotText" role="status">Type the address, or press this when you are in the shop.</span></div>
+          <p class="hint" style="margin:0">Customers see the name, address and phone number when your shop is active.</p>
+          <label class="field"><span><span>Business registration number</span> <span class="muted" style="font-weight:400">(optional)</span></span><input class="input" name="reg_no" maxlength="40" autocomplete="off"></label>
+          <div class="field" id="docBox" hidden><span>Photos or papers of the shop</span>
+            <label class="slip-drop" id="docDrop"><input type="file" accept="image/*,application/pdf" id="docFile" multiple hidden><span><b>Add a file</b><span class="small muted" id="docText">Shop front or business registration. Up to 2 files.</span></span></label></div>
           <label class="check" id="ownBox" hidden><input type="checkbox" name="own"> <span>This is my own shop</span></label>
         </fieldset>
         <label class="field"><span id="nameLabel">Full name</span><input class="input" name="name" autocomplete="name" maxlength="80" required></label>
@@ -52,9 +56,9 @@
         </div>
         <div id="codeErr" class="form-error" role="alert" hidden></div>
         <label class="field"><span>Email</span><input class="input" name="email" type="email" autocomplete="email" maxlength="120" required><span class="hint" id="mailHint">Your temporary password comes here after approval.</span></label>
-        <div class="grid-2">
+        <div class="grid-2" id="placeRow">
           <label class="field"><span>District</span><select class="select" name="district" required><option value="">Choose district</option></select></label>
-          <label class="field"><span>City / town</span><input class="input" name="city" autocomplete="address-level2" maxlength="60"></label>
+          <label class="field" id="cityBox"><span>City / town</span><input class="input" name="city" autocomplete="address-level2" maxlength="60"></label>
         </div>
         <fieldset class="part" id="idPart" hidden disabled><legend>Identity card of the owner</legend>
           <p class="hint" style="margin:0" id="idHint">We use this only to check who owns the shop. Only our office can see it.</p>
@@ -64,18 +68,6 @@
             <label class="slip-drop" data-side="back"><input type="file" accept="image/*" hidden><span><b>Back of the NIC</b><span class="small muted" role="status">Take or choose a photo</span></span></label>
           </div>
         </fieldset>
-        <details class="work" id="morePart" hidden><summary><span>More about the shop</span> <span class="hint">(optional)</span></summary>
-          <fieldset class="part" id="moreSet" disabled>
-            <p class="hint" style="margin:0">You can leave all of this empty. We ask you when we call.</p>
-            <label class="field"><span>Type of shop</span><select class="select" name="kind"><option value="">Choose the type</option></select></label>
-            <label class="field"><span>Shop phone, if it is another number</span><input class="input" name="shop_phone" type="tel" maxlength="20" placeholder="07X XXX XXXX"></label>
-            <label class="field"><span>Opening hours</span><input class="input" name="hours" maxlength="120" autocomplete="off" placeholder="Mon to Sat, 9.00 to 18.00"></label>
-            <label class="field"><span>Business registration number</span><input class="input" name="reg_no" maxlength="40" autocomplete="off"></label>
-            <div class="field"><span>Place on the map</span>
-              <div class="spot"><button type="button" class="btn ghost" id="spotBtn">Use where I am now</button><span class="hint" id="spotText" role="status">Press this when you are in the shop.</span></div></div>
-            <div class="field"><span>Photos or papers of the shop</span>
-              <label class="slip-drop" id="docDrop"><input type="file" accept="image/*,application/pdf" id="docFile" multiple hidden><span><b>Add a file</b><span class="small muted" id="docText">Shop front or business registration. Up to 2 files.</span></span></label></div>
-          </fieldset></details>
         <details class="work" id="work"><summary><span>Other districts you work in</span> <span class="hint">(optional)</span></summary><div class="work-list" id="workList"></div></details>
         <fieldset class="roles" id="rolePart"><legend>How do you want to work with us?</legend>
           <label class="pick"><input type="radio" name="role" value="2" required><span><b>Team Leader</b><small>Sell, and build a small team of Sales Partners.</small></span></label>
@@ -128,15 +120,15 @@
   // Somebody joins as an agent or with a shop. Both use the same name, phone, email and district boxes.
   const qs = new URLSearchParams(location.search);
   const fixKey = qs.get('fix') || '';
+  const qCode = (qs.get('code') || '').trim().toUpperCase();
   const requestKey = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
   const isShop = () => form.elements.join.value === 'shop';
   const byAgent = TN.user && TN.user.role === 'agent';
-  let docs = []; let spot = ''; let shopForm = null; let hasId = false;
+  let docs = []; let spot = ''; let town = ''; let shopForm = null; let hasId = false;
   const idPics = {};
   const loadShop = async () => {
     if (shopForm) return shopForm;
     shopForm = await TN.api(`/api/dealer-applications/form${fixKey ? `?fix=${encodeURIComponent(fixKey)}` : ''}`);
-    form.elements.kind.innerHTML += shopForm.kinds.map((k) => `<option value="${esc(k)}">${esc(k)}</option>`).join('');
     return shopForm;
   };
   const syncJoin = () => {
@@ -145,18 +137,18 @@
     $('#lead').textContent = shop ? 'Sell our products in your shop and earn commission. Joining is free. We check every shop first.' : 'Become an agent and earn commission on every delivered order. The store reviews your application before you can sign in.';
     $('#shopPart').hidden = $('#shopPart').disabled = !shop;
     $('#rolePart').hidden = $('#rolePart').disabled = shop;
-    $('#idPart').hidden = $('#idPart').disabled = $('#morePart').hidden = $('#moreSet').disabled = !shop;
-    if (shop) $('#moreSet').append($('#leaderBox')); else $('#agree').before($('#leaderBox')); // the agent code is one of the optional things for a shop
+    $('#idPart').hidden = $('#idPart').disabled = !shop;
+    $('#cityBox').hidden = form.elements.city.disabled = shop; // a shop has its address and district
+    $('#placeRow').classList.toggle('grid-2', !shop);
     $('#work').hidden = shop;
     $('#nameLabel').textContent = shop ? "Owner's name" : 'Full name';
     $('#mailHint').textContent = shop ? 'We write to you here about your application.' : 'Your temporary password comes here after approval.';
-    form.elements.city.required = shop;
     if (shop) loadShop().catch((ex) => fail($('#err'), ex));
     syncLeaderUI();
   };
   const syncLeaderUI = () => {
     if (isShop()) {
-      $('#leaderBox').hidden = byAgent || Boolean(fixKey);
+      $('#leaderBox').hidden = byAgent || Boolean(fixKey) || !qCode; // only when they came with the link of an agent
       $('#leaderLabel').textContent = 'Agent code';
       leader.placeholder = 'e.g. ST-SP-001';
       if (!leader.value.trim()) $('#leaderHint').textContent = 'Did an agent tell you about us? Write their code here.';
@@ -182,7 +174,6 @@
     const r = form.querySelector(`input[name="role"][value="${qRole}"]`);
     if (r) r.checked = true;
   }
-  const qCode = (qp.get('code') || '').trim().toUpperCase();
   if (qCode) {
     if (!qRole) { const r = form.querySelector('input[name="role"][value="3"]'); if (r) r.checked = true; }
     leader.value = qCode;
@@ -197,13 +188,33 @@
     if (leader.value.trim() === c) $('#leaderHint').textContent = text;
   }, 400));
   $('#ownBox').hidden = !byAgent;
-  $('#spotBtn').onclick = () => {
-    const say = (t) => { $('#spotText').textContent = t; };
-    if (!navigator.geolocation) return say('Your browser cannot do this. You can leave it empty.');
-    say('Looking for your place...');
-    navigator.geolocation.getCurrentPosition((p) => { spot = `${p.coords.latitude.toFixed(5)},${p.coords.longitude.toFixed(5)}`; say('Place saved'); $('#spotBtn').textContent = 'Use a new place'; },
-      () => say('We could not get your place. You can leave it empty.'), { enableHighAccuracy: true, timeout: 15000 });
+  // The address of the place where they are now, from the phone and OpenStreetMap. They can correct it, or type it themselves.
+  const spotBtn = $('#spotBtn');
+  spotBtn.onclick = () => {
+    const say = (t) => { $('#spotText').textContent = t; TN.setBusy(spotBtn, false); };
+    if (!navigator.geolocation) return say('Your browser cannot do this. Please type the address.');
+    TN.setBusy(spotBtn, true, 'Looking...');
+    navigator.geolocation.getCurrentPosition(async ({ coords }) => {
+      const at = [coords.latitude.toFixed(5), coords.longitude.toFixed(5)];
+      try {
+        const res = await fetch(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=18&accept-language=en&lat=${at[0]}&lon=${at[1]}`, { signal: AbortSignal.timeout(12000) });
+        const a = (await res.json()).address || {};
+        if (a.country_code !== 'lk') throw new Error();
+        const city = a.city || a.town || a.village || a.suburb || a.hamlet || '';
+        const text = [...new Set([a.house_number, a.road, a.neighbourhood || a.suburb || a.village || a.hamlet, city])].filter(Boolean).join(', ');
+        if (!text) throw new Error();
+        const district = TN.DISTRICTS.find((d) => (a.state_district || a.county || '').startsWith(d));
+        form.elements.address.value = `${text} ${a.postcode || ''}`.trim().slice(0, 200);
+        if (district) form.elements.district.value = district;
+        spot = at.join(','); town = district ? city.slice(0, 60) : '';
+        say('Please check the address and add the number of the shop. Map: OpenStreetMap contributors.');
+      } catch { say('We could not find the address. Please type it.'); }
+    }, () => say('We could not get your place. Please type the address.'), { enableHighAccuracy: true, timeout: 15000 });
   };
+  // Another district, or an empty address: the place we found is not the place of the shop.
+  const forget = () => { spot = ''; town = ''; };
+  form.elements.district.addEventListener('change', forget);
+  form.elements.address.addEventListener('input', (e) => { if (!e.target.value.trim()) forget(); });
   const docFile = $('#docFile');
   docFile.addEventListener('change', async () => {
     const files = [...docFile.files].slice(0, 2);
@@ -236,13 +247,11 @@
   if (fixKey) {
     try {
       const { fix } = await loadShop();
-      for (const k of ['shop', 'kind', 'reg_no', 'address', 'shop_phone', 'hours', 'name', 'phone', 'email', 'district', 'city']) form.elements[k].value = fix[k];
+      for (const k of ['shop', 'reg_no', 'address', 'name', 'phone', 'email', 'district']) form.elements[k].value = fix[k];
       for (const k of ['name', 'phone', 'email']) form.elements[k].readOnly = true;
-      $('#morePart').open = true; // what we ask for can be in there
-      spot = fix.spot;
+      $('#docBox').hidden = false; // the office can ask for papers
       hasId = fix.has_id;
       if (hasId) { form.elements.nic.required = false; form.elements.nic.placeholder = ''; $('#idHint').textContent = 'We have the NIC already. Leave this empty, or add all three again to change it.'; }
-      if (spot) $('#spotText').textContent = 'Place saved';
       $('#joinAs').hidden = true;
       $('#joinAs').disabled = false;
       sendBtn.hidden = true;
@@ -343,7 +352,8 @@
           $(!form.elements.nic.value.trim() ? '#idPart .input' : `[data-side="${idPics.front ? 'back' : 'front'}"]`).scrollIntoView({ block: 'center' });
           throw new Error('Please add the NIC number and a photo of both sides');
         }
-        const data = { ...Object.fromEntries(new FormData(form)), id_front: idPics.front, id_back: idPics.back, own: form.elements.own.checked, spot, docs, agree: true };
+        const data = { ...Object.fromEntries(new FormData(form)), id_front: idPics.front, id_back: idPics.back, own: form.elements.own.checked, spot, city: town, docs, agree: true };
+        if (!qCode) delete data.leader_code;
         const r = await TN.api(fixKey ? '/api/dealer-applications/fix' : '/api/dealer-applications', { method: 'POST', body: { ...data, ...(fixKey ? { fix: fixKey } : { request_key: requestKey, robot: needCode ? undefined : robot.token() }) } });
         $('#okText').textContent = `Your application ${r.application} is with us now. We check it and call you. Please keep this number.`;
       } else await TN.api('/api/auth/register', { method: 'POST', body: { ...Object.fromEntries(new FormData(form)), work_districts: [...form.querySelectorAll('[data-work]:checked')].map((x) => x.value), agree: true, robot: needCode ? undefined : robot.token() } });

@@ -46,8 +46,8 @@ module.exports = ({ route, HttpError, bad, str, int, cleanDistrict, cleanEmail, 
 
   const shopLink = (c) => `${mail.siteUrl()}/?shop=${encodeURIComponent(c)}`;
 
-  // The details of a place, from the public form or the office. The public form is short: without a shop phone we use the phone of the owner,
-  // and without products the shop starts with what it had (have.services) or all of them. The office chooses them in the checklist.
+  // The details of a place, from the public form or the office. The public form is short: what it does not send stays as it was (have),
+  // or is the phone of the owner, the name of the district and all products. The office can change them.
   async function place(body, have = null) {
     const district = cleanDistrict(body.district);
     if (!district) throw bad('Please choose the district of the shop');
@@ -65,10 +65,13 @@ module.exports = ({ route, HttpError, bad, str, int, cleanDistrict, cleanEmail, 
       if (!m || +m[1] < 5.7 || +m[1] > 10 || +m[2] < 79.3 || +m[2] > 82.1) throw bad('The place on the map is not in Sri Lanka');
       spot = `${(+m[1]).toFixed(5)},${(+m[2]).toFixed(5)}`;
     }
-    return { district, city: str(body.city, { min: 2, max: 60, name: 'City or town' }), address: str(body.address, { min: 5, max: 200, name: 'Address' }), phone, hours: str(body.hours, { max: 120, name: 'Opening hours' }), services: JSON.stringify(picked), spot };
+    const same = have && have.district === district ? have : {}; // the town and the place on the map belong to the old district
+    if (!body.spot) spot = same.spot || '';
+    const city = have ? str(body.city, { max: 60, name: 'City or town' }) || same.city || district : str(body.city, { min: 2, max: 60, name: 'City or town' });
+    return { district, city, address: str(body.address, { min: 5, max: 200, name: 'Address' }), phone, hours: str(body.hours || (have && have.hours), { max: 120, name: 'Opening hours' }), services: JSON.stringify(picked), spot };
   }
-  const shopOf = (body) => {
-    const kind = String(body.kind || 'Other');
+  const shopOf = (body, was = 'Other') => {
+    const kind = String(body.kind || was);
     if (!KINDS.includes(kind)) throw bad('Please choose the type of shop');
     return { shop: str(body.shop, { min: 2, max: 80, name: 'Shop name' }), kind, reg_no: str(body.reg_no, { max: 40, name: 'Business registration number' }) };
   };
@@ -171,10 +174,10 @@ module.exports = ({ route, HttpError, bad, str, int, cleanDistrict, cleanEmail, 
   route('POST', '/api/dealer-applications/fix', { bodyLimit: 7 * 1024 * 1024 }, async ({ body, log }) => {
     const h = hash(str(body.fix, { min: 20, max: 100, name: 'Link' }));
     const gone = () => new HttpError(404, 'This link does not work any more. Please contact the store.');
-    const now = await db.prepare("SELECT (SELECT COUNT(*) FROM id_photos p WHERE p.dealer_id = b.dealer_id)::int AS photos, b.services, d.owner_phone FROM dealer_branches b JOIN dealers d ON d.id = b.dealer_id WHERE b.fix_hash = ? AND b.state = 'needs_info'").get(h);
+    const now = await db.prepare("SELECT (SELECT COUNT(*) FROM id_photos p WHERE p.dealer_id = b.dealer_id)::int AS photos, b.services, b.district, b.city, b.spot, b.hours, b.phone, d.kind FROM dealer_branches b JOIN dealers d ON d.id = b.dealer_id WHERE b.fix_hash = ? AND b.state = 'needs_info'").get(h);
     if (!now) throw gone();
-    const s = shopOf(body);
-    const p = await place(body, { phone: now.owner_phone, services: list(now.services) });
+    const s = shopOf(body, now.kind);
+    const p = await place(body, { ...now, services: list(now.services) });
     const c = card(body, now.photos === 2);
     const docs = await files(body);
     const b = await tx(async () => {
@@ -321,7 +324,8 @@ module.exports = ({ route, HttpError, bad, str, int, cleanDistrict, cleanEmail, 
     const phone = str(body.phone, { min: 9, max: 20, name: 'Shop phone number' });
     if (normPhone(phone).length < 9) throw bad('Please enter a valid phone number for the shop');
     const want = { kind, phone, hours: str(body.hours, { max: 120, name: 'Opening hours' }), reg_no: str(body.reg_no, { max: 40, name: 'Business registration number' }) };
-    const LABEL = { kind: 'Type of shop', phone: 'Shop phone', hours: 'Opening hours', reg_no: 'Registration number' };
+    if (body.city !== undefined) want.city = str(body.city, { min: 2, max: 60, name: 'City or town' });
+    const LABEL = { city: 'City or town', kind: 'Type of shop', phone: 'Shop phone', hours: 'Opening hours', reg_no: 'Registration number' };
     const done = await tx(async () => {
       await db.prepare('SELECT id FROM dealer_branches WHERE id = ? FOR UPDATE').get(id);
       const b = await one(id);
@@ -329,7 +333,7 @@ module.exports = ({ route, HttpError, bad, str, int, cleanDistrict, cleanEmail, 
       const changes = Object.keys(want).filter((k) => want[k] !== b[k]).map((k) => [LABEL[k], b[k] || 'Empty', want[k] || 'Empty']);
       if (!changes.length) throw bad('Nothing is changed yet');
       await db.prepare('UPDATE dealers SET kind = ?, reg_no = ? WHERE id = ?').run(want.kind, want.reg_no, b.dealer_id);
-      await db.prepare('UPDATE dealer_branches SET phone = ?, hours = ? WHERE id = ?').run(want.phone, want.hours, id);
+      await db.prepare('UPDATE dealer_branches SET phone = ?, hours = ?, city = ? WHERE id = ?').run(want.phone, want.hours, want.city || b.city, id);
       for (const [label, old, now] of changes) await note(id, user.name, label, { old, now });
       return { b, changes };
     });
