@@ -87,7 +87,7 @@ function layout(store, title, bodyHtml) {
   return `<!doctype html><html><body style="margin:0;padding:0;background:#f3f4f6;font-family:Arial,Helvetica,sans-serif;color:#111827">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f3f4f6;padding:24px 12px"><tr><td align="center">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;background:#ffffff;border-radius:16px;overflow:hidden">
-<tr><td style="background:#0a1f3a;padding:18px 24px;color:#ffffff;font-size:20px;font-weight:bold"><a href="${siteUrl()}" style="color:#ffffff;text-decoration:none"><img src="${siteUrl()}/img/smarttime-email.png" width="150" height="35" alt="${esc(store)}" style="display:block;border:0;color:#ffffff"></a></td></tr>
+<tr><td style="background:#0a1f3a;padding:18px 24px;color:#ffffff;font-size:20px;font-weight:bold"><a href="${siteUrl()}" style="color:#ffffff;text-decoration:none"><img src="${siteUrl()}/img/smarttime-email.png?v=2" width="150" height="35" alt="${esc(store)}" style="display:block;border:0;color:#ffffff"></a></td></tr>
 <tr><td style="padding:24px">
 <h1 style="margin:0 0 14px;font-size:20px;line-height:1.3">${esc(title)}</h1>
 ${bodyHtml}

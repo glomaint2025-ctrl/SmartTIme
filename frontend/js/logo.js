@@ -1,34 +1,25 @@
-/* The SmartTime mark as separate pieces that fly together: a clock ring in ten parts, and two hands.
-   It puts itself together once when the page opens, always completely, and the hands open into the tick of the logo.
+/* The SmartTime mark as separate pieces that fly together: a white S in three parts and a gold T in two.
+   It puts itself together once when the page opens, always completely.
    After that it gives a small jump while someone types. It rests when off screen, and does not move for people who
    ask their device for less motion. */
 (function () {
   'use strict';
-  const RING = 10;
-  const FROM = -10, TO = 292; // degrees, clockwise from 3 o'clock; the tick passes through the opening
-  const point = (deg, r = 37.5) => [50 + r * Math.cos((deg * Math.PI) / 180), 50 + r * Math.sin((deg * Math.PI) / 180)];
-  const at = (deg) => point(deg).map((n) => n.toFixed(2)).join(' ');
-  const inBox = ([x, y]) => `${((x - 5) / 0.9).toFixed(2)}% ${((y - 5) / 0.9).toFixed(2)}%`; // the drawing is 90 wide and starts at 5
-  const PIECES = []; // in the order they fall into place
-  for (let i = 0; i < RING; i++) {
-    const step = (TO - FROM) / RING;
-    const a = FROM + i * step, b = a + step, mid = a + step / 2;
-    const [cx, cy] = point(mid);
-    const end = i === 0 ? a : i === RING - 1 ? b : null; // the two open ends are round
-    PIECES.push({
-      art: `<path d="M${at(a)}A37.5 37.5 0 0 1 ${at(i < RING - 1 ? b + 0.8 : b)}" fill="none" stroke="#fff" stroke-width="11"/>${end === null ? '' : `<circle cx="${point(end)[0]}" cy="${point(end)[1]}" r="5.5" fill="#fff"/>`}`,
-      origin: inBox([cx, cy]), x: (cx - 50) * 0.32, y: (cy - 50) * 0.32, turn: i % 2 ? 13 : -11, depth: i % 3 - 1,
-    });
-  }
-  const hand = (d) => `<path d="${d}" fill="none" stroke="#dca94f" stroke-width="12" stroke-linecap="round"/>`;
-  const ELBOW = inBox([48.5, 62.5]); // where the two hands meet
-  PIECES.push({ art: hand('M48.5 62.5L33 47'), origin: ELBOW, hand: true, small: 0.75, turn: 150 });
-  PIECES.push({ art: hand('M48.5 62.5L87 20'), origin: ELBOW, hand: true, small: 0.42, turn: -70 });
+  const BOX = '46 -93 1330 1330'; // a square around the drawing, which is wider than it is tall
+  const inBox = (x, y) => `${((x - 46) / 13.3).toFixed(2)}% ${((y + 93) / 13.3).toFixed(2)}%`;
+  const piece = (color, d, [x, y], more) => ({ art: `<path d="${d}" fill="${color}"/>`, origin: inBox(x, y), ...more });
+  const WHITE = '#fff', GOLD = '#e0ac4f';
+  const PIECES = [ // the S in three parts, then the T in two
+    piece(WHITE, 'M1101 57L990 212H525C405 212 320 290 320 390C320 465 375 521 450 521H690L640 684H395C240 684 131 563 131 410C131 214 296 57 490 57z', [400, 370], { x: -24, y: -20, turn: -14, depth: -1 }),
+    piece(WHITE, 'M166 769H605L546 954H46z', [325, 860], { x: -30, y: 22, turn: 12, depth: 1 }),
+    piece(WHITE, 'M1015 524C1085 535 1135 595 1135 680C1135 826 1006 948 871 954z', [1010, 740], { x: 30, y: 18, turn: 26, depth: 0 }),
+    piece(GOLD, 'M781 440H977L767 1088H565z', [770, 760], { x: 6, y: 42, turn: -10, depth: 1, top: true }),
+    piece(GOLD, 'M555 281H1150Q1165 281 1175 270L1190 257Q1198 250 1210 250H1375L1243 444H436z', [900, 350], { x: 34, y: -26, turn: 16, depth: 1, top: true }),
+  ];
 
   TN.logoBuild = function logoBuild(box) {
     const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
     box.setAttribute('aria-hidden', 'true');
-    box.innerHTML = `<div class="lb-turn">${PIECES.map((p) => `<svg viewBox="5 5 90 90" style="transform-origin:${p.origin}">${p.art}</svg>`).join('')}</div>`;
+    box.innerHTML = `<div class="lb-turn">${PIECES.map((p) => `<svg viewBox="${BOX}" style="transform-origin:${p.origin}">${p.art}</svg>`).join('')}</div>`;
     const turn = box.firstElementChild;
     const parts = [...turn.children].map((el, i) => ({ ...PIECES[i], el, at: still ? 1 : 0, speed: 0 }));
     let last = 0, kick = 0, spin = 0;
@@ -43,12 +34,8 @@
       for (const p of parts) {
         if (!still) { p.speed += ((1 - p.at) * 46 - p.speed * 8.5) * dt; p.at += p.speed * dt; }
         const out = 1 - p.at;
-        if (p.hand) {
-          p.el.style.transform = `translate3d(${1.7 * out}%, ${-13.9 * out}%, ${16 + kick * 30}px) rotate(${p.turn * out}deg) scale(${1 - (1 - p.small) * out})`;
-          continue;
-        }
         const away = out + kick * 0.22;
-        p.el.style.transform = `translate3d(${p.x * away}%, ${p.y * away}%, ${away * p.depth * 90}px) rotate(${p.turn * away}deg)`;
+        p.el.style.transform = `translate3d(${p.x * away}%, ${p.y * away}%, ${away * p.depth * 90 + (p.top ? 16 + kick * 30 : 0)}px) rotate(${p.turn * away}deg)`;
       }
     }
     draw(0);

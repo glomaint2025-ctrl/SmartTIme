@@ -233,8 +233,8 @@ p { margin: 0 0 1em; }
 /* SmartTime logo: a clock whose hands make a tick, plus the name. The light mark is for dark backgrounds. */
 :root { --logo-mark: url(/img/smarttime-mark.svg); }
 :root[data-theme="dark"], .dashboard-dark, .site-footer, .auth-side { --logo-mark: url(/img/smarttime-mark-light.svg); }
-.gn { display: inline-flex; align-items: center; gap: .4em; font: 700 24px/1 'Bricolage Grotesque', system-ui, sans-serif; letter-spacing: -.035em; white-space: nowrap; }
-.gn-mark { flex: none; width: 1.42em; height: 1.42em; background: var(--logo-mark) center / contain no-repeat; }
+.gn { display: inline-flex; align-items: center; gap: .32em; font: 700 24px/1 'Figtree', system-ui, sans-serif; letter-spacing: -.02em; white-space: nowrap; }
+.gn-mark { flex: none; width: 1.76em; height: 1.37em; background: var(--logo-mark) center / contain no-repeat; }
 .site-header .logo { gap: 0; }
 .nav-links { display: none; gap: 4px; margin-left: 18px; }
 .nav-links a { padding: 8px 14px; border-radius: 999px; font-weight: 600; font-size: 14.5px; color: var(--ink-2); }

@@ -4649,7 +4649,7 @@ const shareTags = () => `<meta property="og:site_name" content="SmartTime">
   <meta property="og:type" content="website">
   <meta property="og:title" content="SmartTime">
   <meta property="og:description" content="Your Network. Your Business. Your Future.">
-  <meta property="og:image" content="${mail.siteUrl()}/img/smarttime-share.png">
+  <meta property="og:image" content="${mail.siteUrl()}/img/smarttime-share.png?v=2">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
   <meta name="twitter:card" content="summary_large_image">
