@@ -11,6 +11,7 @@
 const { db } = require('./db');
 const ledger = require('./ledger');
 const subs = require('./subs');
+const { codeOf } = require('./shop-team');
 
 const PAID_DAY = 'substr(COALESCE(o.paid_at, o.created_at), 1, 10)';
 const REFUND_DAY = 'substr(r.created_at, 1, 10)';
@@ -33,7 +34,7 @@ async function build({ from, to, today, money, cost, cap }) {
   // The month table always needs the last 12 months, so everything from the earlier of the two days is read once.
   const start = from && from < `${months[0]}-01` ? from : from ? `${months[0]}-01` : '';
   const inside = (day) => (!from || day >= from) && (!to || day <= to);
-  const [orders, refunds, payouts, plans, agents, wallets, talks] = await Promise.all([
+  const [orders, refunds, payouts, plans, agents, wallets, talks, owners] = await Promise.all([
     db.prepare(`SELECT o.id, ${PAID_DAY} AS day, o.agent_id, o.customer_district, o.team, o.sub_id, o.subtotal, ${cost} AS cost, o.total_commission AS commission FROM orders o WHERE ${money} AND ${PAID_DAY} >= ?`).all(start),
     db.prepare(`SELECT r.id, r.order_id, ${REFUND_DAY} AS day, r.amount, r.commission, r.reason, r.ref, r.who, o.order_no, o.customer_name, o.agent_id, o.customer_district, o.team
       FROM refunds r JOIN orders o ON o.id = r.order_id WHERE ${money} AND ${REFUND_DAY} >= ? ORDER BY r.id DESC`).all(start),
@@ -42,6 +43,7 @@ async function build({ from, to, today, money, cost, cap }) {
     db.prepare("SELECT id, name, agent_code, level, district, status, parent_id FROM users WHERE role = 'agent'").all(),
     ledger.wallets(),
     db.prepare("SELECT user_id, substr(created_at, 1, 10) AS day, kind, COUNT(*) n FROM lead_events WHERE office = 0 AND kind IN ('call', 'whatsapp', 'demo', 'quotation') GROUP BY 1, 2, 3").all(),
+    db.prepare(`SELECT u.id, u.name, ${codeOf('u')} AS agent_code FROM users u WHERE u.role = 'dealer'`).all(), // owners of dealer shops: they get commission too, but are in no team
   ]);
   const ids = [...new Set([...orders.map((o) => o.id), ...refunds.map((r) => r.order_id)])];
   const [items, shares, backs] = await Promise.all([
@@ -52,6 +54,7 @@ async function build({ from, to, today, money, cost, cap }) {
   const itemsOf = new Map();
   for (const it of items) { if (!itemsOf.has(it.order_id)) itemsOf.set(it.order_id, []); itemsOf.get(it.order_id).push(it); }
   const agentOf = new Map(agents.map((a) => [a.id, a]));
+  const payeeOf = new Map([...owners, ...agents].map((a) => [a.id, a]));
 
   const total = { ...blank(), renewals: 0, renewal_sales: 0, paid_out: 0, no_cost: 0 };
   const byMonth = new Map(months.map((m) => [m, { month: m, ...blank(), renewals: 0, renewal_sales: 0, paid_out: 0 }]));
@@ -116,7 +119,7 @@ async function build({ from, to, today, money, cost, cap }) {
 
   // Commission of each agent: earned and paid in the period, and what waits now.
   const commission = new Map();
-  const who = (id) => { if (!commission.has(id)) { const a = agentOf.get(id) || {}; commission.set(id, { id, name: a.name || '', code: a.agent_code || '', earned: 0, paid: 0, pending: 0, soon: 0, available: 0, back: 0 }); } return commission.get(id); };
+  const who = (id) => { if (!commission.has(id)) { const a = payeeOf.get(id) || {}; commission.set(id, { id, name: a.name || '', code: a.agent_code || '', earned: 0, paid: 0, pending: 0, soon: 0, available: 0, back: 0 }); } return commission.get(id); };
   const dayOf = new Map(orders.map((o) => [o.id, o.day]));
   const refundDay = new Map(refunds.map((r) => [r.id, r.day]));
   for (const s of shares) if (inside(dayOf.get(s.order_id))) who(s.agent_id).earned += s.amount;
@@ -138,7 +141,7 @@ async function build({ from, to, today, money, cost, cap }) {
     x[late] += 1; now[late] += 1; x.monthly += month; now.monthly += month;
   }
   const bySales = (a, b) => b.sales - a.sales || b.refunds - a.refunds || String(a.name).localeCompare(String(b.name));
-  const name = (id) => (agentOf.get(id) || {}).name || '';
+  const name = (id) => (payeeOf.get(id) || {}).name || '';
   return {
     from, to, today, total: finish(total), plans_now: { ...now, monthly: Math.round(now.monthly) },
     months: [...byMonth.values()].map(finish),
@@ -149,7 +152,7 @@ async function build({ from, to, today, money, cost, cap }) {
     plans: [...planRows.values()].map((x) => ({ ...x, monthly: Math.round(x.monthly) })).sort((a, b) => b.monthly - a.monthly || a.name.localeCompare(b.name)),
     commission: [...commission.values()].sort((a, b) => b.earned - a.earned || a.name.localeCompare(b.name)),
     refunds: refunds.filter((r) => inside(r.day)).map((r) => ({ day: r.day, order_no: r.order_no, customer: r.customer_name, agent: name(r.agent_id), amount: r.amount, commission: r.commission, reason: r.reason, ref: r.ref, who: r.who })),
-    payouts: payouts.filter((p) => inside(p.day)).map((p) => ({ day: p.day, agent: name(p.agent_id), code: (agentOf.get(p.agent_id) || {}).agent_code || '', amount: p.amount, method: p.method, ref: p.ref, who: p.who })),
+    payouts: payouts.filter((p) => inside(p.day)).map((p) => ({ day: p.day, agent: name(p.agent_id), code: (payeeOf.get(p.agent_id) || {}).agent_code || '', amount: p.amount, method: p.method, ref: p.ref, who: p.who })),
   };
 }
 

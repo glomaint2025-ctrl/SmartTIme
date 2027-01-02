@@ -17,7 +17,10 @@ const dealerNo = (id) => `DL-${String(id).padStart(3, '0')}`;
 const list = (t) => { try { const x = JSON.parse(t); return Array.isArray(x) ? x : []; } catch { return []; } };
 const phoneKey = (p) => String(p || '').replace(/\D/g, '').slice(-9);
 
-module.exports = ({ route, HttpError, bad, str, num, getSettings, splitCommission, agentRow, syncLedger, policyNow, alertAdmins }) => {
+// What happened with the shop's part of an order.
+const money = (x) => (['cancelled', 'refunded'].includes(x.status) ? 'none' : x.status === 'awaiting_payment' ? 'unpaid' : x.state === 'hold' ? 'hold' : x.state === 'alone' ? 'alone' : !x.amount ? 'none' : x.ok ? 'approved' : 'pending');
+
+module.exports = ({ route, HttpError, bad, str, num, getSettings, splitCommission, agentRow, syncLedger, policyNow, alertAdmins, scope, ownerOnly, isDay }) => {
   const rule = (s) => ({ on: s.shop_split_on === '1', pct: s.shop_pct === undefined || s.shop_pct === '' ? 40 : Number(s.shop_pct) });
   const OWNER = `(SELECT u.id FROM users u WHERE u.id = d.owner_id AND u.status = 'active' AND u.role IN ('dealer', 'agent'))`;
   const branch = (id) => db.prepare(`SELECT b.id, b.state, b.manager_id, b.leader_id, d.name AS shop, b.city, ${OWNER} AS owner_id FROM dealer_branches b JOIN dealers d ON d.id = b.dealer_id WHERE b.id = ?`).get(id);
@@ -181,17 +184,52 @@ module.exports = ({ route, HttpError, bad, str, num, getSettings, splitCommissio
   // ---------- the shop ----------
   // Only its own orders and its own part. No phone number, and nothing about what the others get.
   route('GET', '/api/dealer/orders', { role: 'any' }, async ({ user }) => {
-    if (!['dealer', 'agent'].includes(user.role)) throw new HttpError(403, 'You do not have access to this');
+    const mine = await scope(user, 'orders');
     await syncLedger();
     const rows = await db.prepare(`SELECT o.id, o.order_no, o.customer_name AS customer, o.status, o.total - o.refunded AS total, o.created_at, k.kind, k.state, k.reason, d.name AS shop, b.city, a.name AS agent,
         (SELECT string_agg(i.product_name || CASE WHEN i.plan_name <> '' THEN ', ' || i.plan_name ELSE '' END, '; ' ORDER BY i.id) FROM order_items i WHERE i.order_id = o.id AND i.setup = 0) AS product,
         COALESCE(c.amount, 0) AS amount, COALESCE(c.ok, false) AS ok
       FROM dealers d JOIN dealer_branches b ON b.dealer_id = d.id JOIN shop_sales k ON k.branch_id = b.id JOIN orders o ON o.id = k.order_id LEFT JOIN users a ON a.id = o.agent_id
-        LEFT JOIN ${ledger.OC} c ON c.order_id = o.id AND c.agent_id = d.owner_id AND c.role = 'shop' WHERE d.owner_id = ? ORDER BY o.id DESC LIMIT 500`).all(user.id);
-    const money = (x) => (['cancelled', 'refunded'].includes(x.status) ? 'none' : x.status === 'awaiting_payment' ? 'unpaid' : x.state === 'hold' ? 'hold' : x.state === 'alone' ? 'alone' : !x.amount ? 'none' : x.ok ? 'approved' : 'pending');
+        LEFT JOIN ${ledger.OC} c ON c.order_id = o.id AND c.agent_id = d.owner_id AND c.role = 'shop' WHERE ${mine.where} ORDER BY o.id DESC LIMIT 500`).all(mine.arg);
     const orders = rows.map(({ state, ok, ...x }) => ({ ...x, money: money({ state, ok, ...x }), reason: state === 'alone' ? x.reason : '' }));
+    // A helper of the shop sees the orders of the branch, and nothing about the commission.
+    if (mine.staff) return { staff: true, orders: orders.map(({ money: m, amount, reason, ...x }) => x), sold: orders.filter((x) => PAID.includes(x.status)).length }; // eslint-disable-line no-unused-vars
     const sum = (k) => orders.filter((x) => x.money === k).reduce((t, x) => t + x.amount, 0);
     return { orders, sold: orders.filter((x) => PAID.includes(x.status)).length, hold: sum('hold'), pending: sum('pending'), approved: sum('approved') };
+  });
+
+  // ---------- reports ----------
+  // Every paid order of the shops in some days (by the day of the payment), each one once. Direct and assisted together are all of them.
+  // refund = what was given back up to now. amount = the shop's part that is left. No phone numbers and no bank details.
+  async function sales({ from, to, ownerId = 0, branchId = 0, productId = 0 }) {
+    const day = 'substr(COALESCE(o.paid_at, o.created_at), 1, 10)';
+    const and = [`o.status IN ('paid', 'in_progress', 'delivered', 'refunded')`]; const args = [];
+    for (const [on, sql] of [[from, `${day} >= ?`], [to, `${day} <= ?`], [ownerId, 'd.owner_id = ?'], [branchId, 'b.id = ?'], [productId, 'EXISTS (SELECT 1 FROM order_items i WHERE i.order_id = o.id AND i.product_id = ?)']]) if (on) { and.push(sql); args.push(on); }
+    const rows = await db.prepare(`SELECT o.order_no, ${day} AS day, o.status, o.total AS gross, o.refunded AS refund, o.customer_district AS district, k.kind, k.state, b.id AS branch_id, b.dealer_id, b.city, d.name AS shop, a.name AS agent, a.agent_code,
+        (SELECT string_agg(DISTINCT i.product_name, '; ') FROM order_items i WHERE i.order_id = o.id) AS product, COALESCE(c.amount, 0) AS amount, COALESCE(c.ok, false) AS ok
+      FROM shop_sales k JOIN orders o ON o.id = k.order_id JOIN dealer_branches b ON b.id = k.branch_id JOIN dealers d ON d.id = b.dealer_id LEFT JOIN users a ON a.id = o.agent_id
+        LEFT JOIN ${ledger.OC} c ON c.order_id = o.id AND c.role = 'shop' WHERE ${and.join(' AND ')} ORDER BY day DESC, o.id DESC`).all(...args);
+    return rows.map(({ ok, state, status, dealer_id, agent, ...x }) => ({ ...x, net: x.gross - x.refund, dealer: dealerNo(dealer_id), branch: branchNo(x.branch_id), seller: agent || x.shop, money: money({ ok, state, status, amount: x.amount }) }));
+  }
+  const sumUp = (rows) => { const t = { orders: rows.length, direct_n: 0, direct: 0, assisted_n: 0, assisted: 0, gross: 0, refund: 0, net: 0, commission: 0, hold: 0 }; for (const x of rows) { t[`${x.kind}_n`] += 1; t[x.kind] += x.gross; t.gross += x.gross; t.refund += x.refund; t.net += x.net; if (x.money === 'hold') t.hold += x.amount; else t.commission += x.amount; } return t; };
+  const days = (query) => { const [a, b] = ['from', 'to'].map((k) => (isDay(query.get(k)) ? query.get(k) : '')); return a && b && a > b ? { from: b, to: a } : { from: a, to: b }; };
+  // For Reports of the office: one line for each branch, and every order.
+  async function report(span) {
+    await syncLedger();
+    const rows = await sales(span);
+    return { shop_orders: rows, shops: [...Map.groupBy(rows, (x) => x.branch_id).values()].map((l) => ({ name: l[0].shop, city: l[0].city, dealer: l[0].dealer, branch: l[0].branch, ...sumUp(l) })).sort((a, b) => b.net - a.net || a.name.localeCompare(b.name)) };
+  }
+  // The same for the owner of a shop: only the own branches.
+  route('GET', '/api/dealer/report', { role: 'any' }, async ({ user, query }) => {
+    await ownerOnly(user);
+    const span = days(query); const branchId = Number(query.get('branch')) || 0; const productId = Number(query.get('product')) || 0;
+    await syncLedger();
+    const rows = await sales({ ...span, ownerId: user.id, branchId, productId });
+    const count = async (table, on, extra = '', args = []) => (await db.prepare(`SELECT COUNT(*) n FROM ${table} v JOIN dealer_branches b ON b.id = v.branch_id JOIN dealers d ON d.id = b.dealer_id WHERE d.owner_id = ? ${branchId ? 'AND b.id = ?' : ''} ${span.from ? `AND ${on} >= ?` : ''} ${span.to ? `AND ${on} <= ?` : ''} ${extra}`)
+      .get(user.id, ...(branchId ? [branchId] : []), ...(span.from ? [span.from] : []), ...(span.to ? [span.to] : []), ...args)).n;
+    const own = productId ? [' AND v.product_id = ?', [productId]] : ['', []];
+    const [visits, demos, shown] = await Promise.all([count('dealer_visits', 'substr(v.created_at, 1, 10)'), count('demos', 'substr(v.created_at, 1, 10)', ...own), count('demos', 'substr(v.at, 1, 10)', `AND v.state = 'done'${own[0]}`, own[1])]);
+    return { ...span, total: sumUp(rows), visits, demos, demos_done: shown, rows: rows.map(({ agent_code, branch_id, ...x }) => x) }; // eslint-disable-line no-unused-vars
   });
 
   // For the lists of the office: the shop of each order.
@@ -200,5 +238,5 @@ module.exports = ({ route, HttpError, bad, str, num, getSettings, splitCommissio
   // For the bell of the agent who sold it.
   const feed = async (userId, since) => (await db.prepare(`SELECT o.order_no AS "order", k.state, k.closed_at t FROM shop_sales k JOIN orders o ON o.id = k.order_id WHERE o.agent_id = ? AND k.kind = 'assisted' AND k.closed_at >= ? ORDER BY k.closed_at DESC LIMIT 20`).all(userId, since))
     .map((x) => ({ kind: x.state === 'shared' ? 'shop_shared' : 'shop_alone', order: x.order, t: x.t }));
-  return { find, share, direct, save, again, canSell, count, ofOrders, feed };
+  return { find, share, direct, save, again, canSell, count, ofOrders, feed, report };
 };

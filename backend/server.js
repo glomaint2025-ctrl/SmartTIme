@@ -16,6 +16,8 @@ const reports = require('./src/reports');
 const backup = require('./src/backup');
 const problems = require('./src/problems');
 const balance = require('./src/balance');
+const makeShopTeam = require('./src/shop-team');
+const { payee, codeOf: payeeCode, openAsks } = makeShopTeam;
 const testSite = require('./src/test-site');
 const mail = require('./src/mail');
 const sms = require('./src/sms');
@@ -1028,8 +1030,8 @@ route('POST', '/api/auth/logout', async ({ req, user, log }) => {
   return { $headers: { 'Set-Cookie': sessionCookie('', 0) }, ok: true };
 });
 
-// has_shop: an agent who also has a dealer shop opens it with the same sign-in.
-route('GET', '/api/auth/me', async ({ user }) => ({ user: user && user.role === 'agent' ? { ...publicUser(user), has_shop: await dealers.owns(user.id) } : publicUser(user) }));
+// has_shop: an agent who also has a dealer shop opens it with the same sign-in. shop_staff: the jobs of a helper of a shop (null for its owner).
+route('GET', '/api/auth/me', async ({ user }) => ({ user: user && user.role === 'agent' ? { ...publicUser(user), has_shop: await dealers.owns(user.id) } : user && user.role === 'dealer' ? { ...publicUser(user), shop_staff: await shopTeam.jobs(user) } : publicUser(user) }));
 
 // Accounts are created only by the admin (Admin -> Agents -> Add agent). There is no public sign-up.
 
@@ -1576,9 +1578,9 @@ route('DELETE', '/api/agent/team/:id', { role: 'agent' }, async ({ params, user,
 route('PUT', '/api/agent/profile', { role: 'agent' }, async () => {
   throw new HttpError(403, 'Only the store can change your details. Send them a message to ask for a change.');
 });
-// Agents can save their own payout bank details (confirming the account number twice).
+// Agents (and owners of dealer shops, shop-team.js) can save their own payout bank details (confirming the account number twice).
 // bank_checked is always cleared so the office still verifies it before paying.
-route('PUT', '/api/agent/bank', { role: 'agent' }, async ({ body, user, req, log }) => {
+async function saveBank({ body, user, req, log }) {
   const holder = str(body.holder, { min: 2, max: 80, name: 'Account holder name' });
   const bank = str(body.bank, { min: 2, max: 120, name: 'Bank and branch' });
   const account = str(body.account, { min: 5, max: 40, name: 'Account number' });
@@ -1590,7 +1592,8 @@ route('PUT', '/api/agent/bank', { role: 'agent' }, async ({ body, user, req, log
   await db.prepare("UPDATE users SET bank_details = ?, bank_checked = '' WHERE id = ?").run(details, user.id);
   if (details !== before) await bankChanged(req, user, log, `the bank details of ${user.name}`, before, details);
   return { ok: true, bank_details: details };
-});
+}
+route('PUT', '/api/agent/bank', { role: 'agent' }, saveBank);
 
 // ---------------------------------------------------------------- audit log helpers
 const ACCOUNT_STATUS = { pending: 'Waiting', active: 'Active', suspended: 'Suspended' };
@@ -1680,7 +1683,7 @@ route('GET', '/api/admin/notifications', { role: 'admin' }, async ({ user }) => 
   ].sort((a, b) => String(b.t).localeCompare(String(a.t))).slice(0, 40);
   const commissions = (await db.prepare(toApproveSql(await getSettings())).get()).n;
   const no_cost = (await db.prepare(heldSql(await getSettings())).get()).n;
-  return { wait: { ...wait, leads: await leads.toCheck(), demos: await demos.toCheck(), shop_sales: await shopSales.count(), dealers: await dealers.toCheck(), checks: await checks.count(), backup: await backupState(), errors: (await db.prepare(`SELECT COUNT(*) AS n FROM problems WHERE ${problems.OPEN}`).get()).n, unread, commissions, no_cost, low_keys: keysRunningOut(plans, counts).slice(0, 8) }, feed };
+  return { wait: { ...wait, leads: await leads.toCheck(), demos: await demos.toCheck(), shop_sales: await shopSales.count(), asks: await shopTeam.count(), dealers: await dealers.toCheck(), checks: await checks.count(), backup: await backupState(), errors: (await db.prepare(`SELECT COUNT(*) AS n FROM problems WHERE ${problems.OPEN}`).get()).n, unread, commissions, no_cost, low_keys: keysRunningOut(plans, counts).slice(0, 8) }, feed };
 });
 
 route('GET', '/api/admin/overview', { role: 'admin' }, async ({ query }) => {
@@ -1810,7 +1813,7 @@ route('GET', '/api/admin/reports', { role: 'admin' }, async ({ query }) => {
   await tx(() => startPlans());
   await syncLedger();
   const ts = await teamSettings();
-  return await reports.build({ from, to, today: localNow().slice(0, 10), money: MONEY, cost: COST, cap: { leaders: ts.l1, partners: ts.l1 * ts.l2 } });
+  return { ...await reports.build({ from, to, today: localNow().slice(0, 10), money: MONEY, cost: COST, cap: { leaders: ts.l1, partners: ts.l1 * ts.l2 } }), ...await shopSales.report({ from, to }) };
 });
 
 // ---------------------------------------------------------------- admin: products
@@ -3530,11 +3533,13 @@ const leads = require('./src/leads')({ route, HttpError, bad, str, int, cleanDis
 // ---------------------------------------------------------------- dealer shops (backend/src/dealers.js)
 const dealers = require('./src/dealers')({ route, HttpError, bad, str, int, cleanDistrict, cleanEmail: (v) => cleanEmail(v), localNow, normPhone, lkMobile, agreed, notRobot, throttle: checkRegistrationThrottle, clientIp,
   smsOn: () => sms.smsStatus().configured, checkPhoneCode, saveFile: saveImageOrPdf, getAgentByCode, mail, storeName,
-  parseCookies, cookieSecure: COOKIE_SECURE, hashPassword, endSessions, newPasswordLink, canSell: (id) => shopSales.canSell(id) });
+  parseCookies, cookieSecure: COOKIE_SECURE, hashPassword, endSessions, newPasswordLink, canSell: (id) => shopSales.canSell(id), scope: (u, job) => shopTeam.scope(u, job), isStaff: (id) => shopTeam.isStaff(id) });
+// The staff of a shop, and the wallet of its owner.
+const shopTeam = makeShopTeam({ route, HttpError, bad, str, int, localNow, clientIp, countTry: sec.countTry, cleanEmail: (v) => cleanEmail(v), mail, storeName, hashPassword, endSessions, newPasswordLink, getSettings, syncLedger, saveBank, mask: sec.mask, ledgerRows: LEDGER_ROWS, rupees: (n) => rupees(n), alertAdmins });
 // Orders that come through a shop, and the shop's part of the commission.
-const shopSales = require('./src/shop-sales')({ route, HttpError, bad, str, num, getSettings, splitCommission, agentRow, syncLedger, policyNow, alertAdmins });
+const shopSales = require('./src/shop-sales')({ route, HttpError, bad, str, num, getSettings, splitCommission, agentRow, syncLedger, policyNow, alertAdmins, scope: shopTeam.scope, ownerOnly: shopTeam.ownerOnly, isDay: (v) => isDay(v) });
 
-const demos = require('./src/demos')({ route, HttpError, bad, str, int, localNow, countTry: sec.countTry, clientIp, notRobot, mail, storeName });
+const demos = require('./src/demos')({ route, HttpError, bad, str, int, localNow, countTry: sec.countTry, clientIp, notRobot, mail, storeName, scope: shopTeam.scope });
 
 // ---------------------------------------------------------------- admin: applicants
 // Everyone who waits for approval, with the step the office is at. Only an approval makes the account active, whatever the step.
@@ -4006,16 +4011,17 @@ route('DELETE', '/api/admin/agents/:id/plans/:pid', { role: 'admin' }, async ({ 
 });
 
 // ---------------------------------------------------------------- admin: payouts
-// Finance sees what is needed to pay an agent: no phone, email, sales or prices.
+// Finance sees what is needed to pay an agent or the owner of a dealer shop: no phone, email, sales or prices. ask = the payout an owner asks for.
 route('GET', '/api/admin/payouts/agents', { role: 'admin', finance: true }, async () => {
-  const agents = await db.prepare("SELECT id, name, agent_code, district, status, level, parent_id, bank_details, bank_checked FROM users WHERE role = 'agent' ORDER BY id DESC").all();
-  const stats = await agentStatsMany(agents.map((a) => a.id));
-  return agents.map((a) => ({ ...a, stats: stats.get(a.id) }));
+  const agents = await db.prepare(`SELECT u.id, u.name, u.role, ${payeeCode('u')} AS agent_code, u.district, u.status, u.level, u.parent_id, u.bank_details, u.bank_checked, CASE WHEN u.role = 'dealer' THEN (SELECT string_agg(d.name, ', ' ORDER BY d.id) FROM dealers d WHERE d.owner_id = u.id) END AS shop FROM users u WHERE ${payee('u')} ORDER BY u.id DESC`).all();
+  const ids = agents.map((a) => a.id);
+  const [stats, asks] = [await agentStatsMany(ids), await openAsks(ids)];
+  return agents.map((a) => ({ ...a, stats: stats.get(a.id), ask: asks.get(a.id) || null }));
 });
 // Every agent's balance next to what the orders and payouts say (backend/src/balance.js).
 route('GET', '/api/admin/payouts/check', { role: 'admin', finance: true }, async () => ({ at: localNow(), ...await balance.check(syncLedger) }));
 route('GET', '/api/admin/payouts', { role: 'admin', finance: true }, async () =>
-  await db.prepare(`SELECT p.*, u.name AS agent_name, u.agent_code FROM payouts p JOIN users u ON u.id = p.agent_id ORDER BY p.id DESC LIMIT 500`).all());
+  await db.prepare(`SELECT p.*, u.name AS agent_name, ${payeeCode('u')} AS agent_code FROM payouts p JOIN users u ON u.id = p.agent_id ORDER BY p.id DESC LIMIT 500`).all());
 
 const isBank = (method) => /^bank/i.test(method);
 route('POST', '/api/admin/payouts', { role: 'admin', finance: true, bodyLimit: 6 * 1024 * 1024 }, async ({ body, user, req, log }) => {
@@ -4032,17 +4038,18 @@ route('POST', '/api/admin/payouts', { role: 'admin', finance: true, bodyLimit: 6
   // Only pay what is approved, so a typo cannot overpay.
   // Checked and saved in one transaction, so two payouts at the same moment cannot both pass.
   const out = await tx(async () => {
-    const a = await db.prepare("SELECT * FROM users WHERE id=? AND role='agent'").get(agentId);
+    const a = await db.prepare(`SELECT u.* FROM users u WHERE u.id=? AND ${payee('u')}`).get(agentId);
     if (!a) throw bad('Agent not found');
+    const shop = a.role === 'dealer';
     const { balance } = await agentStats(agentId);
     if (amount > balance) {
-      throw bad(balance > 0 ? `This agent's balance is ${await rupees(balance)}. You can pay at most that.`
-        : 'This agent has no balance to pay yet. Commission can be paid when it is approved, after the order is delivered.');
+      throw bad(balance > 0 ? `${shop ? "This shop's" : "This agent's"} balance is ${await rupees(balance)}. You can pay at most that.`
+        : `This ${shop ? 'shop' : 'agent'} has no balance to pay yet. Commission can be paid when it is approved, after the order is delivered.`);
     }
     if (amount < r.min) throw bad(`One payout is at least ${await rupees(r.min)} (Settings, Commission and payouts)`);
     if (isBank(method)) {
-      if (!a.bank_details) throw bad("Add the agent's bank details first (Agents, Edit)");
-      if (!a.bank_checked && body.bank_ok !== true) throw bad("Check the bank details with the agent, then tick the box");
+      if (!a.bank_details) throw bad(shop ? 'The owner of the shop has to add the bank details first, in their Wallet' : "Add the agent's bank details first (Agents, Edit)");
+      if (!a.bank_checked && body.bank_ok !== true) throw bad(`Check the bank details with the ${shop ? 'owner of the shop' : 'agent'}, then tick the box`);
       if (!ref) throw bad('Write the reference number of the bank transfer');
       if (await db.prepare('SELECT 1 FROM payouts WHERE lower(ref) = lower(?) AND undone_at IS NULL').get(ref)) throw bad('A payout with this reference number is already recorded');
       if (!a.bank_checked) await db.prepare(`UPDATE users SET bank_checked = ${NOW} WHERE id = ?`).run(agentId);
@@ -4050,6 +4057,7 @@ route('POST', '/api/admin/payouts', { role: 'admin', finance: true, bodyLimit: 6
     const info = await db.prepare('INSERT INTO payouts (agent_id, amount, method, ref, note, who, receipt) VALUES (?,?,?,?,?,?,?)').run(agentId, amount, method, ref, note, user.name, receipt);
     const id = Number(info.lastInsertRowid);
     await ledger.add({ agent_id: agentId, kind: 'payout', amount: -amount, payout_id: id, note, who: user.name });
+    await shopTeam.pay(agentId, amount, id, user.name);
     return { id };
   });
   const agentName = await nameOf('users', agentId);
@@ -4068,6 +4076,7 @@ route('POST', '/api/admin/payouts/:id/undo', { role: 'admin', finance: true }, a
     if (x.undone_at) throw bad('This payout is already undone');
     await db.prepare(`UPDATE payouts SET undone_at = ${NOW}, undone_note = ? WHERE id = ?`).run(why, x.id);
     await ledger.add({ agent_id: x.agent_id, kind: 'payout_back', amount: x.amount, payout_id: x.id, note: why, who: user.name });
+    await shopTeam.undone(x.id, why);
     return x;
   });
   await log({ kind: 'payouts', what: `Undid a payout to ${p.name}`, old: await rupees(p.amount), now: why, level: 'warn' });
@@ -4152,7 +4161,7 @@ route('POST', '/api/admin/costs', { role: 'admin' }, async ({ body, log }) => {
 route('GET', '/api/admin/ledger', { role: 'admin', finance: true }, async ({ query }) => {
   await syncLedger();
   const id = Number(query.get('agent')) || 0;
-  const rows = await db.prepare(`SELECT x.*, u.name AS agent_name, u.agent_code FROM (${LEDGER_ROWS} ${id ? 'WHERE l.agent_id = ?' : ''}) x JOIN users u ON u.id = x.agent_id
+  const rows = await db.prepare(`SELECT x.*, u.name AS agent_name, ${payeeCode('u')} AS agent_code FROM (${LEDGER_ROWS} ${id ? 'WHERE l.agent_id = ?' : ''}) x JOIN users u ON u.id = x.agent_id
     ORDER BY x.at DESC, x.id DESC LIMIT 2000`).all(...(id ? [id] : []));
   return { rows, limited: rows.length >= 2000 };
 });
@@ -4164,7 +4173,7 @@ route('POST', '/api/admin/agents/:id/settle', { role: 'admin', finance: true }, 
   const way = body.way === 'forgiven' ? 'Let go by the store' : 'Paid back by the agent';
   const note = str(body.note, { max: 200, name: 'Note' });
   await tx(async () => {
-    if (!await db.prepare("SELECT 1 FROM users WHERE id=? AND role='agent'").get(id)) throw new HttpError(404, 'Agent not found');
+    if (!await db.prepare(`SELECT 1 FROM users u WHERE u.id=? AND ${payee('u')}`).get(id)) throw new HttpError(404, 'Agent not found');
     const { balance } = await agentStats(id);
     if (balance >= 0) throw bad('This agent does not owe anything');
     if (amount > -balance) throw bad(`This agent owes ${await rupees(-balance)}. You can settle at most that.`);

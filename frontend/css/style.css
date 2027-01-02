@@ -2806,3 +2806,12 @@ a.ld-say.ds-new { color: inherit; text-decoration: none; font-weight: 600; backg
 .shop-rule { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 16px 18px; margin-bottom: 14px; } .shop-rule .grow { flex: 1 1 260px; min-width: 0; } .shop-rule p { margin: 4px 0 0; } .shop-warn { display: flex; gap: 8px; align-items: flex-start; margin: 0 0 10px; color: var(--bad); } .cr-two > :only-child { grid-column: 1 / -1; }
 .split-line span { display: inline-block; white-space: normal; overflow-wrap: anywhere; border-radius: 12px; } .split-line b { white-space: nowrap; }
 .agent-app .m-item .end .badge { white-space: normal; text-align: center; }
+
+/* dealer shop: wallet, reports and staff */
+@media (min-width: 720px) { .w-steps.w-six { grid-template-columns: repeat(3, 1fr); } } .w-main .btn { margin-top: 10px; } .w-main .btn:disabled { opacity: .55; }
+.ds-ask { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 14px; } .ds-ask .grow { flex: 1 1 240px; min-width: 0; overflow-wrap: anywhere; } .ds-ask p { margin: 4px 0 0; } .ds-gap { margin-top: 14px; }
+.ds-filter, .rp-picks { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr)); max-width: 860px; margin-bottom: 16px; } .ds-filter [hidden] { display: none; }
+.ds-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin: 4px 0 14px; } .ds-bar p { flex: 1 1 260px; margin: 0; max-width: 62ch; }
+.ds-jobs { display: grid; gap: 10px; margin: 0; padding: 0; border: 0; } .ds-jobs legend { margin-bottom: 8px; padding: 0; font-size: 13.5px; font-weight: 600; }
+.agent-app .ds-stats .k { min-width: 0; overflow-wrap: anywhere; }
+.pay-two { display: inline-grid; gap: 6px; }

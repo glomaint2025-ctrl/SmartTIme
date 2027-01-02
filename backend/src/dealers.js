@@ -27,7 +27,7 @@ const hash = (t) => crypto.createHash('sha256').update(String(t)).digest('hex');
 const list = (t) => { try { const x = JSON.parse(t); return Array.isArray(x) ? x : []; } catch { return []; } };
 const plain = (t) => String(t || '').toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, '');
 
-module.exports = ({ route, HttpError, bad, str, int, cleanDistrict, cleanEmail, localNow, normPhone, lkMobile, agreed, notRobot, throttle, clientIp, smsOn, checkPhoneCode, saveFile, getAgentByCode, mail, storeName, parseCookies, cookieSecure, hashPassword, endSessions, newPasswordLink, canSell }) => {
+module.exports = ({ route, HttpError, bad, str, int, cleanDistrict, cleanEmail, localNow, normPhone, lkMobile, agreed, notRobot, throttle, clientIp, smsOn, checkPhoneCode, saveFile, getAgentByCode, mail, storeName, parseCookies, cookieSecure, hashPassword, endSessions, newPasswordLink, canSell, scope, isStaff }) => {
   const note = (id, who, kind, o = {}) => db.prepare('INSERT INTO dealer_notes (branch_id, kind, old_value, new_value, note, who) VALUES (?,?,?,?,?,?)').run(id, kind, o.old || '', o.now || '', o.note || '', who);
   const services = () => db.prepare('SELECT id, name FROM products WHERE active = 1 ORDER BY name').all();
   const ROW = `SELECT b.*, d.name AS shop, d.kind, d.reg_no, d.owner_name, d.owner_phone, d.owner_email, d.owner_id,
@@ -324,7 +324,7 @@ module.exports = ({ route, HttpError, bad, str, int, cleanDistrict, cleanEmail, 
     if (!b.owner_id) {
       const other = await db.prepare('SELECT id, name, role, phone, agent_code, status FROM users WHERE lower(email) = lower(?)').get(email);
       if (other) {
-        if (!['agent', 'dealer'].includes(other.role) || other.status !== 'active') throw bad('This email belongs to another account. Use another email.');
+        if (!['agent', 'dealer'].includes(other.role) || other.status !== 'active' || await isStaff(other.id)) throw bad('This email belongs to another account. Use another email.');
         if (body.link !== true) return { taken: { name: other.name, phone: other.phone, role: other.role, code: other.agent_code || '' } };
         await db.prepare('UPDATE dealers SET owner_id = ? WHERE id = ? AND owner_id IS NULL').run(other.id, b.dealer_id);
         await note(b.id, user.name, 'Sign-in', { now: `The account of ${other.name}` });
@@ -369,13 +369,13 @@ module.exports = ({ route, HttpError, bad, str, int, cleanDistrict, cleanEmail, 
   // ---------- the owner's own page ----------
   const owns = async (userId) => !!(await db.prepare('SELECT 1 FROM dealers WHERE owner_id = ?').get(userId));
   route('GET', '/api/dealer/home', { role: 'any' }, async ({ user }) => {
-    if (!['dealer', 'agent'].includes(user.role)) throw new HttpError(403, 'You do not have access to this');
+    const s = await scope(user);
     const rows = await db.prepare(`SELECT b.id, b.dealer_id, b.state, b.reason, b.district, b.city, b.address, b.phone, b.hours, b.services, b.public_code, b.active_at, b.created_at, d.name AS shop, m.name AS manager, m.phone AS manager_phone,
         (SELECT COUNT(*) FROM dealer_visits v WHERE v.branch_id = b.id) AS visits, (SELECT COUNT(*) FROM dealer_visits v WHERE v.branch_id = b.id AND v.created_at >= ${sqlTime.daysAgo(6)}) AS visits_week,
         (SELECT COUNT(*) FROM demos v WHERE v.branch_id = b.id AND v.state = 'new') AS demos_new, (SELECT COUNT(*) FROM demos v WHERE v.branch_id = b.id AND v.state = 'booked') AS demos_booked
-      FROM dealers d JOIN dealer_branches b ON b.dealer_id = d.id LEFT JOIN users m ON m.id = b.manager_id AND m.status = 'active' WHERE d.owner_id = ? ORDER BY b.id`).all(user.id);
+      FROM dealers d JOIN dealer_branches b ON b.dealer_id = d.id LEFT JOIN users m ON m.id = b.manager_id AND m.status = 'active' WHERE ${s.where} ORDER BY b.id`).all(s.arg);
     // The code is shown only while it works, so nobody prints a QR that does not open.
-    return { shops: rows.map(({ public_code, services: s, ...b }) => ({ ...b, services: list(s), dealer: b.active_at ? code('DL-', b.dealer_id) : '', branch: b.active_at ? code('BR-', b.id) : '', application: code('DA-', b.id),
+    return { shops: rows.map(({ public_code, services: sells, ...b }) => ({ ...b, services: list(sells), dealer: b.active_at ? code('DL-', b.dealer_id) : '', branch: b.active_at ? code('BR-', b.id) : '', application: code('DA-', b.id),
       ...(b.state === 'active' ? { code: public_code, link: shopLink(public_code) } : {}) })) };
   });
 

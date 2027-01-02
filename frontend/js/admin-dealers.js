@@ -118,6 +118,7 @@
             <div class="pl-actions">${ACT.map(([s, l, c]) => `<button type="button" class="btn ${lock(s) ? 'ghost' : c}" data-state="${s}"${lock(s) ? ' disabled' : ''}>${lock(s) ? icon('lock', 'sm') : ''}${l}</button>`).join('')}</div></div>` : ''}
           <div class="dl-do"><div class="dl-head"><h3>Branches</h3>${['approved', 'active'].includes(x.state) ? `<button type="button" class="btn sm ghost" data-branch>${icon('plus', 'sm')}Add a branch</button>` : ''}</div>
             ${others.length ? `<div class="exec-att">${others.map((y) => `<a href="#dealers" data-open="${y.id}">${icon('store', 'sm')}<span class="lbl">${esc(y.city)}, ${esc(y.district)}</span>${pill(y.state)}</a>`).join('')}</div>` : '<p class="muted small" style="margin:0">This dealer has one shop.</p>'}</div>
+          <h3 class="ap-h">Shop staff</h3><div id="dlStaff"><p class="muted small" style="margin:0">Loading</p></div>
           <h3 class="ap-h">History</h3><div id="dlHist"><div class="skel" style="height:60px;border-radius:12px"></div></div></div>`;
         if (!over) {
           const man = $('#dlMan'); const lead = $('#dlLead');
@@ -126,8 +127,28 @@
           man.addEventListener('change', leads);
           leads();
         }
+        staff(x, () => me === turn);
         try { const rows = await api(`/api/admin/dealers/${x.id}/history`); if (me === turn && $('#dlHist')) $('#dlHist').innerHTML = historyHtml(rows); }
         catch (ex) { if (me === turn && $('#dlHist')) $('#dlHist').innerHTML = `<p class="form-error">${esc(ex.message)}</p>`; }
+      }
+      // The people who help in this shop. The owner adds them; the office can stop one.
+      let helpers = [];
+      async function staff(x, here) {
+        try { helpers = (await api(`/api/admin/dealers/${x.id}/staff`)).staff; } catch (ex) { if (here() && $('#dlStaff')) $('#dlStaff').innerHTML = `<p class="form-error">${esc(ex.message)}</p>`; return; }
+        if (!here() || !$('#dlStaff')) return;
+        $('#dlStaff').innerHTML = helpers.length ? `<div class="list-rows">${helpers.map((h) => `<div><div style="flex:1;min-width:0;overflow-wrap:anywhere"><b>${esc(h.name)}</b><div class="small muted">${[h.email, h.phone].filter(Boolean).map(esc).join(', ')}</div><div class="small muted">Sees ${h.jobs.join(' and ')}. No commission and no wallet.</div></div>
+            <div style="text-align:right"><span class="badge ${h.active ? 'ok' : ''}">${h.active ? 'Active' : h.office ? 'Stopped by the office' : 'Stopped by the owner'}</span><div style="margin-top:8px"><button type="button" class="btn sm ghost" data-helper="${h.id}">${h.active ? 'Stop' : 'Start again'}</button></div></div></div>`).join('')}</div>` : '<p class="muted small" style="margin:0">Nobody yet. The owner adds people on the shop page.</p>';
+      }
+      async function helper(id) {
+        const h = helpers.find((y) => y.id === id);
+        if (!h.active) { try { await api(`/api/admin/dealer-staff/${id}`, { method: 'POST', body: { active: true } }); toast('Started again'); } catch (ex) { toast(ex.message, 'error'); } return void detail(); }
+        const m = TN.modal({ title: `Stop ${h.name}`, body: `<form id="dlHp" class="form-grid"><p style="margin:0">They are signed out at once. Only the office can start them again.</p>${field('Reason', '<textarea class="textarea" name="reason" rows="3" maxlength="300" required></textarea>')}<div class="form-error" hidden></div></form>`,
+          foot: '<button type="button" class="btn ghost" data-close>Cancel</button><button type="submit" form="dlHp" class="btn danger" id="dlHpOk">Stop</button>' });
+        $('#dlHp', m.el).addEventListener('submit', async (e) => {
+          e.preventDefault();
+          const btn = $('#dlHpOk', m.el); const err = $('.form-error', m.el); err.hidden = true; TN.setBusy(btn, true, 'Saving');
+          try { await api(`/api/admin/dealer-staff/${id}`, { method: 'POST', body: { active: false, reason: e.target.reason.value } }); m.close(); toast('Stopped'); detail(); } catch (ex) { err.textContent = ex.message; err.hidden = false; TN.setBusy(btn, false); }
+        });
       }
       // Stay on the same shop, also when it is in another tab now.
       const load = async (id = st.sel) => {
@@ -194,6 +215,7 @@
         else if (b.dataset.open) { e.preventDefault(); show(Number(b.dataset.open)); } else if (b.dataset.branch !== undefined) addBranch();
         else if (b.dataset.newcode !== undefined) step('code');
         else if (b.dataset.login !== undefined) login();
+        else if (b.dataset.helper) helper(Number(b.dataset.helper));
         else if (b.dataset.qr) {
           const x = cur();
           if (b.dataset.qr === 'link') return void TN.copyText(x.link);

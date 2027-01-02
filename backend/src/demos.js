@@ -33,7 +33,7 @@ async function endForLead(id, who, now) {
   }
 }
 
-const make = ({ route, HttpError, bad, str, int, localNow, countTry, clientIp, notRobot, mail, storeName }) => {
+const make = ({ route, HttpError, bad, str, int, localNow, countTry, clientIp, notRobot, mail, storeName, scope }) => {
   const one = async (id) => { const m = await db.prepare(`${ALL} WHERE m.id = ?`).get(Number(id) || 0); if (!m) throw new HttpError(404, 'Demo not found'); return m; };
   const wishOf = (v) => {
     const at = String(v || '').replace('T', ' ');
@@ -135,15 +135,14 @@ const make = ({ route, HttpError, bad, str, int, localNow, countTry, clientIp, n
   });
 
   // ---------------------------------------------------------------- the shop
-  const shopUser = (user) => { if (!['dealer', 'agent'].includes(user.role)) throw new HttpError(403, 'You do not have access to this'); };
   route('GET', '/api/dealer/demos', { role: 'any' }, async ({ user }) => {
-    shopUser(user);
-    const rows = await db.prepare(`${ALL} WHERE d.owner_id = ? ORDER BY m.id DESC LIMIT 500`).all(user.id);
+    const s = await scope(user, 'demos');
+    const rows = await db.prepare(`${ALL} WHERE ${s.where} ORDER BY m.id DESC LIMIT 500`).all(s.arg);
     return { now: localNow(), demos: rows.map((m) => { const seen = ['accepted', 'booked', 'noshow', 'done'].includes(m.state); return { id: m.id, state: m.state, shop: m.shop, city: m.city, can: m.shop_state === 'active', product: m.product_name, business: m.business, person: m.person, district: m.district, phone: seen ? m.phone : '', wish: m.wish, at: m.at, note: m.note, result: m.result, next_step: m.next_step, reason: m.reason, created_at: m.created_at,
       agent: m.agent || '', agent_phone: m.agent_phone || '' }; }) };
   });
   route('POST', '/api/dealer/demos/:id', { role: 'any' }, async ({ params, body, user, log }) => {
-    shopUser(user);
+    const s = await scope(user, 'demos');
     const to = String(body.state || '');
     if (!Object.hasOwn(MOVES, to)) throw bad('Unknown action');
     const now = localNow();
@@ -154,7 +153,7 @@ const make = ({ route, HttpError, bad, str, int, localNow, countTry, clientIp, n
     const next = to === 'done' ? str(body.next_step, { max: 300, name: 'Next step' }) : '';
     const m = await tx(async () => {
       const x = await one(params.id);
-      if (x.shop_owner !== user.id) throw new HttpError(403, 'This demo is not for your shop');
+      if (!s.can(x)) throw new HttpError(403, 'This demo is not for your shop');
       if (x.shop_state !== 'active') throw new HttpError(409, 'Your shop is not active now. Please contact us.');
       if (!MOVES[to].includes(x.state)) throw new HttpError(409, `This demo is "${SAY[x.state]}" now. Open it again.`);
       if (to === 'done' && x.at.slice(0, 10) > now.slice(0, 10)) throw bad('The day of the demo is not here yet');

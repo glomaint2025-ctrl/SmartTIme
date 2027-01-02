@@ -54,6 +54,7 @@
     if (w.demos) todo.push({ icon: 'store', tone: 'warn', label: `${many(w.demos, 'demo', 'demos')} to check`, sub: 'The shop did not answer, said no, or is not active', href: '#leads' });
     if (w.checks) todo.push({ icon: 'briefcase', tone: 'warn', label: `Decide who gets the commission of ${many(w.checks, 'order', 'orders')}`, sub: 'Lead of another agent, or an own order', href: '#payouts', go: () => { payTab = 'check'; if (location.hash === '#payouts') shell.refresh(); else location.hash = 'payouts'; } });
     if (w.shop_sales) todo.push({ icon: 'store', tone: 'warn', label: `Decide the shop commission of ${many(w.shop_sales, 'order', 'orders')}`, sub: 'The order came through a dealer shop', href: '#payouts', go: () => { payTab = 'shop'; if (location.hash === '#payouts') shell.refresh(); else location.hash = 'payouts'; } });
+    if (w.asks) todo.push({ icon: 'wallet', tone: 'warn', label: `Pay ${many(w.asks, 'dealer shop', 'dealer shops')}`, sub: 'The owner asked for a payout', href: '#payouts', go: () => { payTab = 'pay'; if (location.hash === '#payouts') shell.refresh(); else location.hash = 'payouts'; } });
     if (w.no_cost) todo.push({ icon: 'alert', tone: 'warn', label: `Add your cost: commission of ${many(w.no_cost, 'order', 'orders')} waits`, sub: 'It cannot be approved without the cost', href: '#payouts' });
     if (w.commissions) todo.push({ icon: 'wallet', tone: 'ok', label: `Approve commission of ${many(w.commissions, 'order', 'orders')}`, sub: 'The time for refunds is over', href: '#payouts' });
     if (w.unread) todo.push({ icon: 'chat', tone: 'info', label: many(w.unread, 'unread message', 'unread messages'), sub: 'From your agents', href: '#messages' });
@@ -240,17 +241,7 @@
     draw();
     return { redraw: draw, active: () => defs.filter(isOn).length };
   }
-  // Save the rows shown as a CSV file (opens in Excel).
-  function downloadCsv(name, header, rows) {
-    // Text that starts like a formula (=, +, -, @) gets a ' in front, so Excel shows it and never runs it. Numbers stay numbers.
-    const cell = (v) => { let s = v == null ? '' : String(v); if (/^[=+\-@\t\r]/.test(s) && !/^[+-]?[\d ,.]+$/.test(s)) s = `'${s}`; return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
-    const text = '﻿' + [header, ...rows].map((r) => r.map(cell).join(',')).join('\r\n');
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(new Blob([text], { type: 'text/csv;charset=utf-8' }));
-    a.download = name;
-    document.body.appendChild(a); a.click(); a.remove();
-    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
-  }
+  const { downloadCsv } = TN;
   const limited = (comm, price, cost, known, pct) => (pct && known ? Math.max(0, Math.min(comm, Math.floor((price - cost) * pct / 100))) : comm);
   const commOf = (price, type, val) => Math.max(0, Math.min(price, Math.round(type === 'percent' ? price * (Number(val) || 0) / 100 : Number(val) || 0)));
 
@@ -2704,17 +2695,17 @@
     const [agentsList, rules] = await Promise.all([api('/api/admin/payouts/agents'), api('/api/admin/commissions')]);
     const opts = agentsList.filter((a) => a.status !== 'pending');
     if (!opts.length) { toast('No agents yet', 'error'); return; }
-    const sel = agentId || (opts.find((a) => a.stats.available > 0) || opts[0]).id;
+    const sel = agentId || (opts.find((a) => a.ask) || opts.find((a) => a.stats.available > 0) || opts[0]).id;
     const m = TN.modal({
       title: 'Record payout',
       body: `<div class="form-grid">
-        ${field('Agent', `<select class="select" id="pa">${opts.map((a) => `<option value="${a.id}" ${a.id === sel ? 'selected' : ''}>${esc(a.name)} (${esc(a.agent_code)}) - ${money(a.stats.available)}</option>`).join('')}</select>`)}
+        ${field('Agent or dealer shop', `<select class="select" id="pa">${opts.map((a) => `<option value="${a.id}" ${a.id === sel ? 'selected' : ''}>${esc(a.name)} (${esc(a.agent_code)}${a.shop ? `, ${esc(a.shop)}` : ''}) - ${money(a.stats.available)}</option>`).join('')}</select>`)}
         <div id="pbank"></div>
         <div class="grid-2">${field('Amount', '<input class="input" id="pamt" type="number" min="1" inputmode="numeric">', '<span id="pmax"></span>')}
           ${field('Method', '<select class="select" id="pm"><option>Bank transfer</option><option>Cash</option><option>Other</option></select>')}</div>
         <div id="pref">${field('Reference number', '<input class="input" id="pr" maxlength="60" autocomplete="off" placeholder="From the bank transfer">')}
-          ${field('Transfer receipt (photo or PDF)', '<input class="input" type="file" id="prcp" accept="image/*,application/pdf">', '(optional, the agent can view it in their wallet)')}</div>
-        ${field('Note', '<input class="input" id="pn" maxlength="200">', '(optional, the agent sees it)')}
+          ${field('Transfer receipt (photo or PDF)', '<input class="input" type="file" id="prcp" accept="image/*,application/pdf">', '(optional, they can view it in their wallet)')}</div>
+        ${field('Note', '<input class="input" id="pn" maxlength="200">', '(optional, they see it)')}
         <div id="perr2" class="form-error" hidden></div></div>`,
       foot: '<button class="btn ghost" data-close>Cancel</button><button class="btn primary" id="psave">Save payout</button>',
     });
@@ -2722,18 +2713,19 @@
     const agent = () => opts.find((x) => x.id === Number($('#pa', m.el).value));
     const fill = () => {
       const a = agent();
-      const w = a.stats;
+      const w = a.stats; const shop = a.role === 'dealer';
       const max = Math.max(0, rules.max ? Math.min(w.balance, rules.max) : w.balance);
       const say = (tone, ic, html) => `<div class="notice ${tone}" style="margin-bottom:10px">${icon(ic)}<div>${html}</div></div>`;
       $('#psave', m.el).disabled = !max;
       $('#pref', m.el).hidden = !bank();
-      $('#pbank', m.el).innerHTML = (w.balance < 0 ? say('warn', 'alert', `This agent owes ${money(-w.balance)} from refunded orders.`) : max ? '' : say('warn', 'alert', 'Nothing to pay yet. Commission can be paid when it is approved, after the order is delivered.'))
+      $('#pbank', m.el).innerHTML = (a.ask ? say('', 'wallet', `They asked for <b>${money(a.ask.amount)}</b> on ${TN.fmtDate(a.ask.created_at)}. Pay that amount, or decline the request first.`) : '') + (w.balance < 0 ? say('warn', 'alert', `${shop ? 'This shop' : 'This agent'} owes ${money(-w.balance)} from refunded orders.`) : max ? '' : say('warn', 'alert', 'Nothing to pay yet. Commission can be paid when it is approved, after the order is delivered.'))
         + (w.soon ? say('', 'calendar', `${money(w.soon)} is approved for the payout day ${esc(niceDay(w.soon_at))}. You can pay it earlier.`) : '')
         + (!bank() ? '' : a.bank_details ? `<div class="notice" style="white-space:pre-line">${icon('bank')}<div>${esc(a.bank_details)}</div></div>
-          ${a.bank_checked ? `<p class="small muted" style="margin:6px 0 0">Bank details checked on ${TN.fmtDate(a.bank_checked)}.</p>` : `<label class="check" style="margin-top:10px"><input type="checkbox" id="pok"><span>I checked these bank details with the agent</span></label>`}`
-          : say('warn', 'alert', `This agent has no bank details. ${finance ? 'Ask an admin to add them' : 'Add them in the agent\'s profile'} first.`));
+          ${a.bank_checked ? `<p class="small muted" style="margin:6px 0 0">Bank details checked on ${TN.fmtDate(a.bank_checked)}.</p>` : `<label class="check" style="margin-top:10px"><input type="checkbox" id="pok"><span>I checked these bank details with the ${shop ? 'owner of the shop' : 'agent'}</span></label>`}`
+          : shop ? say('warn', 'alert', 'The owner has not added bank details yet. They do it in their Wallet.') : say('warn', 'alert', `This agent has no bank details. ${finance ? 'Ask an admin to add them' : 'Add them in the agent\'s profile'} first.`));
       $('#pmax', m.el).textContent = max ? `(at most ${money(max)})` : '';
-      return Math.min(max, w.available > 0 ? w.available : max);
+      $('#pamt', m.el).readOnly = !!a.ask;
+      return a.ask ? a.ask.amount : Math.min(max, w.available > 0 ? w.available : max);
     };
     const start = () => { $('#pamt', m.el).value = fill() || ''; };
     $('#pa', m.el).addEventListener('change', start);
@@ -2784,7 +2776,7 @@
   // What a ledger line says: [text, icon, tone].
   const LINE = {
     earn: ['Commission, customer paid', 'clock', 'warn'], approve: ['Commission approved', 'check', 'ok'], reverse: ['Commission taken back', 'refresh', 'bad'],
-    payout: ['Paid to the agent', 'wallet', 'accent'], payout_back: ['Payout undone', 'refresh', 'bad'], settle: ['Owed money settled', 'check', 'ok'],
+    payout: ['Commission paid out', 'wallet', 'accent'], payout_back: ['Payout undone', 'refresh', 'bad'], settle: ['Owed money settled', 'check', 'ok'],
   };
   let payTab = 'pay';
   async function payouts(view) {
@@ -2794,7 +2786,7 @@
     const byIdP = new Map(agentsList.map((a) => [a.id, a]));
     const total = (f, l = agentsList) => l.reduce((t, a) => t + f(a.stats), 0);
     const bankRank = (a) => (a.bank_details ? (a.bank_checked ? 2 : 1) : 0);
-    const toPay = agentsList.filter((a) => a.stats.balance > 0).sort((a, b) => bankRank(b) - bankRank(a) || b.stats.available - a.stats.available || b.stats.balance - a.stats.balance);
+    const toPay = agentsList.filter((a) => a.stats.balance > 0).sort((a, b) => !!b.ask - !!a.ask || bankRank(b) - bankRank(a) || b.stats.available - a.stats.available || b.stats.balance - a.stats.balance);
     const owing = agentsList.filter((a) => a.stats.balance < 0).sort((a, b) => a.stats.balance - b.stats.balance);
     const ripe = (o) => o.status === 'delivered' && !o.held && !o.checking && o.due <= wait.today;
     const held = wait.orders.filter((o) => o.held);
@@ -2806,13 +2798,15 @@
     const methods = [...new Set(list.map((p) => p.method).filter(Boolean))].sort();
     const distsP = [...new Set(agentsList.map((a) => a.district).filter(Boolean))];
     const back = -total((w) => Math.min(0, w.balance));
-    const TABS = [['pay', 'Pay agents', toPay.length + owing.length], ['wait', 'Waiting', wait.orders.length], ['check', 'To review', reviews.open.length], ['shop', 'Shop sales', shops.open.length], ['cost', 'Missing costs', costs.length], ['hist', 'Payments', list.length], ['book', 'Ledger', book.rows.length], ['bal', 'Balance check', bal.problems.length || bal.agents.filter((a) => a.diff).length]].filter(([k]) => !finance || !['check', 'cost', 'shop'].includes(k));
+    const asks = agentsList.filter((a) => a.ask);
+    const TABS = [['pay', 'To pay', toPay.length + owing.length], ['wait', 'Waiting', wait.orders.length], ['check', 'To review', reviews.open.length], ['shop', 'Shop sales', shops.open.length], ['cost', 'Missing costs', costs.length], ['hist', 'Payments', list.length], ['book', 'Ledger', book.rows.length], ['bal', 'Balance check', bal.problems.length || bal.agents.filter((a) => a.diff).length]].filter(([k]) => !finance || !['check', 'cost', 'shop'].includes(k));
     view.innerHTML = `<div id="payWrap"><div class="stats">
         ${TN.statCard({ label: 'Ready to pay', value: money(total((w) => Math.max(0, w.available))), sub: back ? `${money(back)} to get back` : 'Approved and available', ic: 'wallet', hl: true })}
         ${TN.statCard({ label: 'Approved for later', value: money(total((w) => w.soon)), sub: wait.payday ? `Next payout day ${niceDay(wait.payday)}` : 'No fixed payout days', ic: 'calendar', tone: 'info' })}
         ${TN.statCard({ label: 'Pending', value: money(total((w) => w.pending)), sub: `${wait.orders.length} paid order${wait.orders.length === 1 ? '' : 's'}`, ic: 'clock', tone: 'warn' })}
         ${TN.statCard({ label: 'Paid so far', value: money(real.reduce((t, p) => t + p.amount, 0)), sub: `${real.length} payment${real.length === 1 ? '' : 's'}`, ic: 'check', tone: 'ok' })}
       </div>
+      ${asks.length ? `<div class="notice warn cost-note">${icon('wallet')}<div><b>${asks.length === 1 ? '1 dealer shop asks' : `${asks.length} dealer shops ask`} for a payout.</b> ${money(asks.reduce((t, a) => t + a.ask.amount, 0))} is reserved until you pay it or decline.</div><button type="button" class="btn sm primary" data-tab="pay">Look</button></div>` : ''}
       ${held.length && !finance ? `<div class="notice warn cost-note">${icon('alert')}<div><b>Commission of ${held.length} order${held.length === 1 ? '' : 's'} waits for your cost.</b> ${money(held.reduce((t, o) => t + o.amount, 0))} is not paid to agents until you add what the product costs you.</div><button type="button" class="btn sm primary" data-tab="cost">Add costs</button></div>` : ''}
       ${reviews.open.length ? `<div class="notice warn cost-note">${icon('briefcase')}<div><b>${reviews.open.length === 1 ? '1 order waits' : `${reviews.open.length} orders wait`} for your decision.</b> The customer is the lead of another agent, or the agent ordered with their own code. The commission waits until you decide.</div><button type="button" class="btn sm primary" data-tab="check">Review</button></div>` : ''}
       ${bal.ok ? '' : `<div class="notice warn cost-note">${icon('alert')}<div><b>Some balances are not right.</b> The ledger does not say the same as the orders and payouts. Look before you pay anyone.</div><button type="button" class="btn sm primary" data-tab="bal">Look</button></div>`}
@@ -2825,33 +2819,38 @@
     };
     const empty = (ic, title, text) => `<div class="empty card"><div class="ei">${icon(ic, 'lg')}</div><b>${title}</b>${text}</div>`;
     const roleBadge = (a) => {
+      if (a.role === 'dealer') return '<span class="badge" style="margin-left:6px;font-size:11px;padding:2px 7px">Dealer shop</span>';
       const lv = Number(a.level) || 1;
       const cls = lv === 1 ? 'brand' : lv === 2 ? 'info' : '';
       const label = LEVEL_NAME[lv] || 'Agent';
       return `<span class="badge ${cls}" style="margin-left:6px;font-size:11px;padding:2px 7px">${esc(label)}</span>`;
     };
-    const who = (a) => `<div style="display:flex;align-items:center;flex-wrap:wrap;gap:2px"><b>${esc(a.name)}</b>${roleBadge(a)}</div><div class="small muted">${esc(a.agent_code)}${a.district ? ` &middot; ${esc(a.district)}` : ''}</div>`;
+    const who = (a) => `<div style="display:flex;align-items:center;flex-wrap:wrap;gap:2px"><b>${esc(a.name)}</b>${roleBadge(a)}</div><div class="small muted">${esc(a.agent_code)}${a.shop ? ` &middot; ${esc(a.shop)}` : ''}${a.district ? ` &middot; ${esc(a.district)}` : ''}</div>`;
+    const lvOf = (a) => (a.role === 'dealer' ? 4 : Number(a.level) || 1);
     const ROLE = { shop: 'dealer shop', seller: 'seller', parent: 'direct leader', grandparent: 'top leader', helper: 'helped' };
     let payRole = 0;
     let shown = [];
     const draw = {
       pay() {
         const allPay = [...owing, ...toPay].filter((a) => agentOk(a.id));
-        const rows = payRole ? allPay.filter((a) => Number(a.level) === payRole) : allPay;
+        const rows = payRole ? allPay.filter((a) => lvOf(a) === payRole) : allPay;
         shown = rows;
         const roleChips = `<div class="chips" style="margin:0 0 12px">${[
           [0, 'All', allPay.length],
-          [1, 'Business Development Managers', allPay.filter((a) => Number(a.level) === 1).length],
-          [2, 'Team Leaders', allPay.filter((a) => Number(a.level) === 2).length],
-          [3, 'Sales Partners', allPay.filter((a) => Number(a.level) === 3).length],
+          [1, 'Business Development Managers', allPay.filter((a) => lvOf(a) === 1).length],
+          [2, 'Team Leaders', allPay.filter((a) => lvOf(a) === 2).length],
+          [3, 'Sales Partners', allPay.filter((a) => lvOf(a) === 3).length],
+          [4, 'Dealer shops', allPay.filter((a) => lvOf(a) === 4).length],
         ].map(([lv, label, n]) => `<button type="button" class="chip ${payRole === lv ? 'active' : ''}" data-prole="${lv}">${label} <span class="count">${n}</span></button>`).join('')}</div>`;
-        const act = (a) => (a.stats.balance < 0 ? `<button class="btn sm ghost" data-settle="${a.id}">Settle</button>` : `<button class="btn sm ${a.stats.available ? 'primary' : 'ghost'}" data-pay="${a.id}">${a.stats.available ? 'Pay' : 'Pay early'}</button>`);
+        const asked = (a) => (a.ask ? `<div style="margin-top:4px"><span class="badge warn">Asked for ${money(a.ask.amount)}</span></div>` : '');
+        const act = (a) => (a.ask ? `<div class="pay-two">${pay(a)}<button class="btn sm ghost" data-decline="${a.id}">Decline</button></div>` : pay(a));
+        const pay = (a) => (a.stats.balance < 0 ? `<button class="btn sm ghost" data-settle="${a.id}">Settle</button>` : `<button class="btn sm ${a.stats.available ? 'primary' : 'ghost'}" data-pay="${a.id}">${a.stats.available ? 'Pay' : 'Pay early'}</button>`);
         const bankTag = (a) => (!a.bank_details ? '<span class="badge bad">No bank details</span>' : a.bank_checked ? '<span class="badge ok">Checked</span>' : '<span class="badge warn">To check</span>');
         const soon = (a) => (a.stats.soon ? `${money(a.stats.soon)}<div class="small muted">${niceDay(a.stats.soon_at)}</div>` : '<span class="muted">-</span>');
-        return `${allPay.length ? roleChips : ''}${rows.length ? `<div class="table-wrap d-only"><table class="t"><thead><tr><th>Agent</th><th class="num">Ready to pay</th><th class="num">Approved for later</th><th class="num">Pending</th><th class="num">Paid so far</th><th>Bank details</th><th></th></tr></thead><tbody>
-            ${rows.map((a) => `<tr><td>${who(a)}</td><td class="num"><b style="${a.stats.available < 0 ? 'color:var(--bad)' : ''}">${a.stats.available < 0 ? `Owes ${money(-a.stats.available)}` : money(a.stats.available)}</b></td><td class="num">${soon(a)}</td>
+        return `${allPay.length ? roleChips : ''}${rows.length ? `<div class="table-wrap d-only"><table class="t"><thead><tr><th>Agent</th><th class="num">Ready to pay</th><th class="num">For later</th><th class="num">Pending</th><th class="num">Paid</th><th>Bank details</th><th></th></tr></thead><tbody>
+            ${rows.map((a) => `<tr><td>${who(a)}</td><td class="num"><b style="${a.stats.available < 0 ? 'color:var(--bad)' : ''}">${a.stats.available < 0 ? `Owes ${money(-a.stats.available)}` : money(a.stats.available)}</b>${asked(a)}</td><td class="num">${soon(a)}</td>
               <td class="num">${money(a.stats.pending)}</td><td class="num">${money(a.stats.paid)}</td><td>${bankTag(a)}</td><td class="num">${act(a)}</td></tr>`).join('')}</tbody></table></div>
-          <div class="m-list m-only">${rows.map((a) => `<div class="m-item"><div class="grow"><div style="display:flex;align-items:center;flex-wrap:wrap;gap:2px"><b>${esc(a.name)}</b>${roleBadge(a)}</div><small>${esc(a.agent_code)}${a.stats.soon ? ` &middot; ${money(a.stats.soon)} on ${niceDay(a.stats.soon_at)}` : ''}</small><div style="margin-top:6px">${bankTag(a)}</div></div>
+          <div class="m-list m-only">${rows.map((a) => `<div class="m-item"><div class="grow"><div style="display:flex;align-items:center;flex-wrap:wrap;gap:2px"><b>${esc(a.name)}</b>${roleBadge(a)}</div><small>${esc(a.agent_code)}${a.shop ? ` &middot; ${esc(a.shop)}` : ''}${a.stats.soon ? ` &middot; ${money(a.stats.soon)} on ${niceDay(a.stats.soon_at)}` : ''}</small><div style="margin-top:6px">${bankTag(a)}</div>${asked(a)}</div>
             <div class="end"><b class="tnum" style="${a.stats.available < 0 ? 'color:var(--bad)' : ''}">${a.stats.available < 0 ? `Owes ${money(-a.stats.available)}` : money(a.stats.available)}</b><div style="margin-top:8px">${act(a)}</div></div></div>`).join('')}</div>
           ${owing.length ? '<p class="small muted" style="margin:12px 2px 0">An agent owes money when an order was refunded after their commission was paid. Their next commission fills it up by itself.</p>' : ''}`
           : empty('wallet', 'Nobody to pay', (toPay.length || payRole) ? 'Try removing a filter.' : 'Approved commission shows here.')}`;
@@ -2961,7 +2960,7 @@
       },
     };
     const csv = {
-      pay: ['agents-to-pay', ['Agent', 'Code', 'District', 'Ready to pay', 'Approved for later', 'Payout day', 'Pending', 'Paid so far', 'Bank details'], (a) => [a.name, a.agent_code, a.district, a.stats.available, a.stats.soon, a.stats.soon_at, a.stats.pending, a.stats.paid, a.bank_details]],
+      pay: ['to-pay', ['Name', 'Code', 'Dealer shop', 'District', 'Asked for', 'Ready to pay', 'Approved for later', 'Payout day', 'Pending', 'Paid so far', 'Bank details'], (a) => [a.name, a.agent_code, a.shop || '', a.district, a.ask ? a.ask.amount : '', a.stats.available, a.stats.soon, a.stats.soon_at, a.stats.pending, a.stats.paid, a.bank_details]],
       wait: ['commission-waiting', ['Order', 'Customer', 'Paid', 'Delivered', 'Approved on', 'Commission', 'Who gets it'], (o) => [o.order_no, o.customer_name || '', o.paid_at, o.delivered_at, o.due, o.amount, o.split.map((x) => `${x.name} ${x.amount}`).join('; ')]],
       shop: ['shop-sales', ['Order', 'Products', 'Customer', 'Phone', 'Type', 'Agent', 'Agent code', 'Shop', 'Dealer', 'Branch', 'Commission', 'Shop part if shared'], (x) => [x.order_no, x.products, x.customer_name, x.phone, x.kind === 'direct' ? 'Direct' : 'Assisted', x.agent || '', x.agent_code || '', `${x.shop}, ${x.city}`, x.dealer, x.branch, x.now, (x.shared.find((y) => y.role === 'shop') || { amount: 0 }).amount]],
       check: ['commission-to-review', ['Order', 'Product', 'Customer', 'Phone', 'Sold by', 'Business', 'Lead of', 'Lead since', 'Follow-ups', 'Commission', 'Own order'], (x) => [x.order_no, x.product_name, x.customer_name, x.phone, x.seller, x.business || '', x.owner || '', x.lead_at || '', x.lead_id ? x.follows : '', x.seller_split.reduce((t, y) => t + y.amount, 0), x.own && `Same ${x.own === 'both' ? 'phone and email' : x.own}`]],
@@ -3020,6 +3019,13 @@
       if (hit('tab')) { payTab = hit('tab').dataset.tab; filters(); renderPay(); return; }
       if (e.target.closest('#balAgain')) { TN.setBusy($('#balAgain'), true); shell.refresh(); return; }
       if (e.target.closest('#pcsv')) { const [name, head, row] = csv[payTab]; downloadCsv(`${name}-${ymd(new Date())}.csv`, head, shown.map(row)); return; }
+      if (hit('decline')) {
+        const a = byIdP.get(Number(hit('decline').dataset.decline));
+        askForm({ title: `Decline the request of ${a.name}?`, ok: 'Decline', danger: true,
+          body: `<p style="margin:0">${money(a.ask.amount)} goes back to the wallet of the shop. The owner can ask again.</p>${field('Reason', '<input class="input" id="dcr" maxlength="300" placeholder="e.g. The bank details are not right">', '(the owner sees it)')}`,
+          save: async (el) => { await api(`/api/admin/payouts/asks/${a.ask.id}/decline`, { method: 'POST', body: { reason: $('#dcr', el).value } }); toast('Declined'); refreshBadges(); } });
+        return;
+      }
       if (hit('rule')) {
         const r = shops.rule;
         askForm({ title: 'Share of dealer shops', ok: 'Save',

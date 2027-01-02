@@ -824,4 +824,16 @@
     setCurrency(c) { CURRENCY = c || 'Rs.'; },
   };
   window.TN = TN;
+
+  // Save the rows shown as a CSV file (opens in Excel).
+  TN.downloadCsv = function (name, header, rows) {
+    // Text that starts like a formula (=, +, -, @) gets a ' in front, so Excel shows it and never runs it. Numbers stay numbers.
+    const cell = (v) => { let s = v == null ? '' : String(v); if (/^[=+\-@\t\r]/.test(s) && !/^[+-]?[\d ,.]+$/.test(s)) s = `'${s}`; return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
+    const text = '﻿' + [header, ...rows].map((r) => r.map(cell).join(',')).join('\r\n');
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([text], { type: 'text/csv;charset=utf-8' }));
+    a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  };
 })();

@@ -230,57 +230,7 @@
     view.querySelectorAll("[data-chat]").forEach((b) => { b.onclick = () => goChat(b.dataset.chat); });
   }
 
-  const SL_BANKS = [
-    'Bank of Ceylon (BOC)', "People's Bank", 'Commercial Bank', 'Hatton National Bank (HNB)', 'Sampath Bank',
-    'Seylan Bank', 'Nations Trust Bank (NTB)', 'National Development Bank (NDB)', 'DFCC Bank',
-    'National Savings Bank (NSB)', 'Pan Asia Bank', 'Union Bank', 'Amana Bank', 'Cargills Bank',
-    'Regional Development Bank (RDB)', 'Sanasa Development Bank (SDB)', 'HSBC', 'Standard Chartered Bank', 'Other',
-  ];
-
-  function openBankModal(onSaved) {
-    const lines = String(user.bank_details || '').split('\n');
-    const [savedBank = '', savedBranch = ''] = String(lines[1] || '').split(' - ');
-    const knownBank = SL_BANKS.includes(savedBank) ? savedBank : (savedBank ? 'Other' : '');
-    const m = TN.modal({
-      title: user.bank_details ? 'Update bank details' : 'Add bank details',
-      body: `<form class="form-grid" id="bkf">
-        <div class="notice" style="padding:10px 12px">${icon('shield', 'sm')}<div class="small">Type your account number twice to prevent mistakes. The office will verify it before your payout.</div></div>
-        <label class="field"><span>Account holder name</span><input class="input" name="holder" required minlength="2" maxlength="80" value="${esc(lines[0] || '')}" placeholder="e.g. K. A. Perera"></label>
-        <div class="grid-2">
-          <label class="field"><span>Bank</span><select class="select" name="bank_name" required><option value="">Choose bank</option>${SL_BANKS.map((b) => `<option value="${esc(b)}"${knownBank === b ? ' selected' : ''}>${esc(b)}</option>`).join('')}</select></label>
-          <label class="field"><span>Branch</span><input class="input" name="branch" required minlength="2" maxlength="60" value="${esc(savedBranch)}" placeholder="e.g. Colombo"></label>
-        </div>
-        <label class="field" id="bkOtherWrap" ${knownBank === 'Other' ? '' : 'hidden'}><span>Other bank name</span><input class="input" name="bank_other" maxlength="60" value="${esc(knownBank === 'Other' ? savedBank : '')}" placeholder="Type bank name"></label>
-        <label class="field"><span>Account number</span><input class="input" name="account" required minlength="5" maxlength="40" autocomplete="off" placeholder="Enter account number"></label>
-        <label class="field"><span>Confirm account number</span><input class="input" name="account_confirm" required minlength="5" maxlength="40" autocomplete="off" placeholder="Type account number again"></label>
-        <div class="form-error" id="bkerr" hidden></div><button hidden></button></form>`,
-      foot: '<button type="button" class="btn ghost" data-close>Cancel</button><button type="button" class="btn primary" id="bksave">Save bank details</button>',
-    });
-    const f = $('#bkf', m.el);
-    f.bank_name.addEventListener('change', () => { $('#bkOtherWrap', m.el).hidden = f.bank_name.value !== 'Other'; });
-    f.account_confirm.addEventListener('paste', (e) => e.preventDefault());
-    const save = async () => {
-      const err = $('#bkerr', m.el); err.hidden = true;
-      const bankLabel = f.bank_name.value === 'Other' ? f.bank_other.value.trim() : f.bank_name.value.trim();
-      const branch = f.branch.value.trim();
-      const body = { holder: f.holder.value.trim(), bank: branch ? `${bankLabel} - ${branch}` : bankLabel, account: f.account.value.trim(), account_confirm: f.account_confirm.value.trim() };
-      const norm = (s) => s.replace(/[\s-]+/g, '');
-      if (body.holder.length < 2) { err.textContent = 'Enter the account holder name'; err.hidden = false; return; }
-      if (!bankLabel || bankLabel.length < 2) { err.textContent = 'Choose your bank'; err.hidden = false; return; }
-      if (branch.length < 2) { err.textContent = 'Enter your bank branch'; err.hidden = false; return; }
-      if (body.account.length < 5) { err.textContent = 'Enter a valid account number'; err.hidden = false; return; }
-      if (norm(body.account) !== norm(body.account_confirm)) { err.textContent = 'Account numbers do not match. Please type it twice.'; err.hidden = false; f.account_confirm.focus(); return; }
-      const btn = $('#bksave', m.el); TN.setBusy(btn, true, 'Saving');
-      try {
-        const r = await api('/api/agent/bank', { method: 'PUT', body });
-        user.bank_details = r.bank_details;
-        toast('Bank details saved. The office will verify them before your payout.');
-        m.close(); shell.refreshBell(); if (onSaved) onSaved();
-      } catch (ex) { err.textContent = ex.message; err.hidden = false; TN.setBusy(btn, false); }
-    };
-    f.addEventListener('submit', (e) => { e.preventDefault(); save(); });
-    $('#bksave', m.el).onclick = save;
-  }
+  const openBankModal = (onSaved) => TN.bankForm({ details: user.bank_details, url: '/api/agent/bank', onSaved: (r) => { user.bank_details = r.bank_details; shell.refreshBell(); if (onSaved) onSaved(); } });
 
   function bindCopy(root) {
     $$('[data-copy]', root).forEach((b) => { b.onclick = () => TN.copyText(b.dataset.copy); });

@@ -3,6 +3,7 @@
 // It only reads and compares. Nothing is put right by itself, because a person has to find out first which of the two is wrong.
 const { db, tx } = require('./db');
 const ledger = require('./ledger');
+const { payee, codeOf } = require('./shop-team');
 
 const CONFIRMED = ['paid', 'in_progress', 'delivered', 'refunded'];
 // What must be left of one commission line, the same sum as reverse() in ledger.js. A line that moved to another agent keeps nothing.
@@ -24,7 +25,7 @@ async function check(prepare) {
       FROM payouts p LEFT JOIN (SELECT x.payout_id, SUM(x.amount)::int AS net, BOOL_AND(x.agent_id = y.agent_id) AS same FROM ledger x JOIN payouts y ON y.id = x.payout_id GROUP BY x.payout_id) l ON l.payout_id = p.id ORDER BY p.id`).all();
     const settled = new Map((await db.prepare("SELECT agent_id, SUM(amount)::int AS n FROM ledger WHERE kind = 'settle' GROUP BY agent_id").all()).map((x) => [x.agent_id, x.n]));
     const wallets = await ledger.wallets();
-    const people = await db.prepare("SELECT id, name, agent_code, district FROM users WHERE role = 'agent' ORDER BY name").all();
+    const people = await db.prepare(`SELECT u.id, u.name, u.role, ${codeOf('u')} AS agent_code, u.district FROM users u WHERE ${payee('u')} ORDER BY u.name`).all();
 
     const by = new Map(people.map((a) => [a.id, { ...a, commission: 0, paid: 0, settled: settled.get(a.id) || 0 }]));
     const problems = [];
@@ -62,7 +63,7 @@ async function check(prepare) {
       ok: !problems.length && agents.every((a) => !a.diff), lines: lines.length, payouts: pays.length,
       problems, agents: agents.filter((a) => a.commission || a.paid || a.settled || a.has || a.diff),
       // To compare before and after a big change of the shop's data.
-      store: { agents: people.length, links: await count("SELECT COUNT(*) n FROM users WHERE role = 'agent' AND parent_id IS NOT NULL"), orders: await count('SELECT COUNT(*) n FROM orders'),
+      store: { agents: people.filter((a) => a.role === 'agent').length, links: await count("SELECT COUNT(*) n FROM users WHERE role = 'agent' AND parent_id IS NOT NULL"), orders: await count('SELECT COUNT(*) n FROM orders'),
         plans: await count("SELECT COUNT(*) n FROM subs WHERE status = 'active'"), balance: agents.reduce((t, a) => t + a.has, 0) },
     };
   });
