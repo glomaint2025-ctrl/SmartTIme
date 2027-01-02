@@ -10,7 +10,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700;800&family=Montserrat:wght@500;600;700&family=Bricolage+Grotesque:opsz,wght@12..96,600..800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/css/style.css">
   <meta name="robots" content="noindex">
-  <script>try{var t=JSON.parse(localStorage.getItem('theme'));document.documentElement.setAttribute('data-theme',t||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'))}catch(e){}try{var pl=JSON.parse(localStorage.getItem('palette'));if(pl)document.documentElement.setAttribute('data-palette',pl)}catch(e){}</script>
+  <script>document.documentElement.setAttribute('data-theme',matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light');try{var pl=JSON.parse(localStorage.getItem('palette'));if(pl)document.documentElement.setAttribute('data-palette',pl)}catch(e){}</script>
   <style>
     .guide { max-width: 860px; padding-bottom: 80px; } .guide h1 { margin: 40px 0 8px; } .guide h2 { margin: 40px 0 10px; } .guide h3 { margin: 24px 0 8px; } .guide p, .guide li { line-height: 1.65; } .guide li { margin: 6px 0; }
     .guide pre { margin: 12px 0; padding: 16px; border-radius: 14px; background: var(--surface-2); border: 1px solid var(--line); overflow-x: auto; font-size: 13.5px; line-height: 1.55; } .guide code { font-size: .92em; overflow-wrap: anywhere; } .guide pre code { font-size: inherit; overflow-wrap: normal; }

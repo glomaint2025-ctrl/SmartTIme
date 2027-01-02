@@ -146,25 +146,23 @@
   }
 
   // ---------------------------------------------------------------- theme
-  function applyTheme(t) {
-    document.documentElement.setAttribute('data-theme', t);
-    $$('.admin-app').forEach((a) => a.classList.toggle('dashboard-dark', t === 'dark'));
-    $$('[data-theme-icon]').forEach((b) => { b.innerHTML = icon(t === 'dark' ? 'sun' : 'moon'); });
-    $$('[data-theme-text]').forEach((b) => { b.textContent = t === 'dark' ? 'Light mode' : 'Dark mode'; });
+  // Every page is light, and turns dark when the phone or computer itself is set to dark. It changes at once, with no button.
+  const darkDevice = matchMedia('(prefers-color-scheme: dark)');
+  const isDark = () => darkDevice.matches;
+  function applyTheme() {
+    document.documentElement.setAttribute('data-theme', isDark() ? 'dark' : 'light');
+    $$('.admin-app, .agent-app, .modal.dash').forEach((a) => a.classList.toggle('dashboard-dark', isDark()));
   }
-  const savedTheme = store.get('theme', null);
-  // The admin panel starts light; the other pages start as the device is set.
-  applyTheme(savedTheme || document.documentElement.dataset.start || (window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'));
+  // A box in the dashboard's own colours.
+  const dashModal = (el) => { el.classList.add('dash'); el.classList.toggle('dashboard-dark', isDark()); };
+  try { localStorage.removeItem('theme'); } catch { /* storage is off */ } // the choice of the old button
+  applyTheme();
+  if (darkDevice.addEventListener) darkDevice.addEventListener('change', applyTheme); else darkDevice.addListener(applyTheme);
   // Colour theme chosen by the admin. Remembered locally so the next page load paints in it straight away.
   function applyPalette(p) {
     if (!p) return;
     document.documentElement.setAttribute('data-palette', p);
     store.set('palette', p);
-  }
-  function toggleTheme() {
-    const t = document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
-    store.set('theme', t);
-    applyTheme(t);
   }
 
   // ---------------------------------------------------------------- motion
@@ -618,7 +616,7 @@
       <div><h4>Agents</h4><a href="/#how-it-works">How it works</a><a href="/register">Become an agent</a><a href="/login">Agent sign in</a></div>
       <div><h4>Dealer shops</h4><a href="/register?shop=1">Become a dealer shop</a><a href="/dealer">Dealer sign in</a></div>
       ${footerContact(s)}
-    </div><p class="small foot-end"><button type="button" data-toggle-theme>${icon('sun', 'sm')}Light or dark mode</button><span>&copy; ${new Date().getFullYear()} ${esc(s.store_name)}. All prices in ${esc(String(s.currency).replace(/\.$/, ''))}.</span></p></div></footer>`;
+    </div><p class="small foot-end"><span>&copy; ${new Date().getFullYear()} ${esc(s.store_name)}. All prices in ${esc(String(s.currency).replace(/\.$/, ''))}.</span></p></div></footer>`;
   }
   function orderTotals(lines) {
     const setup = lines.reduce((t, l) => t + (l.plan.setup_fee || 0), 0);
@@ -644,7 +642,7 @@
     s.onerror = broken;
     s.onload = () => {
       if (!window.turnstile) { broken(); return; }
-      const dark = box.closest('.lb') || document.documentElement.getAttribute('data-theme') === 'dark';
+      const dark = isDark();
       id = window.turnstile.render(box, { sitekey: key, theme: dark ? 'dark' : 'light', size: box.clientWidth < 300 ? 'compact' : 'flexible' });
     };
     document.head.append(s);
@@ -658,7 +656,6 @@
 
   document.addEventListener('click', (e) => {
     const t = e.target;
-    if (t.closest('[data-toggle-theme]')) toggleTheme();
     if (t.closest('[data-clear-ref]')) { clearRef(); location.reload(); }
     if (t.closest('[data-clear-shop]')) api('/api/shop', { method: 'DELETE', body: {} }).then(() => showShop(null), (ex) => toast(ex.message, 'error'));
   });
@@ -688,7 +685,6 @@
     main.insertAdjacentHTML('afterend', storeFooter(s));
     checkShop();
     if (settingsError) toast('Store settings are unavailable. Some store features may not work.', 'error');
-    applyTheme(document.documentElement.getAttribute('data-theme'));
     const h = $('#siteHeader');
     const onScroll = () => h.classList.toggle('scrolled', window.scrollY > 4);
     window.addEventListener('scroll', onScroll, { passive: true });
@@ -816,7 +812,7 @@
 
   const TN = {
     icon, esc, $, $$, money, num, initials, fmtDate, timeAgo, store, debounce, api, toast, modal, confirmBox, setBusy, copyText,
-    toggleTheme, applyTheme, applyPalette, getRef, captureRef, clearRef, refQuery, Buying, buyNow, loadSettings, payDays, payLater, payBadge, loadMe, loadProducts, loadCategories, inMyLanguage, media, productCards,
+    applyTheme, dashModal, applyPalette, getRef, captureRef, clearRef, refQuery, Buying, buyNow, loadSettings, payDays, payLater, payBadge, loadMe, loadProducts, loadCategories, inMyLanguage, media, productCards,
     skeletonCards, discountPct, stockNote, productUrl, mountStore, robot, agreeBox, orderLines, orderTotals, barChart, lastNDays,
     statusPill, STATUS_LABEL, DISTRICTS, chatHtml, videoEmbed, maxQty, LEVEL_NAME, TYPE_LABEL, TYPE_ICON, rememberOrder, myOrders, resizeImage, readUpload, isPdf, isVideo, materialPic,
     perMonth, planMonths, isLength, canBuy, ASK_PRICE, setupNote,

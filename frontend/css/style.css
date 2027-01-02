@@ -440,8 +440,6 @@ p { margin: 0 0 1em; }
 .site-footer a { display: block; padding: 3px 0; }
 .site-footer a:hover { color: var(--ink); }
 .foot-end { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 20px; margin-top: 28px; }
-.foot-end button { display: inline-flex; order: 1; align-items: center; gap: 8px; min-height: 44px; padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
-.foot-end button:hover { color: var(--ink); }
 .site-footer .f-contact { grid-column: 1 / -1; }
 .site-footer .f-contact p { margin: 0 0 4px; color: var(--ink); }
 .site-footer .f-contact a { display: flex; gap: 10px; align-items: flex-start; }
@@ -1712,7 +1710,7 @@ td > .split-line { margin-top: 0; }
 :is(.store-page, .auth-page) :is(.field > span, .label) { font-size: 15.5px; }
 :is(.store-page, .auth-page) .field .hint { font-size: 14.5px; }
 
-/* The header and footer are navy with the light logo, in light and dark mode. */
+/* The footer is navy with the light logo, in light and dark mode. The header is navy in dark mode, and white in light mode (see the end of this file). */
 .store-page { --header-h: 72px; }
 .store-page .site-footer { --ink: #fff; --ink-2: #dfe8f7; --ink-3: #b9c7de; --surface-2: var(--navy-2); --line: #2a4168; background: var(--navy); }
 .store-page .site-header { --ink: #fff; --ink-2: #dfe8f7; --ink-3: #b9c7de; --surface: #0a1f3a; --surface-2: #17345a; --line: #2a4168; --line-2: #55698c; --logo-mark: url(/img/smarttime-mark-light.svg);
@@ -1740,7 +1738,7 @@ td > .split-line { margin-top: 0; }
 .m-menu summary::-webkit-details-marker { display: none; }
 .m-menu summary .icon { grid-area: 1 / 1; width: 26px; height: 26px; }
 .m-menu:not([open]) summary .icon:last-child, .m-menu[open] summary .icon:first-child { visibility: hidden; }
-.m-menu > div { position: absolute; top: 100%; left: 0; right: 0; max-height: calc(100dvh - var(--header-h)); overflow-y: auto; padding: 8px 16px 20px; border-top: 1px solid var(--line); background: var(--navy); box-shadow: 0 24px 40px rgba(3, 10, 22, .45); }
+.m-menu > div { position: absolute; top: 100%; left: 0; right: 0; max-height: calc(100dvh - var(--header-h)); overflow-y: auto; padding: 8px 16px 20px; border-top: 1px solid var(--line); background: var(--surface); box-shadow: 0 24px 40px rgba(3, 10, 22, .45); }
 .m-menu nav a { display: flex; align-items: center; min-height: 54px; padding: 0 12px; border-bottom: 1px solid var(--line); font-size: 18px; font-weight: 600; }
 .m-menu nav a.active { color: var(--gold); box-shadow: inset 3px 0 var(--gold); }
 .m-menu .lang-row { margin-top: 18px; }
@@ -1876,14 +1874,14 @@ td > .split-line { margin-top: 0; }
 .slip-drop > span { display: grid; justify-items: center; gap: 6px; }
 
 /* The logo that builds itself (js/logo.js): shop, orders, sign-in and Become an agent.
-   .lb is a plain navy page, the same in light and dark mode, with the form on the left and the logo on the right. */
+   .lb is a plain page, white in light and navy in dark mode, with the form on the left and the logo on the right. */
 .lb-logo { justify-self: center; width: min(84%, 62svh, 500px); aspect-ratio: 1; perspective: 1400px; pointer-events: none; }
 .lb-turn { position: relative; width: 100%; height: 100%; transform-style: preserve-3d; }
 .lb-turn svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; will-change: transform; }
 html:root body.lb-page { background: var(--navy); }
 .lb { --ink: #fff; --ink-2: #dfe8f7; --ink-3: #b9c7de; --bg: #0a1f3a; --surface: #0a1f3a; --surface-2: #17345a; --surface-3: #21426d; --line: #2f4a72; --line-2: #7f93b3;
   --brand: #e5b869; --go: #dca94f; --go-ink: #1a1204; --bad: #ff9aa8; --bad-soft: rgba(251, 113, 133, .16); --logo-mark: url(/img/smarttime-mark-light.svg);
-  color-scheme: dark; overflow: clip; background: var(--navy); color: #fff; }
+  color-scheme: dark; overflow: clip; background: var(--bg); color: var(--ink); }
 .lb-top { display: flex; align-items: center; justify-content: space-between; max-width: var(--wrap); margin: 0 auto; padding: 22px 16px 0; }
 .lb-split { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); align-items: center; gap: clamp(50px, 8vw, 120px); max-width: var(--wrap); min-height: calc(100svh - 80px); margin: 0 auto; padding: 32px 16px 56px; }
 .auth-page .lb .auth-form { max-width: none; margin: 0; }
@@ -1898,16 +1896,16 @@ html:root body.lb-page { background: var(--navy); }
 .lb .card { margin: 0 0 34px; padding: 0; border: 0; border-radius: 0; background: none; box-shadow: none; }
 .lb .card h3 { margin: 0 0 6px; font-size: 25px; }
 .lb .card > p.muted { margin: 0 0 18px; color: var(--ink-2); font-size: 17px; }
-.lb :is(.input, .select) { height: 48px; padding-left: 2px; border: 0; border-bottom: 2px solid var(--line-2); border-radius: 0; background-color: transparent; color: #fff; }
+.lb :is(.input, .select) { height: 48px; padding-left: 2px; border: 0; border-bottom: 2px solid var(--line-2); border-radius: 0; background-color: transparent; color: var(--ink); }
 .lb :is(.input, .select):focus { border-color: var(--gold); outline: 0; box-shadow: 0 2px 0 var(--gold); }
 .lb .input::placeholder { color: var(--ink-3); opacity: 1; }
 .lb .select option { color: #14213a; background: #fff; }
-.lb .input:autofill { -webkit-text-fill-color: #fff; box-shadow: inset 0 0 0 60px var(--navy); caret-color: #fff; }
-.auth-page .lb .btn-google { border: 2px solid var(--line-2); border-radius: 999px; background: none; color: #fff; }
+.lb .input:autofill { -webkit-text-fill-color: var(--ink); box-shadow: inset 0 0 0 60px var(--bg); caret-color: var(--ink); }
+.auth-page .lb .btn-google { border: 2px solid var(--line-2); border-radius: 999px; background: none; color: var(--ink); }
 .lb .btn-google:hover { background: var(--surface-2); }
 .lb :is(.notice, .notice .small, .form-error) { font-size: 16px; }
-.lb .notice { background: var(--surface-2); border-color: var(--line); color: #fff; }
-.lb .btn.ghost { --b-line: var(--line-2); color: #fff; }
+.lb .notice { background: var(--surface-2); border-color: var(--line); color: var(--ink); }
+.lb .btn.ghost { --b-line: var(--line-2); color: var(--ink); }
 .lb-page .site-footer { margin-top: 0; }
 @media (max-width: 899px) {
   .lb-top { padding: 14px 16px 0; }
@@ -2222,7 +2220,7 @@ html:is([lang="si"], [lang="ta"]) :is(h1, h2, h3, h4) { line-height: 1.35; }
 .side-brand { display: none; }
 @media (min-width: 1024px) {
   .admin-app { background: var(--bg); }
-  :root[data-theme="light"] .admin-app { --bg: #f4f7fb; --surface: #ffffff; --surface-2: #f1f5f9; --line: #e3ebf4; --line-2: #cbd5e1; --ink: #0f172a; --ink-2: #334155; --ink-3: #64748b; }
+  :root[data-theme="light"] .admin-app { --bg: #f4f7fb; --surface: #ffffff; --surface-2: #f1f5f9; --line: #e3ebf4; --line-2: #cbd5e1; --ink: #0f172a; --ink-2: #334155; --ink-3: #56657b; }
   .admin-app .main { padding-left: 248px; }
   .admin-app .topbar { margin-left: 0; background: var(--surface); border-bottom: 1px solid var(--line); height: 64px; padding: 0 26px; }
   .admin-app .topbar .topbar-logo { display: none; }
@@ -2750,14 +2748,10 @@ html:is([lang="si"], [lang="ta"]) .bo-text h2 { font-size: 18.5px; }
 @media (max-width: 480px) { .py.slim { gap: 18px; } .py.slim .py-text p:not(.sr-only) { display: none; } .py { padding: 24px 18px; border-radius: 28px; } .py-page, .py.slim .py-page { height: 92px; border-radius: 16px; } .py-page small { height: 27px; border-radius: 16px 16px 0 0; } .py-page b, .py.slim .py-page b { height: 52px; font-size: 32px; } .py-page { padding-top: 29px; } .py .gap div, .py.slim .gap div { height: 92px; } .py p:not(.sr-only) { font-size: 16.5px; } }
 @media (prefers-reduced-motion: no-preference) { .py-page { animation: py-hop 6s calc(var(--i) * .55s) cubic-bezier(.3, .9, .4, 1) infinite; } @keyframes py-hop { 0%, 14%, 100% { transform: none; } 6% { transform: translateY(-12px) rotate(-2deg); } } }
 
-/* Admin in light: white pages, with the menu and the logo on navy. The button in the top bar changes it to dark. */
+/* Admin in light: white pages, with the menu and the logo on navy. It turns dark when the device is set to dark. */
 .admin-app .top-nav > *, .admin-app .top-nav-link { flex: none; }
-.theme-btn { gap: 8px; flex: none; } .theme-btn span, .theme-item span, .of-theme { display: inline-flex; align-items: center; } .theme-btn .icon, .theme-item .icon { width: 18px; height: 18px; }
-@media (max-width: 1199px) { .theme-btn { display: none; } } @media (max-width: 1380px) { .theme-btn [data-theme-text] { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); } } @media (min-width: 1200px) { .pop-item.theme-item { display: none; } }
-.of-theme { justify-content: center; width: 44px; height: 44px; margin-right: -10px; padding: 0; border: 0; border-radius: 12px; background: none; color: inherit; cursor: pointer; } .of-theme:hover { background: color-mix(in srgb, currentColor 10%, transparent); }
-@media (max-width: 479px) { .of-theme { width: 38px; } }
-:root[data-start]:not([data-theme="dark"]) { --ink-3: #5b6a80; --ok: #0a7350; --warn: #8a5200; --info: #1f56c9; --lv1: #6d28d9; --lv2: #0369a1; --lv3: #b23c06; }
-:root[data-start]:not([data-theme="dark"]) .lv-text-1 { color: #6d28d9; } :root[data-start]:not([data-theme="dark"]) .lv-text-2 { color: #0369a1; } :root[data-start]:not([data-theme="dark"]) .lv-text-3 { color: #b23c06; }
+:root[data-app]:not([data-theme="dark"]) { --ink-3: #5b6a80; --bad: #c22532; --ok: #0a7350; --warn: #8a5200; --info: #1f56c9; --lv1: #6d28d9; --lv2: #0369a1; --lv3: #b23c06; }
+:root[data-app]:not([data-theme="dark"]) .lv-text-1 { color: #6d28d9; } :root[data-app]:not([data-theme="dark"]) .lv-text-2 { color: #0369a1; } :root[data-app]:not([data-theme="dark"]) .lv-text-3 { color: #b23c06; }
 .admin-app .ds-stats .v { font-size: clamp(18px, 1.55vw, 24px); }
 .admin-app:not(.dashboard-dark) .top-nav-wrap { --bg: #0a1f3a; --surface: #12305a; --surface-2: rgba(255, 255, 255, .09); --surface-3: #1f4170; --ink: #fff; --ink-2: #dbe5f1; --ink-3: #a3b5cc; --line: rgba(255, 255, 255, .14); --line-2: #3a5780; --brand: #dca94f; --brand-ink: #1a1204; color: #fff; background: #0a1f3a; }
 .admin-app:not(.dashboard-dark) .ds-stats .stat .si { background: #dbe8fa; color: #0a1f3a; } .admin-app:not(.dashboard-dark) .ds-stats .stat:nth-child(3n) .si { background: #f6e5c4; color: #7a5210; } .admin-app:not(.dashboard-dark) .ds-stats .stat:nth-child(4) .si { background: #d7f0e2; color: #0c6b48; }
@@ -2833,3 +2827,21 @@ a.ld-say.ds-new { color: inherit; text-decoration: none; font-weight: 600; backg
 .kt .ds-top { flex-wrap: wrap; } .kt .ds-top h3 { overflow-wrap: normal; } .kt .badge { white-space: normal; text-align: center; height: auto; } .kt-end { grid-template-columns: minmax(0, 1fr); } .kt-end .btn { white-space: normal; height: auto; min-height: 40px; max-width: 100%; }
 @media (max-width: 480px) { .kt-parts > div { flex-wrap: wrap; } .kt .kt-part { flex: 1 0 100%; } .kt .kt-end { display: flex; flex-wrap: wrap; align-items: center; max-width: 100%; } }
 @media (max-width: 899px) { #kp.pl-open #kpTop, #kp.pl-open #kpTabs { display: none; } }
+
+/* The light look of the parts that were only navy before: the store header, the home and shop search, and the pages with the big logo */
+:root:not([data-theme="dark"]) .store-page .site-header { --ink: #0b172a; --ink-2: #3f4d64; --ink-3: #566377; --surface: #fff; --surface-2: #f1f4f8; --line: #dbe1ea; --line-2: #a9b4c5; --logo-mark: url(/img/smarttime-mark.svg); color: var(--ink); color-scheme: light; background: #fff; border-bottom-color: var(--line); }
+:root:not([data-theme="dark"]) .m-menu > div { box-shadow: 0 24px 40px rgba(11, 23, 42, .16); } :root:not([data-theme="dark"]) .m-menu nav a.active { color: #8a5a12; }
+:root:not([data-theme="dark"]) { --tunnel: radial-gradient(circle at 50% 50%, #fff 0, #eaf1fb 42%, #c9dbf2 100%); --soft-band: radial-gradient(ellipse 60% 190% at 50% 100%, #fff 0, #eef4fc 45%, #dfe9f7 100%); }
+:root:not([data-theme="dark"]) :is(.tn-hero, .qs-top) { color: #0b172a; } :root:not([data-theme="dark"]) .qs-top { background: var(--soft-band); }
+:root:not([data-theme="dark"]) .tn-mid::before { background: radial-gradient(closest-side, rgba(247, 250, 255, .94) 45%, rgba(247, 250, 255, .74) 68%, rgba(247, 250, 255, 0)); }
+:root:not([data-theme="dark"]) .tn-mid p { color: #33415a; } :root:not([data-theme="dark"]) .tn-find { box-shadow: 0 0 0 1.5px #a9b4c5, 0 14px 34px -14px rgba(11, 23, 42, .3); }
+:root:not([data-theme="dark"]) .qs-popular button { border-color: #a9b4c5; background: #fff; color: #0b172a; } :root:not([data-theme="dark"]) .qs-popular button:hover { background: #f1f4f8; } :root:not([data-theme="dark"]) .tn-mid .qs-popular span { background: rgba(255, 255, 255, .88); }
+:root:not([data-theme="dark"]) .lang-row button[aria-pressed="true"] { border-color: #8a5a12; color: #8a5a12; } :root:not([data-theme="dark"]) :is(.store-page, .auth-page) { --ok: #0a7350; --warn: #8a5200; }
+:root:not([data-theme="dark"]) body.lb-page { background: #fff; }
+:root:not([data-theme="dark"]) .lb { --ink: #0b172a; --ink-2: #3f4d64; --ink-3: #566377; --bg: #fff; --surface: #fff; --surface-2: #f1f4f8; --surface-3: #e6edf4; --line: #dbe1ea; --line-2: #8593a8; --brand: #8a5a12; --bad: #c22532; --bad-soft: #fde8ea; --logo-mark: url(/img/smarttime-mark.svg); color-scheme: light; }
+.lb-turn .ink { fill: #fff; } :root:not([data-theme="dark"]) .lb-turn .ink { fill: #0a1f3a; }
+:root:not([data-theme="dark"]) .store-page .page-title { color: #0b172a; } :root:not([data-theme="dark"]) .store-page .page-title::before { background: var(--soft-band); } :root:not([data-theme="dark"]) .store-page .page-title :is(.crumbs, .crumbs a, .muted) { color: #3f4d64; }
+:root .auth-page .auth-side { background: radial-gradient(circle at 50% 50%, #2b5288 0, #0f2a4d 38%, #071528 80%); }
+.agent-app:not(.dashboard-dark) .agent-metrics .stat { background: var(--surface); color: var(--ink); }
+.agent-app:not(.dashboard-dark) .agent-metrics .stat.tone-info .si { background: #e5edff; color: #1f56c9; } .agent-app:not(.dashboard-dark) .agent-metrics .stat.tone-ok .si { background: #d7f0e2; color: #0c6b48; } .agent-app:not(.dashboard-dark) .agent-metrics .stat.tone-accent .si { background: #f1eafe; color: #6d28d9; } .agent-app:not(.dashboard-dark) .agent-metrics .stat:is(.tone-brand, .tone-warn) .si { background: #f6e5c4; color: #7a5210; }
+.notice .btn .icon { color: inherit; }

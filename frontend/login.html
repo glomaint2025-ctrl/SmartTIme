@@ -12,7 +12,7 @@
   <link rel="stylesheet" href="/css/style.css">
   <script src="/js/i18n.js"></script>
   <script src="https://accounts.google.com/gsi/client" async defer></script>
-  <script>try{var t=JSON.parse(localStorage.getItem('theme'));document.documentElement.setAttribute('data-theme',t||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'))}catch(e){}try{var pl=JSON.parse(localStorage.getItem('palette'));if(pl)document.documentElement.setAttribute('data-palette',pl)}catch(e){}</script>
+  <script>document.documentElement.setAttribute('data-theme',matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light');try{var pl=JSON.parse(localStorage.getItem('palette'));if(pl)document.documentElement.setAttribute('data-palette',pl)}catch(e){}</script>
 </head>
 <body class="auth-page lb-page">
 <div class="lb">
@@ -78,7 +78,6 @@
     } catch { /* not a full link */ }
     history.replaceState(null, '', location.pathname + location.search);
   }
-  TN.applyTheme(document.documentElement.getAttribute('data-theme'));
   TN.logoBuild($('#mark'));
   $$('[data-pw]').forEach((b) => { b.innerHTML = icon('eye', 'sm'); b.onclick = () => { const i = b.previousElementSibling; const show = i.type === 'password'; i.type = show ? 'text' : 'password'; b.innerHTML = icon(show ? 'eyeOff' : 'eye', 'sm'); }; });
   TN.loadSettings().then((s) => { document.title = `Sign in | ${s.store_name}`; });

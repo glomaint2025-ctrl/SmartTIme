@@ -498,7 +498,7 @@
           ${x.phone ? fact('Phone', esc(x.phone)) : ''}${pending && x.email ? fact('Email', esc(x.email)) : ''}${pending ? '' : fact('Agent code', `<span class="code-pill">${esc(x.agent_code)}</span>`)}${fact(pending ? 'Asked on' : 'Joined on', TN.fmtDate(x.created_at))}</dl>
         ${pending && x.depth === 1 ? '<button type="button" class="btn ghost" data-cancel-req>Cancel this request</button>' : ''}` });
       m.el.classList.add('tm-sheet');
-      $('.modal', m.el).classList.add('dashboard-dark');
+      TN.dashModal($('.modal', m.el));
       $('.modal-head [data-close]', m.el).focus({ preventScroll: true });
       m.el.addEventListener('click', async (e) => {
         const next = e.target.closest('[data-who]');

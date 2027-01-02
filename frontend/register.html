@@ -11,7 +11,7 @@
   <script src="/js/watch.js"></script>
   <link rel="stylesheet" href="/css/style.css">
   <script src="/js/i18n.js"></script>
-  <script>try{var t=JSON.parse(localStorage.getItem('theme'));document.documentElement.setAttribute('data-theme',t||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'))}catch(e){}try{var pl=JSON.parse(localStorage.getItem('palette'));if(pl)document.documentElement.setAttribute('data-palette',pl)}catch(e){}</script>
+  <script>document.documentElement.setAttribute('data-theme',matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light');try{var pl=JSON.parse(localStorage.getItem('palette'));if(pl)document.documentElement.setAttribute('data-palette',pl)}catch(e){}</script>
 </head>
 <body class="auth-page lb-page">
 <div class="lb">
@@ -92,7 +92,6 @@
 <script>
 (async () => {
   const { $, esc } = TN;
-  TN.applyTheme(document.documentElement.getAttribute('data-theme'));
   const mark = TN.logoBuild($('#mark'));
   $('#workList').innerHTML = TN.DISTRICTS.map((d) => `<label><input type="checkbox" data-work value="${esc(d)}"><span>${esc(d)}</span></label>`).join('');
   $('select[name="district"]').innerHTML += TN.DISTRICTS.map((d) => `<option value="${esc(d)}">${esc(d)}</option>`).join('');

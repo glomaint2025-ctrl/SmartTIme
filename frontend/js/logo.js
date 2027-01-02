@@ -1,4 +1,4 @@
-/* The SmartTime mark as separate pieces that fly together: a white S in three parts and a gold T in two.
+/* The SmartTime mark as separate pieces that fly together: an S in three parts and a gold T in two.
    It puts itself together once when the page opens, always completely.
    After that it gives a small jump while someone types. It rests when off screen, and does not move for people who
    ask their device for less motion. */
@@ -6,12 +6,12 @@
   'use strict';
   const BOX = '46 -93 1330 1330'; // a square around the drawing, which is wider than it is tall
   const inBox = (x, y) => `${((x - 46) / 13.3).toFixed(2)}% ${((y + 93) / 13.3).toFixed(2)}%`;
-  const piece = (color, d, [x, y], more) => ({ art: `<path d="${d}" fill="${color}"/>`, origin: inBox(x, y), ...more });
-  const WHITE = '#fff', GOLD = '#e0ac4f';
+  const piece = (color, d, [x, y], more) => ({ art: `<path d="${d}" ${color}/>`, origin: inBox(x, y), ...more });
+  const INK = 'class="ink"', GOLD = 'fill="#e0ac4f"'; // the S is white on navy and navy on white (style.css)
   const PIECES = [ // the S in three parts, then the T in two
-    piece(WHITE, 'M1101 57L990 212H525C405 212 320 290 320 390C320 465 375 521 450 521H690L640 684H395C240 684 131 563 131 410C131 214 296 57 490 57z', [400, 370], { x: -24, y: -20, turn: -14, depth: -1 }),
-    piece(WHITE, 'M166 769H605L546 954H46z', [325, 860], { x: -30, y: 22, turn: 12, depth: 1 }),
-    piece(WHITE, 'M1015 524C1085 535 1135 595 1135 680C1135 826 1006 948 871 954z', [1010, 740], { x: 30, y: 18, turn: 26, depth: 0 }),
+    piece(INK, 'M1101 57L990 212H525C405 212 320 290 320 390C320 465 375 521 450 521H690L640 684H395C240 684 131 563 131 410C131 214 296 57 490 57z', [400, 370], { x: -24, y: -20, turn: -14, depth: -1 }),
+    piece(INK, 'M166 769H605L546 954H46z', [325, 860], { x: -30, y: 22, turn: 12, depth: 1 }),
+    piece(INK, 'M1015 524C1085 535 1135 595 1135 680C1135 826 1006 948 871 954z', [1010, 740], { x: 30, y: 18, turn: 26, depth: 0 }),
     piece(GOLD, 'M781 440H977L767 1088H565z', [770, 760], { x: 6, y: 42, turn: -10, depth: 1, top: true }),
     piece(GOLD, 'M555 281H1150Q1165 281 1175 270L1190 257Q1198 250 1210 250H1375L1243 444H436z', [900, 350], { x: 34, y: -26, turn: 16, depth: 1, top: true }),
   ];

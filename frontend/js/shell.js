@@ -25,7 +25,7 @@
       : (n.tabs ? `<div class="nav-group"><button type="button" class="top-nav-link" data-nav="${n.tabs[0].key}" aria-expanded="false" aria-controls="navDrop${i}">${navLink(n, `data-badge="${n.tabs[0].key}"`)}${icon('chevronDown', 'sm')}</button>
         <div class="nav-drop" id="navDrop${i}" hidden>${n.tabs.map((p) => `<a href="#${p.key}" data-page="${p.key}">${navLink(p, `data-sub="${p.key}"`)}</a>`).join('')}</div></div>`
         : `<a class="top-nav-link" href="#${n.key}" data-nav="${n.key}">${navLink(n, `data-badge="${n.key}"`)}</a>`));
-     document.body.innerHTML = `<div class="app ${isAdmin ? 'admin-app' : 'agent-app dashboard-dark'}">
+     document.body.innerHTML = `<div class="app ${isAdmin ? 'admin-app' : 'agent-app'}">
       <div class="main">
         <header class="topbar">
           <a href="/" class="topbar-logo" aria-label="SmartTime home"><span class="gn"><i class="gn-mark"></i><span class="gn-word">SmartTime</span></span></a>
@@ -35,7 +35,6 @@
             <kbd class="desktop-only">/</kbd>
             <div class="pop" id="searchPop" hidden></div></div>` : '<span class="spacer"></span>'}
           <div id="topActions" class="row top-actions" style="gap:8px"></div>
-          ${isAdmin ? '<button type="button" class="btn ghost theme-btn" data-toggle-theme><span data-theme-icon></span><span data-theme-text></span></button>' : ''}
           ${bell ? `<div class="pop-wrap"><button class="btn icon-btn ghost bell" id="bellBtn" style="border:0" aria-label="Notifications" aria-haspopup="true" aria-expanded="false">${icon('bell')}<span class="bell-dot" id="bellDot" hidden></span></button>
             <div class="pop right" id="bellPop" hidden></div></div>` : ''}
           ${window.I18N ? window.I18N.menu() : ''}
@@ -45,7 +44,6 @@
             <div class="pop right" id="mePop" hidden>
               <div class="pop-head"><b>${esc(user.name)}</b><small>${esc(user.email || roleLabel)}</small></div>
               ${user.has_shop ? `<a class="pop-item" href="${location.pathname === '/dealer' ? '/agent' : '/dealer'}">${icon('user', 'sm')}${location.pathname === '/dealer' ? 'My agent page' : 'My shop'}</a>` : ''}<a class="pop-item" href="/" target="_blank" rel="noopener">${icon('store', 'sm')}View store</a>
-              ${isAdmin ? '<button type="button" class="pop-item theme-item" data-toggle-theme><span data-theme-icon></span><span data-theme-text></span></button>' : ''}
               <button class="pop-item danger" data-logout>${icon('logout', 'sm')}Sign out</button>
             </div></div>
           <button class="btn icon-btn ghost" id="navBtn" aria-label="Menu" aria-expanded="false" aria-controls="topNav">${icon('menu')}<span class="dot" id="navDot" hidden></span></button>
@@ -58,7 +56,7 @@
         <div class="content" id="view"></div>
       </div>
     </div>`;
-    TN.applyTheme(document.documentElement.getAttribute('data-theme'));
+    TN.applyTheme();
 
     // ---- phones: move the search into the menu, and the title and its buttons below the top bar
     const bar = $('.topbar');
