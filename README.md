@@ -103,7 +103,7 @@ A monthly plan keeps its price, so the next payment is without the discount. The
 ## Payments from other products (OnlineXco)
 
 A product that bills its own customers can send its payments to SmartTime. Each payment becomes an order with its commission.
-- **Admin → Settings → Connections**: connect the product (it needs a product code, and codes on its monthly or yearly plans), give the secret key to its developer, test, then **Go live**.
+- **Admin → Integrations**: connect the product (it needs a product code, and codes on its monthly or yearly plans), give the secret key to its developer, test, then **Go live**.
 - The developer's guide is the page `/integration` (`frontend/integration.html`). The code is `backend/src/events.js`.
 - The secret keys are kept encrypted. Set `INTEGRATION_KEY` (32 or more random characters) in the server's environment first, and do not change it later.
 - Events that wait for another one are tried again after each new event and once a day with the reminders (`CRON_SECRET`).

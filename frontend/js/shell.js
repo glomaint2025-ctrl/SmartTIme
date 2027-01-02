@@ -20,7 +20,9 @@
     const navLink = (n, badge) => `${icon(n.icon, 'sm')}<span>${esc(n.label)}</span><span class="badge" ${badge} hidden></span>`;
     const navItem = (n, i) => (isAdmin
       ? (n.tabs
-        ? `<div class="side-sec"><div class="side-label">${esc(n.label)}</div>${n.tabs.map((p) => `<a class="top-nav-link" href="#${p.key}" data-nav="${p.key}" data-page="${p.key}">${navLink(p, `data-sub="${p.key}"`)}</a>`).join('')}</div>`
+        ? `<div class="side-grp"><div class="side-row"><a class="top-nav-link" href="#${n.tabs[0].key}" data-nav="${n.tabs[0].key}">${navLink(n, `data-badge="${n.tabs[0].key}"`)}</a>
+            <button type="button" class="side-more" aria-expanded="false" aria-controls="sideSub${i}" aria-label="Pages in ${esc(n.label)}">${icon('chevronDown', 'sm')}</button></div>
+          <div class="side-sub" id="sideSub${i}" hidden>${n.tabs.map((p) => `<a href="#${p.key}" data-page="${p.key}"><span>${esc(p.label)}</span><span class="badge" data-sub="${p.key}" hidden></span></a>`).join('')}</div></div>`
         : `<a class="top-nav-link" href="#${n.key}" data-nav="${n.key}" data-page="${n.key}">${navLink(n, `data-badge="${n.key}"`)}</a>`)
       : (n.tabs ? `<div class="nav-group"><button type="button" class="top-nav-link" data-nav="${n.tabs[0].key}" aria-expanded="false" aria-controls="navDrop${i}">${navLink(n, `data-badge="${n.tabs[0].key}"`)}${icon('chevronDown', 'sm')}</button>
         <div class="nav-drop" id="navDrop${i}" hidden>${n.tabs.map((p) => `<a href="#${p.key}" data-page="${p.key}">${navLink(p, `data-sub="${p.key}"`)}</a>`).join('')}</div></div>`
@@ -81,6 +83,9 @@
       const b = e.key === 'Escape' && $('.nav-group > button[aria-expanded="true"]');
       if (b && (!isAdmin || narrow.matches)) { openDrop(null); if (!narrow.matches) b.focus(); }
     });
+    // The admin menu: the small arrow opens the pages of an item without leaving the page.
+    const openSub = (want) => $$('.side-more').forEach((b) => { const on = want(b); b.setAttribute('aria-expanded', String(on)); b.parentElement.nextElementSibling.hidden = !on; });
+    $$('.side-more').forEach((b) => { b.onclick = () => { const open = b.getAttribute('aria-expanded') !== 'true'; openSub((x) => (x === b ? open : x.getAttribute('aria-expanded') === 'true')); }; });
     const setNav = (open) => {
       navWrap.classList.toggle('open', open);
       $('#navBtn').setAttribute('aria-expanded', String(open));
@@ -90,7 +95,7 @@
     place();
     narrow.addEventListener('change', () => { setNav(false); place(); });
     $('#navBtn').addEventListener('click', (e) => { e.stopPropagation(); const open = !navWrap.classList.contains('open'); closePops(); setNav(open); });
-    document.addEventListener('click', (e) => { if (navWrap.classList.contains('open') && (e.target.closest('a.top-nav-link, .nav-drop a') || !e.target.closest('#topNav, #navBtn'))) setNav(false); });
+    document.addEventListener('click', (e) => { if (navWrap.classList.contains('open') && (e.target.closest('a.top-nav-link, .nav-drop a, .side-sub a') || !e.target.closest('#topNav, #navBtn'))) setNav(false); });
     document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && navWrap.classList.contains('open')) { setNav(false); $('#navBtn').focus(); } });
 
     // ---- small pop-up menus (profile, notifications, search results)
@@ -218,8 +223,11 @@
       const key = (location.hash || '').slice(1) || def;
       const item = pages.find((n) => n.key === key) || pages[0];
       const group = groupOf(item.key);
-      $$('[data-nav]').forEach((el) => el.classList.toggle('active', el.dataset.nav === (isAdmin ? item.key : (group.tabs || [group])[0].key)));
+      $$('[data-nav]').forEach((el) => el.classList.toggle('active', el.dataset.nav === (group.tabs || [group])[0].key));
+      openSub((b) => Boolean(b.closest('.side-grp').querySelector(`[data-page="${item.key}"]`))); // the list of the page we are on
       $$('[data-page]').forEach((el) => { if (el.dataset.page === item.key) el.setAttribute('aria-current', 'page'); else el.removeAttribute('aria-current'); });
+      const here = isAdmin && !narrow.matches && ($('.side-sub [aria-current]') || $('.top-nav-link.active'));
+      if (here) here.scrollIntoView({ block: 'nearest' }); // a short screen: the menu scrolls to the page
       $('#pageTitle').textContent = item.title || item.label;
       $('#topActions').innerHTML = '';
       closePops();

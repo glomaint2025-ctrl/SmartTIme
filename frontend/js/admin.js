@@ -86,34 +86,33 @@
       { key: 'packages', label: 'Packages', icon: 'box', title: 'Dealer packages' },
       { key: 'account', label: 'My account', icon: 'shield' },
     ] : [
+      // One short list, like the picture the owner chose. An item with tabs shows them under it.
       { key: 'overview', label: 'Overview', icon: 'home' },
-      { key: 'districts', label: 'Districts', icon: 'pin', title: 'District network' },
-      { key: 'messages', label: 'Messages', icon: 'chat' },
-      { label: 'Orders', icon: 'receipt', tabs: [
-        { key: 'orders', label: 'Orders', icon: 'receipt' },
-        { key: 'leads', label: 'Customers', icon: 'briefcase', title: 'Customers' },
-        { key: 'renewals', label: 'Renewals', icon: 'refresh', title: 'Monthly and yearly plans' }] },
-      { label: 'Products', icon: 'tag', tabs: [
-        { key: 'products', label: 'Products', icon: 'tag' },
-        { key: 'categories', label: 'Categories', icon: 'grid' },
-        { key: 'discounts', label: 'Discounts', icon: 'percent', title: 'Discount codes' }] },
-      { label: 'Agents', icon: 'users', tabs: [
-        { key: 'agents', label: 'Agents', icon: 'users' },
-        { key: 'applicants', label: 'Applicants', icon: 'clock' },
-        { key: 'training', label: 'Training', icon: 'book', title: 'Training and marketing' }] },
+      { label: 'Sales network', icon: 'users', tabs: [
+        { key: 'agents', label: 'Agents' },
+        { key: 'districts', label: 'Districts', title: 'District network' },
+        { key: 'training', label: 'Training', title: 'Training and marketing' }] },
       { label: 'Dealer shops', icon: 'store', tabs: [
-        { key: 'dealers', label: 'Dealer shops', icon: 'store' },
-        { key: 'packages', label: 'Packages', icon: 'box', title: 'Dealer packages' }] },
-      { label: 'Money', icon: 'wallet', tabs: [
-        { key: 'payouts', label: 'Payouts', icon: 'wallet', title: 'Commission and payouts' },
-        { key: 'reports', label: 'Reports', icon: 'chart' }] },
-      { label: 'Settings', icon: 'settings', tabs: [
-        { key: 'settings', label: 'Settings', icon: 'settings', title: 'Store settings' },
-        { key: 'security', label: 'Security', icon: 'shield' },
-        { key: 'connections', label: 'Connections', icon: 'link', title: 'Connected products' },
-        { key: 'backup', label: 'Backup', icon: 'download' },
-        { key: 'errors', label: 'Errors', icon: 'alert' },
-        ...(isTest ? [{ key: 'test', label: 'Test data', icon: 'refresh' }] : [])] },
+        { key: 'dealers', label: 'Shops', title: 'Dealer shops' },
+        { key: 'packages', label: 'Packages', title: 'Dealer packages' }] },
+      { key: 'applicants', label: 'Applications', icon: 'file' },
+      { key: 'leads', label: 'Customer leads', icon: 'target' },
+      { key: 'messages', label: 'Messages', icon: 'chat' },
+      { key: 'orders', label: 'Orders', icon: 'cart' },
+      { label: 'Products', icon: 'box', tabs: [
+        { key: 'products', label: 'All products', title: 'Products' },
+        { key: 'categories', label: 'Categories' },
+        { key: 'discounts', label: 'Discounts', title: 'Discount codes' }] },
+      { key: 'renewals', label: 'Subscriptions', icon: 'layers', title: 'Monthly and yearly plans' },
+      { key: 'payouts', label: 'Payouts', icon: 'wallet', title: 'Commission and payouts' },
+      { key: 'reports', label: 'Reports', icon: 'chart' },
+      { key: 'connections', label: 'Integrations', icon: 'puzzle', title: 'Connected products' },
+      { label: 'Settings', icon: 'cog', tabs: [
+        { key: 'settings', label: 'Store settings' },
+        { key: 'security', label: 'Security' },
+        { key: 'backup', label: 'Backup' },
+        { key: 'errors', label: 'Errors' },
+        ...(isTest ? [{ key: 'test', label: 'Test data' }] : [])] },
     ],
     onRoute: (key, view) => ({ account, overview, approvals: orders, orders, renewals, products, agents, messages: messagesView, payouts, categories, settings: settingsView, security: (el) => security.view(el), districts: (el) => districts.view(el), applicants: (el) => applicants.view(el), dealers: (el) => dealers.view(el), packages: (el) => packages.view(el), leads: (el) => leads.view(el), reports: (el) => reports.view(el), discounts: (el) => discounts.view(el), backup: (el) => backup.view(el), errors: (el) => errors.view(el), test: (el) => testData.view(el), training: (el) => training.view(el), connections: (el) => connections.view(el) }[key](view)),
   });
