@@ -3,6 +3,7 @@
 // The first agent who writes it down keeps it for some days (setting lead_days). After that the office decides: more days, another agent, or closed.
 // Nothing here changes a commission, and a lead is never deleted: it ends as won (with its order) or lost (with a reason).
 const { db, tx, getSettings } = require('./db');
+const demos = require('./demos');
 
 const KINDS = ['call', 'whatsapp', 'demo', 'quotation', 'note'];
 const WHY = { first: 'I talked to them first', asked: 'The customer asked for me', other: 'Another reason' };
@@ -91,10 +92,10 @@ module.exports = ({ route, HttpError, bad, str, int, cleanDistrict, localNow, co
   route('GET', '/api/agent/leads/:id', { role: 'agent' }, async ({ params, user }) => {
     const l = await mine(params.id, user);
     const now = localNow();
-    const [events, meetings, orders, full] = await Promise.all([
+    const [events, meetings, orders, full, shown] = await Promise.all([
       db.prepare("SELECT kind, note, old_value, new_value, office, user_id, created_at FROM lead_events WHERE lead_id = ? AND kind NOT IN ('ask', 'keep') ORDER BY id DESC LIMIT 200").all(l.id),
-      db.prepare(`${MEET} WHERE m.lead_id = ? ORDER BY m.at DESC`).all(l.id), ordersFor(l), db.prepare(`${ALL} WHERE l.id = ?`).get(l.id)]);
-    return { ...row(full, now), events: events.map(({ user_id, office, ...e }) => ({ ...e, by: office ? 'office' : user_id === user.id ? 'you' : 'before' })), meetings: meetings.map(meetRow),
+      db.prepare(`${MEET} WHERE m.lead_id = ? ORDER BY m.at DESC`).all(l.id), ordersFor(l), db.prepare(`${ALL} WHERE l.id = ?`).get(l.id), demos.ofLead(l.id)]);
+    return { ...row(full, now), product_id: l.product_id, demos: shown, events: events.map(({ user_id, office, ...e }) => ({ ...e, by: office === 2 ? 'shop' : office ? 'office' : user_id === user.id ? 'you' : 'before' })), meetings: meetings.map(meetRow),
       orders: orders.map(({ order_no, customer_name, total, created_at, same }) => ({ order_no, customer_name, total, created_at, same: !!same })) };
   });
   route('POST', '/api/agent/leads', { role: 'agent' }, async ({ body, user, log }) => {
@@ -200,6 +201,7 @@ module.exports = ({ route, HttpError, bad, str, int, cleanDistrict, localNow, co
   const finish = async (l, user, status, { order = null, why = '' }) => {
     await db.prepare('UPDATE leads SET status = ?, order_id = ?, lost_reason = ?, next_at = ?, closed_at = ?, updated_at = ? WHERE id = ?').run(status, order ? order.id : null, why, '', localNow(), localNow(), l.id);
     await db.prepare("UPDATE meetings SET status = 'cancelled' WHERE lead_id = ? AND status = 'planned'").run(l.id);
+    await demos.endForLead(l.id, user.name, localNow());
     await event(l.id, user, status, { now: order ? order.order_no : '', note: why });
     await closeAsks(l.id, status === 'won' ? 'kept' : 'free', '');
   };
@@ -246,7 +248,7 @@ module.exports = ({ route, HttpError, bad, str, int, cleanDistrict, localNow, co
         .all(l.phone_key, l.biz_key, l.product_id, l.id, l.phone_key, l.biz_key),
       db.prepare(`SELECT DISTINCT o.id, o.order_no, o.status, o.created_at, s.name seller, COALESCE(o.agent_id, 0) <> ? AS other FROM orders o JOIN order_items i ON i.order_id = o.id LEFT JOIN users s ON s.id = o.agent_id
         WHERE i.product_id = ? AND o.sub_id IS NULL AND right(regexp_replace(o.phone, '[^0-9]', '', 'g'), 9) = ? ORDER BY o.id DESC LIMIT 10`).all(l.owner_id, l.product_id, l.phone_key)]);
-    return { ...row(l, now), owner: l.owner, owner_code: l.owner_code, owner_level: l.owner_level, owner_status: l.owner_status, check: whyCheck(l, now, asks.some((a) => a.status === 'open')), events, meetings: meetings.map(meetRow),
+    return { ...row(l, now), demos: await demos.ofLead(l.id), owner: l.owner, owner_code: l.owner_code, owner_level: l.owner_level, owner_status: l.owner_status, check: whyCheck(l, now, asks.some((a) => a.status === 'open')), events, meetings: meetings.map(meetRow),
       asks: asks.map((a) => ({ ...a, why: WHY[a.reason] || '' })), like: like.map((x) => ({ ...x, same_phone: !!x.same_phone, same_name: !!x.same_name })), orders: orders.map((o) => ({ ...o, other: !!o.other })) };
   });
   // What the office decides: accept (after a check), extend, transfer, keep (a request is answered with no) or lost. Always with a reason.
@@ -318,11 +320,12 @@ module.exports = ({ route, HttpError, bad, str, int, cleanDistrict, localNow, co
     const today = now.slice(0, 10);
     const n = await db.prepare(`SELECT (SELECT COUNT(*) FROM leads l WHERE l.owner_id = ? AND ${LIVE} AND l.next_at <> '' AND l.next_at <= ?) follow,
       (SELECT COUNT(*) FROM leads l WHERE l.owner_id = ? AND l.status = 'open' AND l.protected_until > ? AND l.protected_until <= ?) ending,
-      (SELECT COUNT(*) FROM meetings m JOIN leads l ON l.id = m.lead_id WHERE m.status = 'planned' AND (l.owner_id = ? OR m.helper_id = ?) AND left(m.at, 10) = ?) meet`).get(user.id, today, user.id, now, soon(now), user.id, user.id, today);
-    const feed = [...(await db.prepare(`SELECT e.kind, l.business who, l.product_name what, e.created_at t FROM lead_events e JOIN leads l ON l.id = e.lead_id WHERE l.owner_id = ? AND e.office = 1 AND e.kind IN ('accept', 'extend', 'transfer', 'lost')
+      (SELECT COUNT(*) FROM meetings m JOIN leads l ON l.id = m.lead_id WHERE m.status = 'planned' AND (l.owner_id = ? OR m.helper_id = ?) AND left(m.at, 10) = ?) meet,
+      (SELECT COUNT(*) FROM demos d JOIN leads l ON l.id = d.lead_id WHERE l.owner_id = ? AND d.state = 'booked' AND left(d.at, 10) = ?) demo`).get(user.id, today, user.id, now, soon(now), user.id, user.id, today, user.id, today);
+    const feed = [...(await db.prepare(`SELECT e.kind, l.business who, l.product_name what, e.created_at t FROM lead_events e JOIN leads l ON l.id = e.lead_id WHERE l.owner_id = ? AND ((e.office = 1 AND e.kind IN ('accept', 'extend', 'transfer', 'lost')) OR (e.office > 0 AND e.kind IN ('demo_ask', 'demo_yes', 'demo_no', 'demo_book', 'demo_done', 'demo_miss', 'demo_stop')))
         AND e.created_at >= ? ORDER BY e.id DESC LIMIT 20`).all(user.id, since)).map((x) => ({ ...x, kind: `lead_${x.kind}` })),
       ...(await db.prepare("SELECT a.business who, l.product_name what, a.closed_at t FROM lead_asks a JOIN leads l ON l.id = a.lead_id WHERE a.agent_id = ? AND a.status IN ('kept', 'free') AND a.closed_at >= ? ORDER BY a.id DESC LIMIT 20").all(user.id, since)).map((x) => ({ ...x, kind: 'lead_answer' }))];
-    return { wait: { lead_follow: n.follow, lead_ending: n.ending, lead_meet: n.meet }, feed };
+    return { wait: { lead_follow: n.follow, lead_ending: n.ending, lead_meet: n.meet, lead_demo: n.demo }, feed };
   }
   // One email for each agent, 2 days before the days end. Each lead is taken first, so two runs at the same time send it once.
   async function warn() {

@@ -62,6 +62,8 @@
     training: ['book', 'brand', 'training', () => 'New training lesson'], marketing: ['image', 'brand', 'training', () => 'New marketing file'],
     lead_accept: ['briefcase', 'ok', 'leads', () => 'The office accepted your customer'], lead_extend: ['briefcase', 'ok', 'leads', () => 'You got more days for a customer'],
     lead_transfer: ['briefcase', 'brand', 'leads', () => 'The office gave you a customer'], lead_lost: ['briefcase', 'warn', 'leads', () => 'The office closed a customer'], lead_answer: ['briefcase', 'info', 'leads', () => 'The office answered your request'],
+    lead_demo_ask: ['store', 'info', 'leads', () => 'The office gave your demo to another shop'], lead_demo_yes: ['store', 'ok', 'leads', () => 'The shop accepted the demo'], lead_demo_no: ['store', 'bad', 'leads', () => 'The shop said no. Choose another shop.'],
+    lead_demo_book: ['calendar', 'ok', 'leads', () => 'The demo is booked'], lead_demo_done: ['store', 'ok', 'leads', () => 'The demo is done. See the result.'], lead_demo_miss: ['store', 'warn', 'leads', () => 'Nobody came to the demo'], lead_demo_stop: ['store', 'warn', 'leads', () => 'The demo is cancelled'],
     check_kept: ['check', 'ok', 'orders', (x) => `The office checked ${x.order}. The sale is yours.`], check_moved: ['refresh', 'warn', 'payouts', (x) => `The office gave the sale ${x.order} to another agent`], check_none: ['refresh', 'warn', 'payouts', (x) => `No commission for ${x.order}: you ordered it with your own code`],
     check_got: ['wallet', 'ok', 'orders', (x) => `The office gave you the sale ${x.order}`],
     helped: ['wallet', 'ok', 'payouts', (x) => `You get a share for helping with ${x.order}`],
@@ -75,6 +77,7 @@
     shell.setBadge('leads', w.lead_follow);
     if (w.lead_ending) todo.push({ icon: 'clock', tone: 'warn', label: w.lead_ending === 1 ? '1 customer: the days end soon' : `${w.lead_ending} customers: the days end soon`, sub: 'Follow up now', href: '#leads' });
     if (w.lead_meet) todo.push({ icon: 'calendar', tone: 'brand', label: w.lead_meet === 1 ? '1 meeting today' : `${w.lead_meet} meetings today`, href: '#leads' });
+    if (w.lead_demo) todo.push({ icon: 'store', tone: 'brand', label: w.lead_demo === 1 ? '1 demo today' : `${w.lead_demo} demos today`, href: '#leads' });
     if (w.lead_follow) todo.push({ icon: 'phone', tone: 'info', label: w.lead_follow === 1 ? '1 customer to follow up' : `${w.lead_follow} customers to follow up`, href: '#leads' });
     if (w.unpaid) todo.push({ icon: 'clock', tone: 'warn', label: w.unpaid === 1 ? '1 order without a payment slip' : `${w.unpaid} orders without a payment slip`, sub: 'Remind your customer to pay', href: '#orders' });
     if (!user.bank_details) todo.push({ icon: 'bank', tone: 'warn', label: 'Add your bank details', sub: 'Needed before we can pay your commissions', href: '#profile' });

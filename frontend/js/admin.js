@@ -38,7 +38,7 @@
     shell.setBadge('orders', w.slips + w.deliver);
     shell.setBadge('agents', w.agents);
     shell.setBadge('renewals', w.renewals);
-    shell.setBadge('leads', w.leads);
+    shell.setBadge('leads', w.leads + w.demos);
     shell.setBadge('dealers', w.dealers);
     shell.setBadge('messages', w.unread);
     shell.setBadge('errors', w.errors);
@@ -51,6 +51,7 @@
     if (w.calls) todo.push({ icon: 'phone', tone: 'warn', label: `Call ${many(w.calls, 'applicant', 'applicants')}`, sub: 'The day of the next call is here', href: '#applicants' });
     if (w.dealers) todo.push({ icon: 'store', tone: 'brand', label: `${many(w.dealers, 'dealer shop', 'dealer shops')} to check`, sub: 'New, or without an active manager', href: '#dealers' });
     if (w.leads) todo.push({ icon: 'briefcase', tone: 'warn', label: `${many(w.leads, 'customer lead', 'customer leads')} to check`, sub: 'The days are over, or an agent asks', href: '#leads' });
+    if (w.demos) todo.push({ icon: 'store', tone: 'warn', label: `${many(w.demos, 'demo', 'demos')} to check`, sub: 'The shop did not answer, said no, or is not active', href: '#leads' });
     if (w.checks) todo.push({ icon: 'briefcase', tone: 'warn', label: `Decide who gets the commission of ${many(w.checks, 'order', 'orders')}`, sub: 'Lead of another agent, or an own order', href: '#payouts', go: () => { payTab = 'check'; if (location.hash === '#payouts') shell.refresh(); else location.hash = 'payouts'; } });
     if (w.no_cost) todo.push({ icon: 'alert', tone: 'warn', label: `Add your cost: commission of ${many(w.no_cost, 'order', 'orders')} waits`, sub: 'It cannot be approved without the cost', href: '#payouts' });
     if (w.commissions) todo.push({ icon: 'wallet', tone: 'ok', label: `Approve commission of ${many(w.commissions, 'order', 'orders')}`, sub: 'The time for refunds is over', href: '#payouts' });

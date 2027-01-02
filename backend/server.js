@@ -1670,7 +1670,7 @@ route('GET', '/api/admin/notifications', { role: 'admin' }, async ({ user }) => 
   ].sort((a, b) => String(b.t).localeCompare(String(a.t))).slice(0, 40);
   const commissions = (await db.prepare(toApproveSql(await getSettings())).get()).n;
   const no_cost = (await db.prepare(heldSql(await getSettings())).get()).n;
-  return { wait: { ...wait, leads: await leads.toCheck(), dealers: await dealers.toCheck(), checks: await checks.count(), backup: await backupState(), errors: (await db.prepare(`SELECT COUNT(*) AS n FROM problems WHERE ${problems.OPEN}`).get()).n, unread, commissions, no_cost, low_keys: keysRunningOut(plans, counts).slice(0, 8) }, feed };
+  return { wait: { ...wait, leads: await leads.toCheck(), demos: await demos.toCheck(), dealers: await dealers.toCheck(), checks: await checks.count(), backup: await backupState(), errors: (await db.prepare(`SELECT COUNT(*) AS n FROM problems WHERE ${problems.OPEN}`).get()).n, unread, commissions, no_cost, low_keys: keysRunningOut(plans, counts).slice(0, 8) }, feed };
 });
 
 route('GET', '/api/admin/overview', { role: 'admin' }, async ({ query }) => {
@@ -3519,6 +3519,8 @@ const leads = require('./src/leads')({ route, HttpError, bad, str, int, cleanDis
 const dealers = require('./src/dealers')({ route, HttpError, bad, str, int, cleanDistrict, cleanEmail: (v) => cleanEmail(v), localNow, normPhone, lkMobile, agreed, notRobot, throttle: checkRegistrationThrottle, clientIp,
   smsOn: () => sms.smsStatus().configured, checkPhoneCode, saveFile: saveImageOrPdf, getAgentByCode, mail, storeName,
   parseCookies, cookieSecure: COOKIE_SECURE, hashPassword, endSessions, newPasswordLink });
+
+const demos = require('./src/demos')({ route, HttpError, bad, str, int, localNow, countTry: sec.countTry, clientIp, notRobot, mail, storeName });
 
 // ---------------------------------------------------------------- admin: applicants
 // Everyone who waits for approval, with the step the office is at. Only an approval makes the account active, whatever the step.

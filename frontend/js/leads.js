@@ -12,8 +12,9 @@
   const pill = (s) => `<span class="badge ${STATE[s][1]}">${STATE[s][0]}</span>`;
   const KIND = { call: 'Call', whatsapp: 'WhatsApp', demo: 'Demo', quotation: 'Quotation', note: 'Note' };
   const EVENT = { ...KIND, new: 'Added', meeting: 'Meeting planned', met: 'Meeting done', unmet: 'Meeting did not happen', accept: 'Accepted by the office', extend: 'More days given', transfer: 'Moved to another agent',
+    demo_ask: 'Asked a shop for a demo', demo_yes: 'The shop accepted the demo', demo_no: 'The shop said no', demo_book: 'Demo booked', demo_done: 'Demo done', demo_miss: 'Nobody came to the demo', demo_stop: 'Demo cancelled',
     won: 'Sold', lost: 'Not sold', ask: 'Asked for a review', keep: 'Stays with the agent' };
-  const BY = { you: 'You', office: 'Office', before: 'The agent before you' };
+  const BY = { you: 'You', office: 'Office', shop: 'Shop', before: 'The agent before you' };
   const daysLeft = (until, now) => Math.ceil((Date.parse(until.replace(' ', 'T')) - Date.parse(now.replace(' ', 'T'))) / 864e5);
   const isLive = (x) => ['open', 'late', 'review'].includes(x.state);
   const districts = (now = '') => `<option value="">Choose district</option>${TN.DISTRICTS.map((d) => `<option value="${esc(d)}"${d === now ? ' selected' : ''}>${esc(d)}</option>`).join('')}`;
@@ -24,10 +25,17 @@
     ${fact('Next follow-up', isLive(x) && x.next_at ? day(x.next_at) : '')}${fact('Order', esc(x.order_no))}${fact('Why not sold', esc(x.lost_reason))}`;
 
   const history = (list) => `<ol class="ap-hist">${list.map((e) => {
-    const more = ['meeting', 'met', 'unmet'].includes(e.kind) ? time(e.new_value) : ['new', 'accept', 'extend'].includes(e.kind) ? (e.new_value ? `<span>Until ${day(e.new_value)}</span>` : '')
-      : e.kind === 'transfer' ? (e.who ? `${esc(e.old_value)} to ${esc(e.new_value)}` : '') : e.kind === 'won' || e.kind === 'ask' ? esc(e.new_value) : KIND[e.kind] && e.new_value ? `<span>Next: ${day(e.new_value)}</span>` : '';
+    const more = ['meeting', 'met', 'unmet', 'demo_book'].includes(e.kind) ? time(e.new_value) : ['new', 'accept', 'extend'].includes(e.kind) ? (e.new_value ? `<span>Until ${day(e.new_value)}</span>` : '')
+      : e.kind === 'transfer' ? (e.who ? `${esc(e.old_value)} to ${esc(e.new_value)}` : '') : e.kind === 'won' || e.kind === 'ask' || e.kind === 'demo_ask' ? esc(e.new_value) : KIND[e.kind] && e.new_value ? `<span>Next: ${day(e.new_value)}</span>` : '';
     return `<li><div><b>${EVENT[e.kind] || esc(e.kind)}</b>${more ? ` · ${more}` : ''}</div>${e.note ? `<p>${esc(e.note)}</p>` : ''}<small><span>${e.by ? BY[e.by] : esc(e.who)}</span>, <span>${TN.fmtDate(e.created_at, true)}</span></small></li>`;
   }).join('')}</ol>`;
+  // Demos at a dealer shop. cancel = the agent's own page, where an open one can be cancelled.
+  const DEMO = { new: ['Waiting for the shop', 'info'], accepted: ['The shop accepted', 'brand'], booked: ['Booked', 'ok'], noshow: ['Nobody came', 'warn'], done: ['Done', 'ok'], declined: ['The shop said no', 'bad'], cancelled: ['Cancelled', ''] };
+  const demoOpen = (d) => ['new', 'accepted', 'booked', 'noshow'].includes(d.state);
+  const demos = (list, cancel) => `<div class="ld-meets">${list.map((d) => `<div class="ld-meet"><div class="grow"><b>${esc(d.shop)}</b>, <span>${esc(d.city)}</span> <span class="badge ${DEMO[d.state][1]}">${DEMO[d.state][0]}</span>
+      ${d.at && ['booked', 'done', 'noshow'].includes(d.state) ? `<div class="small">${time(d.at)}</div>` : d.wish && demoOpen(d) ? `<div class="small muted"><span>Wanted:</span> ${time(d.wish)}</div>` : ''}${demoOpen(d) && !d.shop_ok ? '<div class="small ap-due">This shop is not active now. Choose another shop.</div>' : ''}
+      ${d.result ? `<p>${esc(d.result)}</p>` : ''}${d.next_step ? `<div class="small"><span>Next step:</span> ${esc(d.next_step)}</div>` : ''}${d.reason ? `<div class="small muted">${esc(d.reason)}</div>` : ''}</div>
+      ${cancel && demoOpen(d) ? `<div class="ld-acts"><a class="btn sm ghost" href="tel:${esc(String(d.shop_phone).replace(/[^\d+]/g, ''))}">${icon('phone', 'sm')}<span>Call the shop</span></a><button type="button" class="btn sm ghost" data-undemo="${d.id}">Cancel the demo</button></div>` : ''}</div>`).join('')}</div>`;
   const MEET = { planned: ['Planned', 'info'], done: ['Done', 'ok'], cancelled: ['Did not happen', ''] };
   const where = (m) => (m.online ? '<span>Online</span>' : esc(m.district)) + (m.place ? `, ${esc(m.place)}` : '');
   const meetings = (list, buttons) => (list.length ? `<div class="ld-meets">${list.map((m) => `<div class="ld-meet"><div class="grow"><b>${time(m.at)}</b> <span class="badge ${MEET[m.status][1]}">${MEET[m.status][0]}</span>
@@ -147,6 +155,8 @@
               <div class="form-error" id="ldErr" role="alert" hidden></div>
               <div class="pl-actions"><button class="btn brand" id="ldSave">Save</button><span class="grow"></span><button type="button" class="btn ghost" data-lost>Not sold</button>
                 ${x.state === 'review' ? '' : '<button type="button" class="btn ghost" data-won>Sold</button>'}</div></form>` : ''}
+            ${x.demos.length || ['open', 'late'].includes(x.state) ? `<div class="ld-h"><h3>Demo at a shop</h3>${['open', 'late'].includes(x.state) && !x.demos.some(demoOpen) ? `<button type="button" class="btn sm ghost" data-demo>${icon('store', 'sm')}<span>Ask a shop</span></button>` : ''}</div>
+              ${x.demos.length ? demos(x.demos, isLive(x)) : '<p class="muted small" style="margin:0">A dealer shop near the customer can show the product. The customer stays with you.</p>'}` : ''}
             <div class="ld-h"><h3>Meetings</h3>${isLive(x) ? `<button type="button" class="btn sm ghost" data-meet>${icon('plus', 'sm')}<span>Plan a meeting</span></button>` : ''}</div>${meetings(x.meetings, true)}
             <div class="ld-h"><h3>History</h3></div>${history(x.events)}`;
         },
@@ -177,6 +187,10 @@
               <p class="muted small" style="margin:0">A helper sees only the time, the place, the business and your number. Helping at a meeting does not change the commission.</p>`,
             onReady: (f) => { f.addEventListener('change', () => { $('[data-place]', f).hidden = f.how.value === 'online'; }); },
             save: async (f) => { await post('/meetings', { at: f.at.value, online: f.how.value === 'online', district: f.district.value, place: f.place.value, people: f.people.value, helper_code: f.helper_code.value.trim() }); toast('Meeting saved'); await load(); } });
+        } else if (t.dataset.demo !== undefined) demo(one, post);
+        else if (t.dataset.undemo) {
+          ask({ title: 'Cancel the demo', ok: 'Cancel the demo', danger: true, body: `<p style="margin:0">The shop gets an email. After this you can choose another shop.</p>${field('Reason', '<input class="input" name="reason" maxlength="300" required>')}`,
+            save: async (f) => { await post(`/demos/${t.dataset.undemo}`, { reason: f.reason.value }); toast('Saved'); await load(); } });
         } else if (t.dataset.result) {
           ask({ title: 'Write the result', ok: 'Save',
             body: `<div class="seg ld-seg"><label><input type="radio" name="status" value="done" checked><span>We met</span></label><label><input type="radio" name="status" value="cancelled"><span>It did not happen</span></label></div>
@@ -193,6 +207,30 @@
         }
       });
 
+      // Ask a dealer shop to show the product. Only shops that sell it, the customer's district first.
+      const demo = async (x, post) => {
+        let shops;
+        try { shops = (await api('/api/dealers')).shops.filter((s) => s.services.includes(x.product_id)); } catch (ex) { return toast(ex.message, 'error'); }
+        if (!shops.length) return TN.modal({ title: 'Ask a shop for a demo', body: '<p style="margin:0">No dealer shop sells this product yet. Plan a meeting with the customer yourself.</p>', foot: '<button type="button" class="btn primary" data-close>Close</button>' });
+        const places = [...new Set(shops.map((s) => s.district))].sort();
+        const key = [...crypto.getRandomValues(new Uint8Array(16))].map((n) => n.toString(16).padStart(2, '0')).join('');
+        const from = places.includes(x.district) ? x.district : '';
+        ask({ title: 'Ask a shop for a demo', ok: 'Send the request',
+          body: `<p style="margin:0"><b>${esc(x.business)}</b>, <span>${esc(x.product)}</span></p>
+            <div class="grid-2">${field('District of the demo', `<select class="select" name="district" required><option value="">Choose district</option>${places.map((d) => `<option value="${esc(d)}"${d === from ? ' selected' : ''}>${esc(d)}</option>`).join('')}</select>`)}${field('Dealer shop', '<select class="select" name="branch_id" required></select>')}</div>
+            <p class="muted small" id="ldShopAt" style="margin:0" hidden></p>
+            ${field('Day and time the customer likes', `<input class="input" type="datetime-local" name="wish" min="${esc(data.now.slice(0, 16).replace(' ', 'T'))}">`, '(optional)')}
+            ${field('Note for the shop', '<textarea class="textarea" name="note" rows="2" maxlength="500"></textarea>', '(optional)')}
+            <label class="check-row"><input type="checkbox" name="consent" required><span>The customer agreed that this shop gets their name, phone number and the product.</span></label>
+            <p class="muted small" style="margin:0">The customer stays with you. The shop sees the phone number only after it accepts.</p>`,
+          onReady: (f) => {
+            const at = $('#ldShopAt', f);
+            const spot = () => { const s = shops.find((y) => y.id === Number(f.branch_id.value)); at.hidden = !s; at.textContent = s ? `${s.address}, ${s.city}` : ''; };
+            const fill = () => { const rows = shops.filter((s) => s.district === f.district.value); f.branch_id.innerHTML = `<option value="">Choose a shop</option>${rows.map((s) => `<option value="${s.id}"${rows.length === 1 ? ' selected' : ''}>${esc(`${s.shop}, ${s.city}`)}</option>`).join('')}`; spot(); };
+            f.district.addEventListener('change', fill); f.branch_id.addEventListener('change', spot); fill();
+          },
+          save: async (f) => { await post('/demos', { branch_id: f.branch_id.value, wish: f.wish.value, note: f.note.value, consent: f.consent.checked, request_key: key }); toast('The shop has your request'); await load(); } });
+      };
       // Somebody else has this customer: ask the office.
       const review = (what) => ask({ title: 'This customer is with another agent', ok: 'Ask for a review',
         body: `<p style="margin:0">Another agent wrote down this customer for the same product first. For another product you can still add them.</p>
@@ -221,7 +259,38 @@
   function office({ shell }) {
     const CHECK = { like: 'Looks like another one', late: 'The days are over', owner: 'The agent is not active', asked: 'Another agent asks for it' };
     async function view(page) {
-      let data = await api('/api/admin/leads');
+      const fetchAll = async () => { const [x, d] = await Promise.all([api('/api/admin/leads'), api('/api/admin/demos')]); return { ...x, demos: d.demos }; };
+      let data = await fetchAll();
+      const DEMO_CHECK = { shop: 'The shop is not active', late: 'No answer for 2 days', free: 'Nobody talks to this customer' };
+      const demoHtml = (q) => {
+        const rows = data.demos.filter((d) => !q || `${d.business} ${d.person} ${d.phone} ${d.product} ${d.shop} ${d.city} ${d.agent} ${d.agent_code}`.toLowerCase().includes(q)).sort((x, y) => (y.check ? 1 : 0) - (x.check ? 1 : 0) || y.id - x.id);
+        return rows.length ? `<div class="table-wrap"><table class="t" style="min-width:680px"><thead><tr><th>Customer</th><th>Shop</th><th>Asked by</th><th>Day and time</th><th>Status</th><th></th></tr></thead><tbody>${rows.map((d) => `<tr><td><b>${esc(d.business)}</b><div class="small muted">${esc(d.product)}</div></td><td>${esc(d.shop)}<div class="small muted">${esc(d.city)}</div></td>
+          <td>${d.agent ? esc(d.agent) : 'The customer'}<div class="small muted">${TN.fmtDate(d.created_at)}</div></td><td>${d.at ? time(d.at) : d.wish ? `<span class="muted">Wants ${time(d.wish)}</span>` : ''}</td>
+          <td><span class="badge ${DEMO[d.state][1]}">${DEMO[d.state][0]}</span>${d.check ? `<div class="small ap-due">${DEMO_CHECK[d.check]}</div>` : ''}${d.same ? `<div class="small ap-due">Also a customer of ${esc(d.same.agent)}</div>` : ''}</td><td><button type="button" class="btn sm ghost" data-demo-id="${d.id}">Open</button></td></tr>`).join('')}</tbody></table></div>` : undefined;
+      };
+      function openDemo(d) {
+        const S = { ...Object.fromEntries(Object.entries(DEMO).map(([k, v]) => [k, v[0]])), new: 'Asked', handled: 'Finished by the office' };
+        const can = d.open || d.check === 'free';
+        const m = TN.modal({ title: `Demo of ${d.product}`, body: `<div class="ap-reach" style="margin-top:0"><a class="btn ghost" href="tel:${esc(d.phone.replace(/[^\d+]/g, ''))}">${icon('phone', 'sm')}<span>Customer ${esc(d.phone)}</span></a><a class="btn ghost" href="tel:${esc(d.shop_phone.replace(/[^\d+]/g, ''))}">${icon('store', 'sm')}<span>Shop ${esc(d.shop_phone)}</span></a></div>
+            ${d.check ? `<p class="ld-say warn">${icon('alert', 'sm')}<span>${{ shop: `${esc(d.shop)} is not active. Give the demo to another shop, or cancel it.`, late: `${esc(d.shop)} has not answered for 2 days. Call the shop.`, free: `${esc(d.shop)} does not show this demo, and no agent talks to this customer. Give it to another shop, or finish it.` }[d.check]}</span></p>` : ''}
+            ${d.same ? `<p class="ld-say warn">${icon('alert', 'sm')}<span>${esc(d.same.agent)} (${esc(d.same.code)}) already talks to this number about ${esc(d.product)}. The customer stays with them. The shop does not see this.</span></p>` : ''}
+            <dl class="ap-facts">${fact('Customer', `${esc(d.business)}${d.person && d.person !== d.business ? ` (${esc(d.person)})` : ''}`)}${fact('Shop', `${esc(d.shop)}, ${esc(d.city)}`)}${fact('Asked by', d.agent ? `${esc(d.agent)} (${esc(d.agent_code)})` : 'The customer')}${fact('Day and time', d.at ? time(d.at) : d.wish ? `Wants ${time(d.wish)}` : '')}${fact('Note', esc(d.note))}${fact('Result', esc(d.result))}${fact('Next step', esc(d.next_step))}${fact('Customer agreed', TN.fmtDate(d.consent_at, true))}</dl>
+            <h3 class="ap-h">History</h3><ol class="ap-hist">${d.events.map((e) => `<li><div><b>${S[e.state] || esc(e.state)}</b>${e.at ? ` · ${time(e.at)}` : ''}</div>${e.note ? `<p>${esc(e.note)}</p>` : ''}<small>${esc(e.who)}, ${TN.fmtDate(e.created_at, true)}</small></li>`).join('')}</ol>`,
+          foot: can ? `<button type="button" class="btn ghost" data-a="${d.open ? 'cancel' : 'handled'}">${d.open ? 'Cancel the demo' : 'Finish it'}</button><button type="button" class="btn primary" data-a="move">Give to another shop</button>` : '<button type="button" class="btn primary" data-close>Close</button>' });
+        m.el.addEventListener('click', async (e) => {
+          const act = (e.target.closest('[data-a]') || { dataset: {} }).dataset.a;
+          if (!act) return;
+          let shops = [];
+          if (act === 'move') {
+            try { shops = (await api('/api/dealers')).shops.filter((s) => s.id !== d.branch_id && s.services.includes(d.product_id)); } catch (ex) { return toast(ex.message, 'error'); }
+            if (!shops.length) return toast('No other active shop sells this product', 'error');
+          }
+          m.close();
+          setTimeout(() => ask({ title: { move: 'Give to another shop', cancel: 'Cancel the demo', handled: 'Finish this request' }[act], ok: { move: 'Send to this shop', cancel: 'Cancel the demo', handled: 'Finish it' }[act], danger: act === 'cancel',
+            body: `${act === 'move' ? `${field('Shop', `<select class="select" name="branch_id" required><option value="">Choose a shop</option>${shops.map((s) => `<option value="${s.id}">${esc(`${s.shop}, ${s.city} (${s.district})`)}</option>`).join('')}</select>`)}<label class="check-row"><input type="checkbox" name="consent" required><span>The customer agreed that this shop gets their details</span></label>` : ''}${field('Reason', '<input class="input" name="reason" maxlength="300" required>', '(kept in the history)')}`,
+            save: async (f) => { await api(`/api/admin/demos/${d.id}`, { method: 'POST', body: { action: act, reason: f.reason.value, ...(act === 'move' ? { branch_id: f.branch_id.value, consent: f.consent.checked } : {}) } }); toast('Saved'); await load(); } }), 250);
+        });
+      }
       let one = null;
       shell.actions(`<button type="button" class="btn sm ghost" id="ldDays">${icon('clock', 'sm')}<span>Kept for ${data.days} days</span></button>`);
       const has = (x, q) => !q || `${x.business} ${x.person} ${x.phone} ${x.product} ${x.district} ${x.owner} ${x.owner_code} ${x.order_no}`.toLowerCase().includes(q);
@@ -233,11 +302,11 @@
           <td><span class="badge ${MEET[m.status][1]}">${MEET[m.status][0]}</span></td><td class="small">${esc(m.result)}</td></tr>`).join('')}</tbody></table></div>` : undefined;
       };
       const b = board(page, {
-        first: data.leads.some(IN.check) ? 'check' : 'open',
+        first: data.leads.some(IN.check) ? 'check' : data.demos.some((d) => d.check) ? 'demos' : 'open',
         find: 'Business, phone, agent',
-        tabs: () => [...[['check', 'To check'], ['open', 'Active'], ['won', 'Sold'], ['lost', 'Not sold']].map(([k, l]) => [k, l, data.leads.filter(IN[k]).length]), ['meet', 'Meetings', data.meetings.length]],
-        rowsOf: (tab, q) => (tab === 'meet' ? { html: meetHtml(q), rows: [] } : { rows: data.leads.filter((x) => IN[tab](x) && has(x, q)) }),
-        empty: (tab) => `<div class="empty card"><div class="ei">${icon(tab === 'check' ? 'check' : 'briefcase', 'lg')}</div><b>${tab === 'check' ? 'Nothing to check' : tab === 'meet' ? 'No meetings' : 'No customers here'}</b>${tab === 'check' ? 'Customers whose days are over and requests of agents come here.' : 'Agents add them on their own page.'}</div>`,
+        tabs: () => [...[['check', 'To check'], ['open', 'Active'], ['won', 'Sold'], ['lost', 'Not sold']].map(([k, l]) => [k, l, data.leads.filter(IN[k]).length]), ['meet', 'Meetings', data.meetings.length], ['demos', 'Demos', data.demos.length]],
+        rowsOf: (tab, q) => (tab === 'meet' ? { html: meetHtml(q), rows: [] } : tab === 'demos' ? { html: demoHtml(q), rows: [] } : { rows: data.leads.filter((x) => IN[tab](x) && has(x, q)) }),
+        empty: (tab) => `<div class="empty card"><div class="ei">${icon(tab === 'check' ? 'check' : 'briefcase', 'lg')}</div><b>${tab === 'check' ? 'Nothing to check' : tab === 'meet' ? 'No meetings' : tab === 'demos' ? 'No demos' : 'No customers here'}</b>${tab === 'check' ? 'Customers whose days are over and requests of agents come here.' : tab === 'demos' ? 'Agents and customers ask the dealer shops for them.' : 'Agents add them on their own page.'}</div>`,
         rowHtml: (x) => `<span class="pl-row-t"><b>${esc(x.business)}</b><small>${esc(x.product)}, ${esc(x.owner)}</small>${x.check.length ? `<small class="ap-due">${x.check.map((c) => CHECK[c]).join('. ')}</small>` : isLive(x) ? `<small>Until ${day(x.protected_until)}</small>` : ''}</span>${pill(x.state)}`,
         detail: async (id) => {
           const x = one = await api(`/api/admin/leads/${id}`);
@@ -256,10 +325,11 @@
             ${x.like.length ? `<div class="ld-h"><h3>Same name or number</h3></div><div class="ld-meets">${x.like.map((l) => `<div class="ld-meet"><div class="grow"><b>${esc(l.business)}</b> <span class="badge ${STATE[l.status][1]}">${STATE[l.status][0]}</span><div class="small muted">${esc(l.phone)}, ${esc(l.owner)}, ${TN.fmtDate(l.created_at)}</div>
               <div class="small">${l.same_phone && l.same_name ? 'Same name and number' : l.same_phone ? 'Same number' : 'Same name'}</div></div></div>`).join('')}</div>` : ''}
             ${x.orders.length ? `<div class="ld-h"><h3>Orders of this number</h3></div><div class="ld-meets">${x.orders.map((o) => `<div class="ld-meet"><div class="grow"><b>${esc(o.order_no)}</b> ${TN.statusPill(o.status)}<div class="small ${o.other ? 'ap-due' : 'muted'}">${o.other ? `Sold by ${esc(o.seller || 'nobody')}, not by this agent` : `Sold by ${esc(o.seller)}`}, ${TN.fmtDate(o.created_at)}</div></div></div>`).join('')}</div>` : ''}
+            ${x.demos.length ? `<div class="ld-h"><h3>Demos at a shop</h3></div>${demos(x.demos)}` : ''}
             <div class="ld-h"><h3>Meetings</h3></div>${meetings(x.meetings)}<div class="ld-h"><h3>History</h3></div>${history(x.events)}`;
         },
       });
-      const load = async () => { data = await api('/api/admin/leads'); if (b.root.isConnected) { b.again(); shell.refreshBell(); } };
+      const load = async () => { data = await fetchAll(); if (b.root.isConnected) { b.again(); shell.refreshBell(); } };
       const DO = {
         accept: ['Accept this customer', 'Accept', (x) => `<p style="margin:0">${esc(x.owner)} keeps ${esc(x.business)} for ${data.days} days from now.</p>`],
         extend: ['Give more days', 'Give more days', () => field('More days', `<input class="input" type="number" name="days" min="1" max="60" value="${Math.min(60, data.days)}" required>`)],
@@ -268,6 +338,8 @@
         lost: ['Close as not sold', 'Close', () => '<p style="margin:0">The history stays. After this any agent can add this customer.</p>'],
       };
       b.root.addEventListener('click', (e) => {
+        const d = e.target.closest('[data-demo-id]');
+        if (d) return openDemo(data.demos.find((x) => x.id === Number(d.dataset.demoId)));
         const t = e.target.closest('[data-do]');
         if (!t || !one) return;
         const act = t.dataset.do; const x = one; const [title, ok, body] = DO[act];

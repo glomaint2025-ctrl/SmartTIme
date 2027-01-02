@@ -371,7 +371,8 @@ module.exports = ({ route, HttpError, bad, str, int, cleanDistrict, cleanEmail, 
   route('GET', '/api/dealer/home', { role: 'any' }, async ({ user }) => {
     if (!['dealer', 'agent'].includes(user.role)) throw new HttpError(403, 'You do not have access to this');
     const rows = await db.prepare(`SELECT b.id, b.dealer_id, b.state, b.reason, b.district, b.city, b.address, b.phone, b.hours, b.services, b.public_code, b.active_at, b.created_at, d.name AS shop, m.name AS manager, m.phone AS manager_phone,
-        (SELECT COUNT(*) FROM dealer_visits v WHERE v.branch_id = b.id) AS visits, (SELECT COUNT(*) FROM dealer_visits v WHERE v.branch_id = b.id AND v.created_at >= ${sqlTime.daysAgo(6)}) AS visits_week
+        (SELECT COUNT(*) FROM dealer_visits v WHERE v.branch_id = b.id) AS visits, (SELECT COUNT(*) FROM dealer_visits v WHERE v.branch_id = b.id AND v.created_at >= ${sqlTime.daysAgo(6)}) AS visits_week,
+        (SELECT COUNT(*) FROM demos v WHERE v.branch_id = b.id AND v.state = 'new') AS demos_new, (SELECT COUNT(*) FROM demos v WHERE v.branch_id = b.id AND v.state = 'booked') AS demos_booked
       FROM dealers d JOIN dealer_branches b ON b.dealer_id = d.id LEFT JOIN users m ON m.id = b.manager_id AND m.status = 'active' WHERE d.owner_id = ? ORDER BY b.id`).all(user.id);
     // The code is shown only while it works, so nobody prints a QR that does not open.
     return { shops: rows.map(({ public_code, services: s, ...b }) => ({ ...b, services: list(s), dealer: b.active_at ? code('DL-', b.dealer_id) : '', branch: b.active_at ? code('BR-', b.id) : '', application: code('DA-', b.id),

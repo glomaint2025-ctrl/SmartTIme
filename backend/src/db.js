@@ -440,7 +440,7 @@ ALTER TABLE order_commissions ADD COLUMN IF NOT EXISTS helper INTEGER NOT NULL D
 // A finance account only pays the agents (the routes marked finance: true in backend/server.js). It is a role of its own, so anything made for
 // admins stays closed to it.
 const ADD_FINANCE = `ALTER TABLE users DROP CONSTRAINT IF EXISTS users_role_check;
-ALTER TABLE users ADD CONSTRAINT users_role_check CHECK (role IN ('admin','finance','agent'))`;
+ALTER TABLE users ADD CONSTRAINT users_role_check CHECK (role IN ('admin','finance','agent','dealer'))`;
 // The commission rules, one row for each time they changed in Settings. A row is never changed; an order keeps the number of the rules its commission was made with
 // (null = made before this was saved). See policyNow in server.js.
 const ADD_POLICIES = `CREATE TABLE IF NOT EXISTS policies (
@@ -572,6 +572,47 @@ ALTER TABLE shop_sessions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE dealer_visits ENABLE ROW LEVEL SECURITY;
 ALTER TABLE users DROP CONSTRAINT IF EXISTS users_role_check;
 ALTER TABLE users ADD CONSTRAINT users_role_check CHECK (role IN ('admin','finance','agent','dealer'))`;
+// Demos at a dealer shop (backend/src/demos.js). lead_id = the customer of an agent; empty when the customer booked it. same_lead = an agent talks to that number already (only the office sees it).
+// Only one shop at a time has the demo of a customer.
+const ADD_DEMOS = `CREATE TABLE IF NOT EXISTS demos (
+  id SERIAL PRIMARY KEY,
+  branch_id INTEGER NOT NULL REFERENCES dealer_branches(id) ON DELETE CASCADE,
+  lead_id INTEGER REFERENCES leads(id) ON DELETE CASCADE,
+  product_id INTEGER REFERENCES products(id) ON DELETE SET NULL,
+  product_name TEXT NOT NULL,
+  business TEXT NOT NULL,
+  person TEXT NOT NULL DEFAULT '',
+  phone TEXT NOT NULL,
+  phone_key TEXT NOT NULL,
+  district TEXT NOT NULL DEFAULT '',
+  state TEXT NOT NULL DEFAULT 'new',
+  wish TEXT NOT NULL DEFAULT '',
+  at TEXT NOT NULL DEFAULT '',
+  note TEXT NOT NULL DEFAULT '',
+  result TEXT NOT NULL DEFAULT '',
+  next_step TEXT NOT NULL DEFAULT '',
+  reason TEXT NOT NULL DEFAULT '',
+  same_lead INTEGER REFERENCES leads(id) ON DELETE SET NULL,
+  handled INTEGER NOT NULL DEFAULT 0,
+  consent_at TEXT NOT NULL,
+  request_key TEXT NOT NULL UNIQUE,
+  created_at TEXT NOT NULL DEFAULT (${T}),
+  updated_at TEXT NOT NULL DEFAULT (${T})
+);
+CREATE INDEX IF NOT EXISTS idx_demos_branch ON demos (branch_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_demos_one ON demos (lead_id) WHERE state IN ('new', 'accepted', 'booked', 'noshow');
+CREATE TABLE IF NOT EXISTS demo_events (
+  id SERIAL PRIMARY KEY,
+  demo_id INTEGER NOT NULL REFERENCES demos(id) ON DELETE CASCADE,
+  state TEXT NOT NULL,
+  at TEXT NOT NULL DEFAULT '',
+  note TEXT NOT NULL DEFAULT '',
+  who TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT (${T})
+);
+CREATE INDEX IF NOT EXISTS idx_demo_events ON demo_events (demo_id, id);
+ALTER TABLE demos ENABLE ROW LEVEL SECURITY;
+ALTER TABLE demo_events ENABLE ROW LEVEL SECURITY`;
 // Customer leads (backend/src/leads.js): a business somebody talks to about one product. status is open, review (looks like another one), won or lost.
 // biz_key and phone_key are the name and the number in one form. Only one open lead for the same business, number and product.
 const ADD_LEADS = `CREATE TABLE IF NOT EXISTS leads (
@@ -935,6 +976,7 @@ ${ADD_POLICIES};
 ${ADD_SETUP};
 ${ADD_DEALERS};
 ${ADD_SHOP_LINKS};
+${ADD_DEMOS};
 ${ADD_SECURITY}`;
 const TABLES = ['users', 'sessions', 'categories', 'products', 'plans', 'agent_overrides', 'orders', 'order_items', 'license_keys', 'payouts', 'settings', 'order_commissions', 'files', 'password_tokens', 'conversations', 'messages', 'message_reads', 'tries', 'audit_log', 'phone_codes', 'refunds', 'ledger', 'subs', 'materials', 'material_done'];
 // Every table of the shop, in the order they are made. Read from the schema itself, so a backup can't forget a new one.
@@ -1080,6 +1122,7 @@ function init() {
         try { await query('SELECT setup FROM order_items LIMIT 1'); } catch (e) { if (e.code !== '42703') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_SETUP}`); }
         try { await query('SELECT 1 FROM dealer_notes LIMIT 1'); } catch (e) { if (e.code !== '42P01') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_DEALERS}`); }
         try { await query('SELECT 1 FROM dealer_visits LIMIT 1'); } catch (e) { if (e.code !== '42P01') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_SHOP_LINKS}`); }
+        try { await query('SELECT 1 FROM demo_events LIMIT 1'); } catch (e) { if (e.code !== '42P01') throw e; await query(`SELECT pg_advisory_xact_lock(73021); ${ADD_DEMOS}`); }
       }
     }
     if (!ready) {

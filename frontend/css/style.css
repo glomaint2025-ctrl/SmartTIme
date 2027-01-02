@@ -2795,3 +2795,6 @@ html:is([lang="si"], [lang="ta"]) .bo-text h2 { font-size: 18.5px; }
 .dl-door { display: grid; gap: 16px; margin: 18px 0; padding: 16px; border: 1px solid var(--line-2); border-radius: 16px; } .dl-door small { display: block; color: var(--ink-3); overflow-wrap: anywhere; } .dl-qr { display: flex; flex-wrap: wrap; gap: 16px; align-items: center; } .dl-qr > :last-child { flex: 1 1 220px; } .dl-qr-pic { width: 112px; border-radius: 10px; overflow: hidden; } .dl-qr-pic svg { display: block; } #dl .dl-door .pl-actions { margin-top: 8px; gap: 6px; }
 .lb .fd-shop { padding: 20px 0 8px; border-top: 1px solid var(--line-2); }
 .agent-app .ds-stats { margin-bottom: 16px; } .agent-strip button { white-space: nowrap; }
+.fd-acts { flex-wrap: wrap; } .fd-acts [data-book] { flex: 1 0 100%; }
+.ds-demo { display: flex; flex-direction: column; gap: 10px; align-items: stretch; } .ds-demo p { margin: 0; overflow-wrap: anywhere; } .ds-demo .ds-acts { margin-top: auto; padding-top: 6px; } .ds-when { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; } .ds-h { margin: 28px 0 14px; }
+a.ld-say.ds-new { color: inherit; text-decoration: none; font-weight: 600; background: var(--warn-soft); margin-bottom: 16px; } .ld-acts { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
